@@ -2,6 +2,17 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 18.12.2026 – M0 Grundgerüst
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E15 | Deployment Target iOS 26.0 und macOS 26.0, Swift 6.2 (Xcode 26) | Jedes iPhone mit 8 GB (ab iPhone 15 Pro) bekommt iOS 26, es fällt also kein Zielgerät weg. Dafür stehen Metal 4 (neue Command-Buffer und Argument Tables, Tensoren und ML direkt in Shadern) und die MetalFX-Neuerungen (Frame-Interpolation, Hochskalierung mit Entrauschen) ohne `#available`-Zweige zur Verfügung. Das betrifft genau Trainer, Renderer und Neural-Engine-Pfad. | Wer auf iOS 18 bleibt, kann die App nicht laden. msplat (macOS 14+) wird beim Port ohnehin angepasst. |
+| E16 | Xcode-Projekt mit XcodeGen aus `project.yml`, das erzeugte `LiveSplat.xcodeproj` liegt mit im Git | `project.yml` ist lesbar und konfliktarm. Das Projekt lässt sich auch ohne Mac erzeugen und prüfen. Das erzeugte Projekt im Git heißt: Xcode öffnet es sofort, ohne Zusatzwerkzeug. | Änderungen an Zielen und Einstellungen in `project.yml`, danach `xcodegen` und beide Dateien committen. Nicht in Xcode selbst ändern. |
+| E17 | Zwei Build-Konfigurationen statt zwei Ziele: Debug/Release = App Store, Research = Forschung (eigene Bundle-ID `.research`, Swift-Bedingung `LIVESPLAT_RESEARCH`) | Ein Ziel, ein Quellstand. Die Flavor-Einstellung `LIVESPLAT_FLAVOR` steht in `Config/*.xcconfig`. | Archiv für den App Store nur mit dem Schema „LiveSplat" (Release). |
+| E18 | Modell-Registry als JSON im Paket, geprüft beim Build | Die Build-Phase `Scripts/check-model-registry.sh` übersetzt die Prüfregeln aus dem Paket selbst und bricht ab, wenn (a) ein gebündeltes Modell für die Flavor nicht freigegeben ist, (b) eine Modelldatei im App-Paket liegt, die nicht in der Registry steht, (c) Registry und `THIRD_PARTY.md` nicht übereinstimmen oder (d) ein „App Store"-Modell keine freie Lizenz hat. Debug-Builds prüfen beim Start ein zweites Mal. | Neues Modell: erst `THIRD_PARTY.md`, dann `model-registry.json` mit `bundledResource`, dann die Datei. Ungeklärte Lizenzen („offen") sind in keinem Build erlaubt. |
+| E19 | Benchmark als eigenes Swift-Paket `Bench/`, vergleicht nur Renderings mit Testbildern; SSIM exakt wie im 3DGS-Originalcode | Gleiche Messung für iPhone, Mac und RTX-PC; Zahlen direkt vergleichbar mit veröffentlichten Werten. Kein Python im Messweg. | Jede Methode liefert Renderings der Testbilder plus `meta.json`. LPIPS folgt später (F6). |
+| E20 | Keine Abhängigkeiten von Drittanbietern in M0 | Kommandozeile, JSON und Tests gehen mit Foundation und Swift Testing. Jede Abhängigkeit kostet Lizenzprüfung und Pflege. | XcodeGen ist nur Entwicklungswerkzeug und steht in `THIRD_PARTY.md` unter „Werkzeuge". |
+
 ## 18.12.2026 – Konzeptphase
 
 | Nr. | Entscheidung | Begründung | Folge |

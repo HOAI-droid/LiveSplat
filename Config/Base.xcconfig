@@ -1,0 +1,12 @@
+// Shared settings of the LiveSplat app target.
+
+// Bundle ID is still open (see CLAUDE.md, "Offene Punkte"). Placeholder until
+// the Apple Developer account exists; override it in Config/Local.xcconfig.
+LIVESPLAT_BUNDLE_ID = org.example.livesplat
+DEVELOPMENT_TEAM =
+
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+
+// Personal settings (team ID, real bundle ID). Not in Git.
+#include? "Local.xcconfig"

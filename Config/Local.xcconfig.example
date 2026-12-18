@@ -1,0 +1,3 @@
+// Copy to Config/Local.xcconfig (ignored by Git) and fill in.
+DEVELOPMENT_TEAM = ABCDE12345
+LIVESPLAT_BUNDLE_ID = com.yourname.livesplat

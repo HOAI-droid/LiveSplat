@@ -1,0 +1,84 @@
+# Source of LiveSplat.xcodeproj. After changes run `xcodegen` in the repo root
+# and commit both files (decision E16).
+name: LiveSplat
+options:
+  bundleIdPrefix: org.example
+  developmentLanguage: de
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+configs:
+  Debug: debug
+  Release: release
+  Research: release
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+
+packages:
+  LiveSplatCore:
+    path: Packages/LiveSplatCore
+
+targets:
+  LiveSplat:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/Sources
+      - path: App/Resources
+    configFiles:
+      Debug: Config/AppStore.xcconfig
+      Release: Config/AppStore.xcconfig
+      Research: Config/Research.xcconfig
+    settings:
+      base:
+        INFOPLIST_FILE: App/Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_PREVIEWS: YES
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+    dependencies:
+      - package: LiveSplatCore
+    postBuildScripts:
+      - name: Check model registry
+        script: '"${SRCROOT}/Scripts/check-model-registry.sh"'
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+
+schemes:
+  LiveSplat:
+    build:
+      targets:
+        LiveSplat: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+  LiveSplat Research:
+    build:
+      targets:
+        LiveSplat: all
+    run:
+      config: Research
+    profile:
+      config: Research
+    analyze:
+      config: Research
+    archive:
+      config: Research

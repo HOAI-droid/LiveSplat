@@ -13,7 +13,17 @@ Lizenzangaben gelesen am 18.12.2026 auf den Repo-Seiten bzw. als Lizenz-Tag auf 
 | [spz](https://github.com/nianticlabs/spz) | .spz lesen und schreiben (C++) | MIT | App Store | geprüft |
 | [Prompt Depth Anything (Code)](https://github.com/DepthAnything/PromptDA) | Vorlage für Konvertierung | Apache 2.0 | App Store | geprüft |
 
+## Werkzeuge
+
+Laufen nur auf dem Entwicklungsrechner, nichts davon landet in der App.
+
+| Werkzeug | Zweck | Lizenz | Build | Status |
+| --- | --- | --- | --- | --- |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) | erzeugt `LiveSplat.xcodeproj` aus `project.yml` | MIT | nicht im Produkt | geprüft, Version 2.44.1 |
+
 ## Modelle
+
+Diese Tabelle ist mit `Packages/LiveSplatCore/Sources/LiveSplatCore/Models/model-registry.json` verknüpft: Name und Build-Spalte müssen übereinstimmen, sonst bricht der Build ab (E18).
 
 | Modell | Zweck | Lizenz | Build | Status |
 | --- | --- | --- | --- | --- |

@@ -2,15 +2,19 @@
 
 Laufende Checkliste. Erledigte Punkte werden abgehakt, Messergebnisse kommen mit Datum in die Spalte oder unter den Punkt. Hintergrund zu jedem Schritt steht in [`KONZEPT.md`](KONZEPT.md).
 
-Stand: 18.12.2026 – Konzeptphase abgeschlossen, noch kein Code.
+Stand: 18.12.2026 – M0 in Arbeit: Grundgerüst, Registry und Benchmark stehen; Mac-Build, Referenzscans und Desktop-Referenzen fehlen.
 
 ## Phase 1: Live-Scans mit LiDAR (iPhone 16 Pro)
 
 ### M0 Grundgerüst und Messplatz
 - [ ] Xcode-Projekt (iOS-App) und Swift-Paket `LiveSplatCore` für iOS und macOS anlegen
+  - 18.12.2026: angelegt (`project.yml`, `LiveSplat.xcodeproj`, `Packages/LiveSplatCore`), Deployment Target iOS/macOS 26 (E15). Paket-Tests unter Linux grün (16). **Offen:** erster Build in Xcode auf dem Mac und Start auf dem iPhone.
 - [ ] App-Store-fähige Grundeinstellungen: Bundle-ID, Kamera-Begründung im Info.plist, Privacy Manifest, Lizenzseite in der App (siehe [`APP-STORE.md`](APP-STORE.md))
-- [ ] Modell-Registry mit Lizenzfeld und Build-Schalter App Store / Forschung
-- [ ] Benchmark `Bench/`: PSNR, SSIM, Zeit, Spitzenspeicher, auf zurückgehaltenen Bildern
+  - 18.12.2026: Kamera-Begründung, Privacy Manifest, Lizenzseite, LiDAR-Prüfung mit Hinweis, Splat-Budget aus `os_proc_available_memory()` erledigt. **Offen:** Bundle-ID (Platzhalter `org.example.livesplat` in `Config/Base.xcconfig`).
+- [x] Modell-Registry mit Lizenzfeld und Build-Schalter App Store / Forschung
+  - 18.12.2026: `model-registry.json`, Build-Phase `Scripts/check-model-registry.sh`, Abgleich mit `THIRD_PARTY.md` (E17, E18).
+- [x] Benchmark `Bench/`: PSNR, SSIM, Zeit, Spitzenspeicher, auf zurückgehaltenen Bildern
+  - 18.12.2026: `livesplat-bench` mit Selbsttest, SSIM gegen Nachrechnung des 3DGS-Codes geprüft (Abweichung < 1e-6), 17 Tests grün. Auswertung 1920 × 1440: rund 2 s pro Testbild (Linux, Release). Protokoll in [`Bench/README.md`](../Bench/README.md) (E19).
 - [ ] Drei Referenzscans (Bauteil, Raum, Fassade) aufnehmen
 - [ ] Je eine Desktop-Referenz mit 30.000 Iterationen auf dem RTX-PC (gsplat oder Brush)
 - **Abnahme:** Benchmark läuft auf dem Mac gegen alle drei Datensätze und gibt Zahlen aus.

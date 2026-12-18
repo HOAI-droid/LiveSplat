@@ -28,3 +28,6 @@ outputs/
 # Python-Hilfsskripte (Konvertierung, Desktop-Referenzen)
 __pycache__/
 .venv/
+
+# Persönliche Xcode-Einstellungen (Team-ID, Bundle-ID)
+Config/Local.xcconfig

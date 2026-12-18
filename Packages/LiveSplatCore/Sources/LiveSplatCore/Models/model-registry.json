@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "models": [
+    {
+      "id": "prompt-depth-anything-small",
+      "name": "Prompt Depth Anything Small",
+      "purpose": "Densify LiDAR depth (phase 1)",
+      "license": "Apache-2.0",
+      "licenseURL": "https://huggingface.co/depth-anything/prompt-depth-anything-vits",
+      "clearance": "appStore",
+      "bundledResource": null
+    },
+    {
+      "id": "prompt-depth-anything-small-transparent",
+      "name": "Prompt Depth Anything Small-Transparent",
+      "purpose": "Depth on glass and windows",
+      "license": "unknown",
+      "licenseURL": "https://github.com/DepthAnything/PromptDA",
+      "clearance": "unresolved",
+      "bundledResource": null
+    },
+    {
+      "id": "depth-anything-v2-small-coreml",
+      "name": "Depth Anything V2 Small, Core ML",
+      "purpose": "Depth without LiDAR (F1)",
+      "license": "Apache-2.0",
+      "licenseURL": "https://huggingface.co/apple/coreml-depth-anything-v2-small",
+      "clearance": "appStore",
+      "bundledResource": null
+    },
+    {
+      "id": "depthpro2-b-coreml",
+      "name": "DepthPro2-B, Core ML",
+      "purpose": "Metric depth without LiDAR",
+      "license": "LicenseRef-Apple-AMLR",
+      "licenseURL": "https://huggingface.co/twn39/DepthPro2-B-CoreML",
+      "clearance": "research",
+      "bundledResource": null
+    },
+    {
+      "id": "learn2splat",
+      "name": "Learn2Splat",
+      "purpose": "Template for the learned optimizer (F7)",
+      "license": "unknown",
+      "licenseURL": "https://autonomousvision.github.io/learn2splat/",
+      "clearance": "unresolved",
+      "bundledResource": null
+    },
+    {
+      "id": "sharp",
+      "name": "SHARP",
+      "purpose": "Single photo to splats (phase 2)",
+      "license": "unknown",
+      "licenseURL": "https://github.com/apple/ml-sharp",
+      "clearance": "unresolved",
+      "bundledResource": null
+    }
+  ]
+}

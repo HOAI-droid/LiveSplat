@@ -4,7 +4,7 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 
 ## Aktueller Stand
 
-- 18.12.2026: Konzeptphase abgeschlossen, noch kein Code. **Nächster Schritt: M0** aus [`docs/ROADMAP.md`](docs/ROADMAP.md).
+- 18.12.2026: M0 in Arbeit. Grundgerüst, Modell-Registry und Benchmark stehen (Tests grün unter Linux). **Offen in M0:** erster Xcode-Build auf dem Mac, Bundle-ID, drei Referenzscans, Desktop-Referenzen. Danach M1, siehe [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -41,9 +41,27 @@ Swift 6, SwiftUI, ARKit, Metal (MSL-Kernels für Training und Rendering), MetalF
 - Doku und Kommunikation auf Deutsch, Code und Code-Kommentare auf Englisch.
 - Nach jedem Meilenstein `docs/ROADMAP.md` abhaken und neue Entscheidungen in `docs/ENTSCHEIDUNGEN.md` eintragen.
 
-## Geplante Struktur
+## Befehle
+
+```bash
+# Paket-Tests (macOS oder Linux mit Swift 6.2)
+cd Packages/LiveSplatCore && swift test
+cd Bench && swift test
+# Benchmark
+cd Bench && swift run -c release livesplat-bench selftest
+cd Bench && swift run -c release livesplat-bench run --data data --renders results/raw --out results
+# Xcode-Projekt nach Änderungen an project.yml neu erzeugen (E16)
+xcodegen
+# Registry-Prüfung von Hand (läuft sonst als Build-Phase)
+Scripts/check-model-registry.sh appStore
+```
+
+## Struktur
 
 ```
+project.yml          Quelle für LiveSplat.xcodeproj (XcodeGen), nicht das .xcodeproj von Hand ändern
+Config/              xcconfig je Flavor (AppStore, Research), Local.xcconfig für Team-ID (nicht im Git)
+Scripts/             Build-Phasen, z. B. Prüfung der Modell-Registry
 App/                 SwiftUI-App (iOS)
 Packages/
   LiveSplatCore/     Swift-Paket für iOS und macOS
@@ -53,20 +71,21 @@ Packages/
     Trainer/         Metal-Kernels, Adam, Farb-Löser, Verdichtung
     Renderer/        Sortierung, Rasterizer, MetalFX
     Export/          ply, spz, glTF KHR, Nerfstudio, Kollisionsnetz
-    Models/          Modell-Registry mit Lizenzfeld
-Bench/               Benchmark, Messprotokolle (Daten nicht im Git)
+    Models/          Modell-Registry mit Lizenzfeld (model-registry.json)
+    Diagnostics/     Speicher- und Zeitmessung, gemeinsam für App und Bench
+    Legal/           Daten der Lizenzseite (third-party-notices.json)
+Bench/               Swift-Paket mit livesplat-bench, Messprotokoll in Bench/README.md (Daten nicht im Git)
 Research/            Paper-Entwurf, Abbildungen, Ergebnistabellen
 docs/                Konzept, Roadmap, Entscheidungen, App Store
 ```
 
-## Erste Aufgaben (M0)
+Ordner wie `Capture/`, `Depth/`, `Trainer/` entstehen mit dem ersten Code des jeweiligen Meilensteins.
 
-1. Xcode-Projekt und Swift-Paket `LiveSplatCore` (iOS und macOS) anlegen. Deployment Target in M0 festlegen und in `docs/ENTSCHEIDUNGEN.md` begründen.
-2. App-Store-Grundlagen aus `docs/APP-STORE.md`: Kamera-Begründung, Privacy Manifest, Lizenzseite, LiDAR-Prüfung mit Hinweis.
-3. Modell-Registry mit Lizenzfeld und Build-Schalter.
-4. Benchmark in `Bench/`: PSNR, SSIM, Zeit, Spitzenspeicher.
+## Neue Code-Abhängigkeit oder neues Modell
 
-Danach M1 (Capture-App) und M2 (Viewer).
+1. Eintrag in `THIRD_PARTY.md` mit Lizenz und Build-Spalte.
+2. Bei Code mit Pflichthinweis: Lizenztext in `Legal/third-party-notices.json` (erscheint auf der Lizenzseite).
+3. Bei Modellen: Eintrag in `model-registry.json` mit gleichem Namen und `bundledResource`. Die Build-Phase bricht ab, wenn etwas nicht passt (E18).
 
 ## Offene Punkte beim Projektinhaber
 

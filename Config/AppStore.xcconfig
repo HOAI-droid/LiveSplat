@@ -1,0 +1,5 @@
+// Flavor: public App Store build (decision E10).
+#include "Base.xcconfig"
+
+LIVESPLAT_FLAVOR = appStore
+PRODUCT_BUNDLE_IDENTIFIER = $(LIVESPLAT_BUNDLE_ID)

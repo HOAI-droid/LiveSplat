@@ -1,0 +1,7 @@
+// Flavor: research build. May contain research-only models; never uploaded
+// to the App Store. Separate bundle ID so both builds fit on one device.
+#include "Base.xcconfig"
+
+LIVESPLAT_FLAVOR = research
+PRODUCT_BUNDLE_IDENTIFIER = $(LIVESPLAT_BUNDLE_ID).research
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) LIVESPLAT_RESEARCH

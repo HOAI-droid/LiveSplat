@@ -6,7 +6,7 @@ LiveSplat ist zugleich ein Forschungsprojekt und soll kostenlos im App Store ers
 
 ## Status
 
-Konzeptphase abgeschlossen (18.12.2026). Als Nächstes folgt Meilenstein M0: Grundgerüst und Messplatz.
+Meilenstein M0 (Grundgerüst und Messplatz) in Arbeit, Stand 18.12.2026.
 
 ## Dokumentation
 
@@ -18,6 +18,12 @@ Konzeptphase abgeschlossen (18.12.2026). Als Nächstes folgt Meilenstein M0: Gru
 
 ## Voraussetzungen
 
-- Mac mit Apple-Chip und aktuellem Xcode
+- Mac mit Apple-Chip und Xcode 26 oder neuer
 - iPhone mit LiDAR (Pro-Modelle), Zielgerät iPhone 16 Pro
 - Apple Developer Program für TestFlight und App Store
+
+## Loslegen
+
+1. `Config/Local.xcconfig.example` nach `Config/Local.xcconfig` kopieren, Team-ID und Bundle-ID eintragen.
+2. `LiveSplat.xcodeproj` in Xcode öffnen, Schema „LiveSplat" (App Store) oder „LiveSplat Research" wählen.
+3. Tests des Kerns: `cd Packages/LiveSplatCore && swift test`, Benchmark: siehe [`Bench/README.md`](Bench/README.md).

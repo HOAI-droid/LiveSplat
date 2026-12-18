@@ -23,20 +23,43 @@ struct SplatViewerView: View {
     @State private var initialOrbit = OrbitCamera(target: .zero, distance: 2)
     @State private var renderer: MetalSplatRenderer?
     @State private var exporting = false
+    @State private var measuring = false
+    @State private var measurements = MeasurementSet()
+    @State private var pendingPoint: SIMD3<Float>?
+    @State private var picking = false
+    @State private var calibrating: MeasurementSet.Segment?
+    @State private var measureMessage: String?
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let renderer, cloud != nil {
-                MetalSplatView(renderer: renderer, orbit: orbit)
-                    .ignoresSafeArea()
-                    .gesture(orbitGesture.simultaneously(with: zoomGesture))
-                    .onTapGesture(count: 2) { withAnimation { orbit = initialOrbit } }
-                VStack {
+                GeometryReader { geometry in
+                    MetalSplatView(renderer: renderer, orbit: orbit)
+                        .gesture(orbitGesture.simultaneously(with: zoomGesture))
+                        .onTapGesture(count: 2) { withAnimation { orbit = initialOrbit } }
+                        .onTapGesture { location in
+                            if measuring { pick(at: location, size: geometry.size) }
+                        }
+                        .overlay {
+                            if measuring || !measurements.segments.isEmpty {
+                                MeasureOverlay(set: measurements, pending: pendingPoint, orbit: orbit, size: geometry.size)
+                            }
+                        }
+                }
+                .ignoresSafeArea()
+                VStack(spacing: 10) {
                     Spacer()
+                    if measuring { measurePanel }
                     HStack {
                         FrameTimeBadge(timer: renderer.timer, splats: renderer.splatCount)
                         Spacer()
+                        GlassIconButton(symbol: "ruler", label: "Messen", isOn: measuring) {
+                            withAnimation(.snappy) {
+                                measuring.toggle()
+                                pendingPoint = nil
+                            }
+                        }
                         GlassIconButton(symbol: "scope", label: "Ansicht zurücksetzen") {
                             withAnimation { orbit = initialOrbit }
                         }
@@ -62,9 +85,15 @@ struct SplatViewerView: View {
                 }
             }
         }
+        .sheet(item: $calibrating) { segment in
+            CalibrationView(set: $measurements, segment: segment)
+                .presentationDetents([.medium])
+        }
+        .onChange(of: measurements) { saveMeasurements() }
         .sheet(isPresented: $exporting) {
             if let cloud {
-                ExportView(cloud: cloud, title: source.title)
+                // The scale correction of the Kontrollmaß applies to every export.
+                ExportView(cloud: cloud.scaled(by: measurements.scale), title: source.title)
                     .environment(\.colorScheme, .dark)
             }
         }
@@ -72,7 +101,7 @@ struct SplatViewerView: View {
     }
 
     private var orbitGesture: some Gesture {
-        DragGesture(minimumDistance: 1)
+        DragGesture(minimumDistance: 4)
             .onChanged { value in
                 let start = dragStart ?? orbit
                 if dragStart == nil { dragStart = orbit }
@@ -113,9 +142,93 @@ struct SplatViewerView: View {
             self.initialOrbit = framing
             self.orbit = framing
             self.cloud = loaded
+            if !source.securityScoped { measurements = MeasurementSet.load(for: source.url) }
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+// MARK: Measuring
+
+extension SplatViewerView {
+    private var measurePanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                if picking {
+                    ProgressView().controlSize(.small)
+                }
+                Text(measureMessage ?? (pendingPoint == nil ? "Ersten Punkt antippen" : "Zweiten Punkt antippen"))
+                    .font(.subheadline)
+                Spacer(minLength: 0)
+                if measurements.scale != 1 {
+                    Text("Maßstab \(CalibrationView.factor(measurements.scale))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let last = measurements.segments.last {
+                HStack(spacing: 8) {
+                    Text(MeasureOverlay.format(measurements.length(last)))
+                        .font(.title2.weight(.semibold).monospacedDigit())
+                    Spacer(minLength: 0)
+                    Button("Kontrollmaß") { calibrating = last }
+                        .buttonStyle(.bordered)
+                    Button("Rückgängig", systemImage: "arrow.uturn.backward") {
+                        measurements.segments.removeLast()
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                    Button("Alle löschen", systemImage: "trash", role: .destructive) {
+                        measurements.segments.removeAll()
+                        pendingPoint = nil
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .padding(14)
+        .glassEffect(.regular, in: .rect(cornerRadius: Theme.cardRadius))
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    /// Finds the surface under a tap (off the main thread) and adds a point.
+    private func pick(at location: CGPoint, size: CGSize) {
+        guard let cloud, !picking else { return }
+        let camera = orbit.renderCamera(width: max(1, Int(size.width)), height: max(1, Int(size.height)))
+        let pixel = SIMD2(Float(location.x), Float(location.y))
+        picking = true
+        Task {
+            let hit = await Task.detached(priority: .userInitiated) {
+                SplatPicker.pick(cloud, camera: camera, pixel: pixel)
+            }.value
+            picking = false
+            guard let hit else {
+                measureMessage = "Keine Fläche getroffen"
+                try? await Task.sleep(for: .seconds(1.5))
+                measureMessage = nil
+                return
+            }
+            measureMessage = nil
+            if let first = pendingPoint {
+                withAnimation(.snappy) {
+                    measurements.segments.append(MeasurementSet.Segment(a: first, b: hit.point, weakest: hit.coverage))
+                    pendingPoint = nil
+                }
+            } else {
+                pendingPoint = hit.point
+            }
+        }
+    }
+
+    /// Scans are inside the app's container; files opened from elsewhere keep
+    /// their measurements only while the viewer is open.
+    private func saveMeasurements() {
+        guard !source.securityScoped else { return }
+        let exists = FileManager.default.fileExists(atPath: MeasurementSet.sidecar(for: source.url).path)
+        guard exists || measurements != MeasurementSet() else { return }
+        try? measurements.save(for: source.url)
     }
 }
 

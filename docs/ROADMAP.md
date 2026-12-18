@@ -86,6 +86,7 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 - [ ] Boden auf Y = 0, Achsausrichtung am Grundriss, Kontrollmaß
   - 18.12.2026: Boden und Wandrichtung aus den flachen Splats geschätzt, Drehung samt SH-Koeffizienten (E46). **Offen:** ARKit-Ebenen als zweite Quelle, Wand antippen, Kontrollmaß.
 - [ ] Messen, Schnittbox, gespeicherte Ansichten
+  - 18.12.2026: Messen von Punkt zu Punkt und Kontrollmaß im Viewer (`Renderer/SplatPicker.swift`, E47): Treffer bei halber aufsummierter Deckkraft, Maße und Maßstab je Scan in `measurements.json`, Exporte übernehmen den korrigierten Maßstab. **Offen:** Messung an einer Referenzstrecke auf dem iPhone, Schnittbox, gespeicherte Ansichten.
 - **Abnahme:** Dateien öffnen fehlerfrei in SuperSplat und auf der Quest 3; Messung auf der Referenzstrecke unter 1 % Abweichung.
 
 ### M9 Veröffentlichung im App Store

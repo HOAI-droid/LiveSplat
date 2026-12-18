@@ -22,6 +22,7 @@ usage:
                         [--pose-lr 0.0001] [--exposure-lr 0.001] [--correction-warmup 500]
                         [--out <file.ply>]
   livesplat-bench colors [--dataset <scan-dir>] [--passes 5] [--omega 1] [--adam-lr 0.025] [--eval-views <n>]
+  livesplat-bench pick [--picks 200] [--padding <n>]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
 eval      one method on one dataset
@@ -35,6 +36,8 @@ instant   instant splats (M3): time to first splats, time per keyframe, held-out
 train     trainer (M4) from the instant splats: held-out PSNR/SSIM against steps and time;
           --patches 0 trains on one full image per step, --compare full adds that run
 colors    color solver (T3, M5) against Adam on the base color, geometry fixed
+pick      measuring tool (M8): surface hits on the synthetic room against the true distance;
+          --padding adds n splats behind the walls for timing at scene size
 export    export (M8): alignment, thinning, time and size per format; instant splats of the
           synthetic room without --file, random splats with --splats
 """
@@ -281,6 +284,33 @@ do {
             omega: Float(options["omega"] ?? "") ?? 1, adamLearningRate: Float(options["adam-lr"] ?? "") ?? 0.025,
             evalViews: options["eval-views"].flatMap(Int.init))
         print(TrainBench.colorMarkdown(rows, platform: BenchReport.currentPlatform()))
+
+    case "pick":
+        let frames = SyntheticRoom.frames(count: 120)
+        var cloud = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery).1
+        if let padding = options["padding"].flatMap(Int.init), padding > 0 {
+            var extra = ViewerTiming.syntheticCloud(count: padding, shDegree: 0)
+            for i in 0..<padding {
+                // Push every extra splat into a shell 8 to 20 m out, behind the room's walls.
+                let p = extra.position(i)
+                let length = max((p * p).sum().squareRoot(), 1e-3)
+                let r = 8 + 12 * Float(i) / Float(padding)
+                for a in 0..<3 { extra.positions[i * 3 + a] = p[a] / length * r }
+            }
+            cloud = [cloud, extra].reduce(into: GaussianCloud(count: 0, shDegree: 0)) { out, c in
+                out.count += c.count
+                out.positions += c.positions
+                out.logScales += c.logScales
+                out.rotations += c.rotations
+                out.logitOpacities += c.logitOpacities
+                out.shDC += c.shDC
+            }
+        }
+        let result = PickBench.run(cloud: cloud, frames: frames, holdoutEvery: holdoutEvery,
+                                   count: Int(options["picks"] ?? "") ?? 200)
+        print("## Messen: Instant-Splats synthetischer Raum\n")
+        print(result.markdown())
+        print("\nPlattform: \(BenchReport.currentPlatform())")
 
     case "export":
         let cloud: GaussianCloud

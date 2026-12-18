@@ -7,6 +7,7 @@ enum Theme {
     static let recording = Color(red: 1, green: 69 / 255, blue: 58 / 255)
     static let warning = Color(red: 1, green: 214 / 255, blue: 10 / 255)
     static let coverage = Color(red: 48 / 255, green: 209 / 255, blue: 88 / 255)
+    static let measure = Color(red: 1, green: 159 / 255, blue: 10 / 255)
 
     static let cardRadius: CGFloat = 22
     static let thumbnailRadius: CGFloat = 20

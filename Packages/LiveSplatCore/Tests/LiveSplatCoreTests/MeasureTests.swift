@@ -1,0 +1,149 @@
+import Foundation
+import Testing
+@testable import LiveSplatCore
+
+@Suite struct MeasureTests {
+    /// Square of flat disks on a plane: spacing 2 cm, sigma 1.5 cm, 0.5 mm thick.
+    static func plane(center: SIMD3<Float>, normal: SIMD3<Float>, size: Float, opacity: Float = 0.9) -> GaussianCloud {
+        let n = normal / (normal * normal).sum().squareRoot()
+        let helper: SIMD3<Float> = abs(n.y) < 0.9 ? [0, 1, 0] : [1, 0, 0]
+        func cross(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> SIMD3<Float> {
+            SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+        }
+        let u = cross(helper, n), uu = u / (u * u).sum().squareRoot()
+        let v = cross(n, uu)
+        // Rotation with columns (u, v, n) as a quaternion (local z = normal).
+        let m = [[uu.x, v.x, n.x], [uu.y, v.y, n.y], [uu.z, v.z, n.z]]
+        let w = (max(0, 1 + m[0][0] + m[1][1] + m[2][2])).squareRoot() / 2
+        var q: SIMD4<Float>
+        if w > 1e-3 {
+            q = SIMD4((m[2][1] - m[1][2]) / (4 * w), (m[0][2] - m[2][0]) / (4 * w), (m[1][0] - m[0][1]) / (4 * w), w)
+        } else {
+            // 180° turns; build from the largest diagonal entry.
+            let x = (max(0, 1 + m[0][0] - m[1][1] - m[2][2])).squareRoot() / 2
+            q = SIMD4(x, (m[0][1] + m[1][0]) / (4 * x), (m[0][2] + m[2][0]) / (4 * x), (m[2][1] - m[1][2]) / (4 * x))
+        }
+        let steps = Int(size / 0.02)
+        var cloud = GaussianCloud(count: steps * steps, shDegree: 0)
+        for a in 0..<steps {
+            for b in 0..<steps {
+                let i = a * steps + b
+                let p = center + (Float(a) - Float(steps - 1) / 2) * 0.02 * uu + (Float(b) - Float(steps - 1) / 2) * 0.02 * v
+                for k in 0..<3 { cloud.positions[i * 3 + k] = p[k] }
+                for k in 0..<4 { cloud.rotations[i * 4 + k] = q[k] }
+                cloud.logScales[i * 3] = log(0.015)
+                cloud.logScales[i * 3 + 1] = log(0.015)
+                cloud.logScales[i * 3 + 2] = log(0.0005)
+                cloud.logitOpacities[i] = GaussianCloud.logit(opacity)
+            }
+        }
+        return cloud
+    }
+
+    static func merge(_ a: GaussianCloud, _ b: GaussianCloud) -> GaussianCloud {
+        var out = GaussianCloud(count: a.count + b.count, shDegree: 0)
+        out.positions = a.positions + b.positions
+        out.rotations = a.rotations + b.rotations
+        out.logScales = a.logScales + b.logScales
+        out.logitOpacities = a.logitOpacities + b.logitOpacities
+        out.shDC = a.shDC + b.shDC
+        return out
+    }
+
+    static let camera: RenderCamera = {
+        let k = CameraIntrinsics(fx: 500, fy: 500, cx: 320, cy: 240, width: 640, height: 480)
+        return RenderCamera(pose: .lookAt(eye: [0, 0, 0], target: [0, 0, -1]), intrinsics: k, near: 0.05)
+    }()
+
+    @Test func rayAndScreenAreInverse() {
+        let camera = RenderCamera(pose: .lookAt(eye: [1, 2, 3], target: [0, 0.5, -1]), intrinsics: Self.camera.intrinsics)
+        for pixel in [SIMD2<Float>(10, 20), [320, 240], [600, 470]] {
+            let (o, d) = SplatPicker.ray(camera: camera, pixel: pixel)
+            let back = SplatPicker.screen(o + 4 * d, camera: camera)!
+            #expect(abs(back.x - pixel.x) < 1e-2 && abs(back.y - pixel.y) < 1e-2)
+        }
+    }
+
+    @Test func hitsAFrontalWall() throws {
+        let wall = Self.plane(center: [0, 0, -3], normal: [0, 0, 1], size: 3)
+        for pixel in [SIMD2<Float>(320, 240), [100, 50], [555, 400]] {
+            let hit = try #require(SplatPicker.pick(wall, camera: Self.camera, pixel: pixel))
+            #expect(abs(hit.point.z + 3) < 0.001, "z \(hit.point.z)")
+            #expect(hit.coverage > 0.9)
+        }
+    }
+
+    @Test func hitsAnObliqueWallOnItsPlane() throws {
+        let normal = SIMD3<Float>(sin(0.8), 0, cos(0.8))
+        let center = SIMD3<Float>(0.3, 0, -2.5)
+        let wall = Self.plane(center: center, normal: normal, size: 3)
+        for pixel in [SIMD2<Float>(320, 240), [250, 100], [400, 380]] {
+            let hit = try #require(SplatPicker.pick(wall, camera: Self.camera, pixel: pixel))
+            let offPlane = ((hit.point - center) * normal).sum()
+            #expect(abs(offPlane) < 0.002, "pixel \(pixel): \(offPlane) m off the plane")
+            let screen = SplatPicker.screen(hit.point, camera: Self.camera)!
+            #expect(abs(screen.x - pixel.x) < 0.05 && abs(screen.y - pixel.y) < 0.05)
+        }
+    }
+
+    @Test func distanceOnTheFloorMatchesGeometry() throws {
+        // Floor 1.5 m below a camera that looks down the room.
+        let floor = Self.plane(center: [0, -1.5, -3], normal: [0, 1, 0], size: 4)
+        let k = Self.camera.intrinsics
+        let camera = RenderCamera(pose: .lookAt(eye: [0, 0, 0], target: [0, -1, -2]), intrinsics: k, near: 0.05)
+        let a = try #require(SplatPicker.pick(floor, camera: camera, pixel: [150, 300]))
+        let b = try #require(SplatPicker.pick(floor, camera: camera, pixel: [500, 420]))
+        func exact(_ pixel: SIMD2<Float>) -> SIMD3<Float> {
+            let (o, d) = SplatPicker.ray(camera: camera, pixel: pixel)
+            return o + (-1.5 - o.y) / d.y * d
+        }
+        let measured = ((a.point - b.point) * (a.point - b.point)).sum().squareRoot()
+        let truth = ((exact([150, 300]) - exact([500, 420])) * (exact([150, 300]) - exact([500, 420]))).sum().squareRoot()
+        #expect(abs(measured - truth) / truth < 0.002, "\(measured) vs \(truth)")
+    }
+
+    @Test func frontSurfaceOccludesTheBack() throws {
+        let back = Self.plane(center: [0, 0, -4], normal: [0, 0, 1], size: 5)
+        let front = Self.plane(center: [-0.75, 0, -2], normal: [0, 0, 1], size: 1.5)
+        let scene = Self.merge(back, front)
+        let left = try #require(SplatPicker.pick(scene, camera: Self.camera, pixel: [200, 240]))
+        let right = try #require(SplatPicker.pick(scene, camera: Self.camera, pixel: [500, 240]))
+        #expect(abs(left.point.z + 2) < 0.002)
+        #expect(abs(right.point.z + 4) < 0.002)
+        #expect(SplatPicker.pick(front, camera: Self.camera, pixel: [600, 50]) == nil)
+    }
+
+    @Test func faintSurfacesDoNotCount() {
+        let glass = Self.plane(center: [0, 0, -2], normal: [0, 0, 1], size: 2, opacity: 0.1)
+        #expect(SplatPicker.pick(glass, camera: Self.camera, pixel: [320, 240]) == nil)
+    }
+
+    @Test func calibrationScalesLengthsAndPersists() throws {
+        var set = MeasurementSet()
+        let segment = MeasurementSet.Segment(a: [0, 0, 0], b: [0, 0, 2.02])
+        set.segments.append(segment)
+        #expect(abs(set.length(segment) - 2.02) < 1e-6)
+        #expect(abs(MeasurementSet.deviation(measured: 2.02, reference: 2) - 0.01) < 1e-6)
+        set.calibrate(segment, toMeters: 2)
+        #expect(abs(set.length(segment) - 2) < 1e-6)
+        #expect(set.reference?.measuredMeters == 2.02)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("measure-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("trained_splats.ply")
+        #expect(MeasurementSet.sidecar(for: file).lastPathComponent == "trained_splats.measure.json")
+        #expect(MeasurementSet.load(for: file) == MeasurementSet())
+        try set.save(for: file)
+        #expect(MeasurementSet.load(for: file) == set)
+        // Inside a scan folder the instant and trained splats share one file.
+        try Data("{}".utf8).write(to: directory.appendingPathComponent("transforms.json"))
+        #expect(MeasurementSet.sidecar(for: file).lastPathComponent == "measurements.json")
+        #expect(MeasurementSet.sidecar(for: directory.appendingPathComponent("instant_splats.ply")) == MeasurementSet.sidecar(for: file))
+
+        let cloud = randomCloud(10, degree: 1, seed: 2)
+        let scaled = cloud.scaled(by: set.scale)
+        #expect(abs(scaled.scale(3).x - cloud.scale(3).x * set.scale) < 1e-6)
+        #expect(abs(scaled.position(3).y - cloud.position(3).y * set.scale) < 1e-6)
+    }
+}

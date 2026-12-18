@@ -208,3 +208,21 @@ Misst Ausrichtung (Boden auf Y = 0, Wände achsparallel), Ausdünnen und je Form
 | | .glb | 0,09 s | 0,04 s | 36,0 MB | 72,0 |
 
 Ausrichtung für 1 Mio. Splats: Schätzen 456 ms, Anwenden 27 ms, Ausdünnen 238 ms. Zufällige Splats sind der ungünstige Fall für die Kompression; echte Scans liegen näher an den Instant-Splats. **Offen:** Messung auf dem iPhone, Öffnen in SuperSplat und auf der Quest 3.
+
+## Messen (M8)
+
+```bash
+cd Bench && swift run -c release livesplat-bench pick                     # 200 Punkte auf dem synthetischen Raum
+cd Bench && swift run -c release livesplat-bench pick --padding 950000 --picks 50   # Zeit bei 1 Mio. Splats
+```
+
+Tippt zufällige Pixel der Testansichten an und vergleicht den Abstand des Treffers mit der wahren Fläche des Raums.
+
+18.12.2026, Linux-Container, Release:
+
+| Splats | Antippen | ohne Treffer | Fehler Median | Fehler 95 % | Zeit Median | Zeit max |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 54 913 | 200 | 0 | < 0,1 mm | 0,1 mm | 0,4 ms | 1,9 ms |
+| 1 004 913 | 50 | 0 | < 0,1 mm | 0,1 mm | 13,4 ms | 13,9 ms |
+
+Der synthetische Raum hat exakte Tiefe, die Zahlen zeigen nur, dass der Treffer selbst nichts verfälscht. Die Genauigkeit echter Scans hängt an LiDAR und Posen und wird mit dem Kontrollmaß an einer Referenzstrecke gemessen (Abnahme M8: unter 1 %).

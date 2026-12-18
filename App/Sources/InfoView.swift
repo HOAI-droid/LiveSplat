@@ -10,6 +10,9 @@ struct InfoView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Darstellung") {
+                    AppearancePicker()
+                }
                 Section("App") {
                     LabeledContent("Version", value: Self.version)
                     LabeledContent("Build", value: BuildFlavor.current == .appStore ? "App Store" : "Forschung")
@@ -30,6 +33,7 @@ struct InfoView: View {
             .task {
                 catalog = Result { try LicenseCatalog.load() }
             }
+            .appAppearance()
         }
     }
 

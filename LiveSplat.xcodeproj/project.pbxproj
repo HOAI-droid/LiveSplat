@@ -7,10 +7,13 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		19324AE921070393AD596057 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEECC63C8BE6DBCBB32321C6 /* Theme.swift */; };
+		2D8DC92970BCB9B503E92896 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30F19426065A40E672F08156 /* Components.swift */; };
 		3196DEBBA7C02513CD0AA648 /* ScanHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98AFC0CDC4680F2CF893B871 /* ScanHomeView.swift */; };
 		54E1985169A8ADDFAA20BD36 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0EED57BC096A31D256FBD658 /* Assets.xcassets */; };
 		7318400E9308A15BD890D860 /* LiveSplatCore in Frameworks */ = {isa = PBXBuildFile; productRef = ACDE03ADA27BCFAA911324AA /* LiveSplatCore */; };
 		8A92496B73B521A5786F56FB /* InfoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F5B8B2DFB201DE8533EF571 /* InfoView.swift */; };
+		A55A0A91D8331E2936B030F0 /* Appearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FC31FDEDD8E687FCFEE706C /* Appearance.swift */; };
 		A940CA5C32AE16B35E4DBB15 /* LiveSplatApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A90BF052D7B3CA073E572422 /* LiveSplatApp.swift */; };
 		EBD5D6F1111A686A9A26D99F /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32B6F04B6DEFCF8636129D63 /* RootView.swift */; };
 		F99A67B9DA34D35875F0A7C1 /* ScanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F37C6A887C799C505337DF8 /* ScanView.swift */; };
@@ -20,16 +23,19 @@
 /* Begin PBXFileReference section */
 		0EED57BC096A31D256FBD658 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		1729A0E0580BB89DAB747AC3 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		30F19426065A40E672F08156 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
 		31E43541AE516FB6228AA54A /* Research.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Research.xcconfig; sourceTree = "<group>"; };
 		32B6F04B6DEFCF8636129D63 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		47BA1F419808E50729EF7EAC /* AppStore.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = AppStore.xcconfig; sourceTree = "<group>"; };
 		7F37C6A887C799C505337DF8 /* ScanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanView.swift; sourceTree = "<group>"; };
 		7F5B8B2DFB201DE8533EF571 /* InfoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InfoView.swift; sourceTree = "<group>"; };
+		7FC31FDEDD8E687FCFEE706C /* Appearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Appearance.swift; sourceTree = "<group>"; };
 		98AFC0CDC4680F2CF893B871 /* ScanHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanHomeView.swift; sourceTree = "<group>"; };
 		A1148A149AB78273B8245317 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		A90BF052D7B3CA073E572422 /* LiveSplatApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveSplatApp.swift; sourceTree = "<group>"; };
 		B00B27D377066356BF778394 /* LiveSplatCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = LiveSplatCore; path = Packages/LiveSplatCore; sourceTree = SOURCE_ROOT; };
 		C78A9510410DC19E485D8DEE /* LiveSplat.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = LiveSplat.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FEECC63C8BE6DBCBB32321C6 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -60,6 +66,16 @@
 				B00B27D377066356BF778394 /* LiveSplatCore */,
 			);
 			path = Packages;
+			sourceTree = "<group>";
+		};
+		2E4FA5DB164AB7BED007085C /* Design */ = {
+			isa = PBXGroup;
+			children = (
+				7FC31FDEDD8E687FCFEE706C /* Appearance.swift */,
+				30F19426065A40E672F08156 /* Components.swift */,
+				FEECC63C8BE6DBCBB32321C6 /* Theme.swift */,
+			);
+			path = Design;
 			sourceTree = "<group>";
 		};
 		6A91EB14DD407EEE2A8E4DAA /* Config */ = {
@@ -101,6 +117,7 @@
 		FEB45D1F4D88E035E46736D0 /* Sources */ = {
 			isa = PBXGroup;
 			children = (
+				2E4FA5DB164AB7BED007085C /* Design */,
 				7F5B8B2DFB201DE8533EF571 /* InfoView.swift */,
 				A90BF052D7B3CA073E572422 /* LiveSplatApp.swift */,
 				32B6F04B6DEFCF8636129D63 /* RootView.swift */,
@@ -210,11 +227,14 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A55A0A91D8331E2936B030F0 /* Appearance.swift in Sources */,
+				2D8DC92970BCB9B503E92896 /* Components.swift in Sources */,
 				8A92496B73B521A5786F56FB /* InfoView.swift in Sources */,
 				A940CA5C32AE16B35E4DBB15 /* LiveSplatApp.swift in Sources */,
 				EBD5D6F1111A686A9A26D99F /* RootView.swift in Sources */,
 				3196DEBBA7C02513CD0AA648 /* ScanHomeView.swift in Sources */,
 				F99A67B9DA34D35875F0A7C1 /* ScanView.swift in Sources */,
+				19324AE921070393AD596057 /* Theme.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

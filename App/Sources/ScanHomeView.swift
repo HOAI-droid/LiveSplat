@@ -12,6 +12,11 @@ struct ScanHomeView: View {
     @State private var importing = false
     @State private var viewing: SplatSource?
     @State private var pendingDelete: ScanSummary?
+    @State private var refining: RefineRequest?
+    /// The scan just recorded; offered for refinement when its sheet closes.
+    @State private var lastRecorded: ScanRequest?
+    /// Viewer to open once the refinement sheet is gone.
+    @State private var pendingView: SplatSource?
 
     var body: some View {
         ScrollView {
@@ -48,8 +53,14 @@ struct ScanHomeView: View {
             SplatViewerView(source: source)
         }
         .onAppear(perform: reload)
-        .fullScreenCover(item: $activeScan, onDismiss: reload) { request in
+        .fullScreenCover(item: $activeScan, onDismiss: scanClosed) { request in
             ScanView(request: request)
+        }
+        .sheet(item: $refining, onDismiss: refineClosed) { request in
+            RefineView(scan: request.scan, title: request.title) { result in
+                pendingView = SplatSource(url: result, title: request.title)
+            }
+            .presentationDetents([.medium, .large])
         }
         .confirmationDialog("Scan löschen?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
             Button("Löschen", role: .destructive) {
@@ -134,12 +145,23 @@ struct ScanHomeView: View {
                     Button {
                         open(scan)
                     } label: {
-                        ScanCard(title: scan.displayTitle, subtitle: scan.subtitle, preview: scan.previewImage)
+                        ScanCard(title: scan.displayTitle, subtitle: scan.subtitle, preview: scan.previewImage,
+                                 badge: scan.isRefined ? "sparkles" : nil)
                     }
                     .buttonStyle(.plain)
                     .disabled(scan.keyframes == nil)
                     .opacity(scan.keyframes == nil ? 0.5 : 1)
                     .contextMenu {
+                        if scan.hasInstantSplats {
+                            Button(scan.isRefined ? "Erneut verfeinern" : "Feinschliff", systemImage: "sparkles") {
+                                refining = RefineRequest(scan: scan.url, title: scan.displayTitle)
+                            }
+                        }
+                        if scan.isRefined {
+                            Button("Ohne Feinschliff ansehen", systemImage: "eye") {
+                                viewing = SplatSource(url: scan.instantSplats, title: scan.displayTitle)
+                            }
+                        }
                         Button("Löschen", systemImage: "trash", role: .destructive) { pendingDelete = scan }
                     }
                 }
@@ -154,14 +176,30 @@ struct ScanHomeView: View {
 
     // MARK: Actions
 
-    /// Opens the instant splats of a scan, or its start points for scans
-    /// recorded before M3.
+    /// Opens the refined splats of a scan, else its instant splats, else its
+    /// start points for scans recorded before M3.
     private func open(_ scan: ScanSummary) {
-        let instant = scan.url.appendingPathComponent(NerfstudioDatasetWriter.instantSplatsFile)
-        let file = FileManager.default.fileExists(atPath: instant.path)
-            ? instant
-            : scan.url.appendingPathComponent(NerfstudioDatasetWriter.startPointsFile)
+        let file = ScanRefiner.result(in: scan.url)
+            ?? (scan.hasInstantSplats ? scan.instantSplats : scan.url.appendingPathComponent(NerfstudioDatasetWriter.startPointsFile))
         viewing = SplatSource(url: file, title: scan.displayTitle)
+    }
+
+    private func refineClosed() {
+        reload()
+        if let pendingView {
+            viewing = pendingView
+            self.pendingView = nil
+        }
+    }
+
+    /// After a finished scan, offer the refinement right away.
+    private func scanClosed() {
+        reload()
+        guard let request = lastRecorded else { return }
+        lastRecorded = nil
+        guard let scan = scans.first(where: { $0.url.standardizedFileURL == request.directory.standardizedFileURL }),
+              scan.hasInstantSplats, !scan.isRefined else { return }
+        refining = RefineRequest(scan: scan.url, title: scan.displayTitle)
     }
 
     private func startScan() {
@@ -173,6 +211,7 @@ struct ScanHomeView: View {
             }
             let directory = try storage.newScanDirectory(mode: mode)
             activeScan = ScanRequest(mode: mode, quality: quality, directory: directory)
+            lastRecorded = activeScan
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -196,7 +235,17 @@ struct ScanRequest: Identifiable {
     var directory: URL
 }
 
+struct RefineRequest: Identifiable {
+    var id: URL { scan }
+    var scan: URL
+    var title: String
+}
+
 extension ScanSummary {
+    var instantSplats: URL { url.appendingPathComponent(NerfstudioDatasetWriter.instantSplatsFile) }
+    var hasInstantSplats: Bool { FileManager.default.fileExists(atPath: instantSplats.path) }
+    var isRefined: Bool { ScanRefiner.result(in: url) != nil }
+
     /// "Raum" plus date, e.g. "Raum · 18. Dez., 14:30".
     var displayTitle: String {
         let date = createdAt?.formatted(.dateTime.day().month(.abbreviated).hour().minute())

@@ -173,6 +173,8 @@ struct ScanCard: View {
     let title: String
     let subtitle: LocalizedStringKey
     let preview: URL?
+    /// Optional SF Symbol in the corner, e.g. for refined scans.
+    var badge: String? = nil
 
     @State private var thumbnail: UIImage?
 
@@ -189,6 +191,16 @@ struct ScanCard: View {
                     }
                 }
                 .clipShape(.rect(cornerRadius: Theme.thumbnailRadius))
+                .overlay(alignment: .topTrailing) {
+                    if let badge {
+                        Image(systemName: badge)
+                            .font(.caption.weight(.semibold))
+                            .padding(6)
+                            .glassEffect(.regular, in: .circle)
+                            .padding(6)
+                            .accessibilityLabel("Verfeinert")
+                    }
+                }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)

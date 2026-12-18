@@ -9,18 +9,12 @@ import SwiftUI
 final class CaptureController {
     private(set) var status = CaptureStatus() {
         didSet {
-            if status.blurryWindows > oldValue.blurryWindows { lastBlurryWindow = .now }
             if status.phase == .recording, recordingStarted == nil { recordingStarted = .now }
         }
     }
-    /// When the selector last discarded a window because every frame was blurred.
-    private(set) var lastBlurryWindow: Date?
     /// Start of the recording phase, for the elapsed-time display.
     private(set) var recordingStarted: Date?
 
-    var recentlyBlurry: Bool {
-        lastBlurryWindow.map { Date.now.timeIntervalSince($0) < 2 } ?? false
-    }
     @ObservationIgnored private(set) var capture: ARCaptureSession!
     /// Draws the instant splats over the camera image; nil without Metal.
     @ObservationIgnored let splatRenderer = try? MetalSplatRenderer()
@@ -143,15 +137,6 @@ struct ScanView: View {
         }
     }
 
-    private var hintSymbol: String {
-        if startError != nil { return "exclamationmark.triangle" }
-        switch controller.status.tracking {
-        case .insufficientFeatures: return "square.grid.3x3.square"
-        case .relocalizing, .notAvailable: return "location.slash"
-        default: return "tortoise"
-        }
-    }
-
     private var phaseText: LocalizedStringKey {
         switch controller.status.phase {
         case .idle, .warmingUp: "Belichtung wird eingestellt"
@@ -162,22 +147,27 @@ struct ScanView: View {
         }
     }
 
+    /// Hint from the scan advisor; before recording starts, tracking problems.
+    private var currentHint: ScanHint? {
+        if let hint = controller.status.hint { return hint }
+        switch controller.status.tracking {
+        case .excessiveMotion: return .slowDown
+        case .insufficientFeatures: return .moreTexture
+        case .relocalizing, .notAvailable: return .trackingLost
+        case .initializing, .normal: return nil
+        }
+    }
+
     private var hint: LocalizedStringKey? {
         if let startError { return LocalizedStringKey(startError) }
-        switch controller.status.tracking {
-        case .excessiveMotion: return "Langsamer bewegen"
-        case .insufficientFeatures: return "Zu wenig Struktur im Bild"
-        case .relocalizing: return "Position wird wiedergefunden …"
-        case .notAvailable: return "Tracking nicht verfügbar"
-        case .initializing, .normal: break
-        }
-        if controller.recentlyBlurry {
-            return "Bilder unscharf, langsamer bewegen"
-        }
-        if controller.status.droppedKeyframes > 0 {
-            return "Speichern kommt nicht nach, bitte langsamer"
-        }
+        if let hint = currentHint { return hint.text }
+        if controller.status.droppedKeyframes > 0 { return "Speichern kommt nicht nach, bitte langsamer" }
         return nil
+    }
+
+    private var hintSymbol: String {
+        if startError != nil { return "exclamationmark.triangle" }
+        return currentHint?.symbol ?? "tortoise"
     }
 
     private func start() {
@@ -187,6 +177,32 @@ struct ScanView: View {
             try controller.capture.start(mode: request.mode, quality: request.quality, directory: request.directory, appVersion: version)
         } catch {
             startError = error.localizedDescription
+        }
+    }
+}
+
+extension ScanHint {
+    var text: LocalizedStringKey {
+        switch self {
+        case .trackingLost: "Position verloren, zurück zu einer bekannten Stelle"
+        case .slowDown: "Langsamer bewegen"
+        case .moreLight: "Wenig Licht: Licht einschalten oder langsamer bewegen"
+        case .moreTexture: "Zu wenig Struktur im Bild"
+        case .tooClose: "Etwas mehr Abstand halten"
+        case .tooFar: "Näher herangehen"
+        case .keepMoving: "Weitergehen, neue Bereiche aufnehmen"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .trackingLost: "location.slash"
+        case .slowDown: "tortoise"
+        case .moreLight: "lightbulb"
+        case .moreTexture: "square.grid.3x3.square"
+        case .tooClose: "arrow.down.left.and.arrow.up.right"
+        case .tooFar: "arrow.up.left.and.arrow.down.right"
+        case .keepMoving: "figure.walk"
         }
     }
 }

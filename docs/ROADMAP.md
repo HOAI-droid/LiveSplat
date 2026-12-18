@@ -69,6 +69,10 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 ### M6 Training während des Scans
 - [ ] Live-Schleife mit Budget pro Bild (siehe KONZEPT, Abschnitt Live-Schleife)
 - [ ] Nur Neues hinzufügen, Freiraum-Prüfung, Thermik-Regler (T11)
+- [ ] Feinschliff nach Scanende in der App
+  - 18.12.2026: `Trainer/ScanRefiner.swift` trainiert die Instant-Splats an den Keyframes (Arbeitsbreite 480 px, 30 s, 1 min oder 3 min), GPU nur nach bestandenem Selbsttest gegen die CPU, sonst CPU; Ergebnis `trained_splats.ply` und `refinement.json` im Scan-Ordner (E45). Die App bietet ihn nach jedem Scan an, der Viewer zeigt danach das trainierte Ergebnis. **Offen:** erster Lauf auf dem iPhone, Messung von Zeit, dB und Wärme.
+- [ ] Scan-Hinweise während der Aufnahme
+  - 18.12.2026: `Capture/ScanAdvisor.swift` mit Hinweisen „Langsamer bewegen“, „Mehr Licht“, „Mehr Struktur“, „Abstand“ und „Weitergehen“, entprellt (E44). **Offen:** Schwellen mit echten Scans prüfen.
 - **Abnahme:** Tracking bleibt flüssig; Feinschliff nach Scanende höchstens 60 s; kein Thermik-Status „serious" in einem 5-Minuten-Scan.
 
 ### M7 Neural Engine

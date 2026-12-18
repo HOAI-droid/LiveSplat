@@ -14,15 +14,6 @@ import CoreImage
 import Foundation
 import ImageIO
 
-public enum TrackingQuality: Equatable, Sendable {
-    case normal
-    case initializing
-    case excessiveMotion
-    case insufficientFeatures
-    case relocalizing
-    case notAvailable
-}
-
 public struct CaptureStatus: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
         case idle
@@ -47,6 +38,8 @@ public struct CaptureStatus: Equatable, Sendable {
     public var splats = 0
     /// Time for upsampling and splatting the last keyframe.
     public var instantMilliseconds: Double = 0
+    /// Hint for the person scanning (ScanAdvisor), nil when all is well.
+    public var hint: ScanHint?
 
     public init() {}
 }
@@ -68,6 +61,8 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
     private var pendingWrites = 0
     private var cachedSceneDepth: Float?
     private var frameCounter = 0
+    private var advisor = ScanAdvisor(maxBlurPixels: 2, maxDepth: 5)
+    private var previousSample: FrameSample?
 
     // Confined to ioQueue.
     private var writer: NerfstudioDatasetWriter?
@@ -151,6 +146,8 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             pendingWrites = 0
             cachedSceneDepth = nil
             frameCounter = 0
+            advisor = ScanAdvisor(maxBlurPixels: policy.maxBlurPixels, maxDepth: mode.maxDepthMeters)
+            previousSample = nil
             publish()
         }
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
@@ -227,10 +224,20 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         if let keyframe = selector.process(sample, payload: FrameBox(frame)) {
             enqueue(keyframe)
         }
+        var changed = false
         if selector.blurryWindows != blurryBefore {
             status.blurryWindows = selector.blurryWindows
-            publish()
+            changed = true
         }
+        let blur = previousSample.map { KeyframeSelector<FrameBox>.estimateBlur(from: $0, to: sample) }
+        previousSample = sample
+        if advisor.observe(ScanAdvisor.Observation(
+            timestamp: frame.timestamp, tracking: tracking, blurPixels: blur, exposureSeconds: camera.exposureDuration,
+            sceneDepth: cachedSceneDepth, keyframes: selector.keyframeCount, blurryWindows: selector.blurryWindows)) {
+            status.hint = advisor.hint
+            changed = true
+        }
+        if changed { publish() }
     }
 
     public func session(_ session: ARSession, didFailWithError error: any Error) {

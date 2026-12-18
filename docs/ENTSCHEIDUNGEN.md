@@ -2,6 +2,13 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 18.12.2026 – Scan-Hilfe und Feinschliff in der App
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E44 | Scan-Hinweise aus einem plattformunabhängigen `ScanAdvisor`: immer nur ein Hinweis, feste Rangfolge (Tracking verloren, langsamer, mehr Licht, mehr Struktur, zu nah, zu weit, weitergehen); Unschärfe als Median über 15 Bilder ab 80 % der Keyframe-Grenze, „Mehr Licht“ bei Belichtung über 1/40 s zusammen mit Unschärfe oder 4 s lang; zu nah unter 0,3 m, zu weit wenn 90 % der Tiefe hinter der Modus-Grenze liegen; weitergehen nach 5 s ohne neuen Keyframe. Ein Hinweis erscheint erst nach 0,5 s, bleibt mindestens 1,5 s und verschwindet 0,5 s nach seiner Ursache; Tracking-Probleme ersetzen sofort | Der erste echte Scan (10 Keyframes in 23,5 s) war zu unscharf bei wenig Licht, die App sagte dazu nichts. Ein einzelner, ruhiger Hinweis lenkt weniger ab als mehrere wechselnde. Die Regeln sind unter Linux getestet. | Schwellen mit echten Scans nachstellen. Belichtung und Unschärfe stammen aus dem Kamerabild, kein zusätzlicher Rechenaufwand. |
+| E45 | Feinschliff nach Scanende als eigener Schritt (`ScanRefiner`): Training ab den Instant-Splats an allen Keyframes in 480 px Breite, Dauer wählbar (Standard 60 s), Ergebnis als `trained_splats.ply` neben den Instant-Splats, der Viewer bevorzugt es. Metal nur, wenn der Vorwärtsdurchlauf auf einem 96-px-Ausschnitt um weniger als 10⁻² von der CPU abweicht, sonst CPU mit Vermerk in `refinement.json` | Die Metal-Kernels sind auf dem iPhone noch nie gelaufen; ein falsches GPU-Ergebnis darf den Scan nicht verderben. Die Instant-Splats bleiben erhalten, ein zweiter Lauf startet wieder von ihnen. Abbrechen behält den erreichten Stand. | Läuft nur im Vordergrund. Die Live-Schleife (M6) ersetzt den Schritt später teilweise, dann wird er kürzer. |
+
 ## 18.12.2026 – M5 Beschleuniger
 
 | Nr. | Entscheidung | Begründung | Folge |

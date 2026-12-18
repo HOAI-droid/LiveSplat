@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+
+# Xcode
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+DerivedData/
+build/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved.bak
+
+# Benchmark-Daten (zu groß für Git, liegen lokal oder auf dem NAS)
+Bench/data/
+Bench/results/raw/
+
+# Trainingsausgaben
+*.ckpt
+*.pth
+outputs/
+
+# Python-Hilfsskripte (Konvertierung, Desktop-Referenzen)
+__pycache__/
+.venv/

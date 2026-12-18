@@ -1,0 +1,80 @@
+# Roadmap
+
+Laufende Checkliste. Erledigte Punkte werden abgehakt, Messergebnisse kommen mit Datum in die Spalte oder unter den Punkt. Hintergrund zu jedem Schritt steht in [`KONZEPT.md`](KONZEPT.md).
+
+Stand: 18.12.2026 – Konzeptphase abgeschlossen, noch kein Code.
+
+## Phase 1: Live-Scans mit LiDAR (iPhone 16 Pro)
+
+### M0 Grundgerüst und Messplatz
+- [ ] Xcode-Projekt (iOS-App) und Swift-Paket `LiveSplatCore` für iOS und macOS anlegen
+- [ ] App-Store-fähige Grundeinstellungen: Bundle-ID, Kamera-Begründung im Info.plist, Privacy Manifest, Lizenzseite in der App (siehe [`APP-STORE.md`](APP-STORE.md))
+- [ ] Modell-Registry mit Lizenzfeld und Build-Schalter App Store / Forschung
+- [ ] Benchmark `Bench/`: PSNR, SSIM, Zeit, Spitzenspeicher, auf zurückgehaltenen Bildern
+- [ ] Drei Referenzscans (Bauteil, Raum, Fassade) aufnehmen
+- [ ] Je eine Desktop-Referenz mit 30.000 Iterationen auf dem RTX-PC (gsplat oder Brush)
+- **Abnahme:** Benchmark läuft auf dem Mac gegen alle drei Datensätze und gibt Zahlen aus.
+
+### M1 Capture-App
+- [ ] ARKit-Session mit `sceneDepth` und Konfidenz, Belichtung und Weißabgleich fixieren
+- [ ] Keyframe-Auswahl (5 cm / 5°, schärfstes von 8 Bildern, Unschärfe aus Drehrate)
+- [ ] Export als Nerfstudio-Datensatz (transforms.json, Bilder, Tiefe, Konfidenz, Startpunkte)
+- [ ] Vergleich 1440p gegen 4K-Format
+- **Abnahme:** Datensatz trainiert am PC fehlerfrei; Tiefe und Bild unter 1 Pixel Versatz; Maßband-Test unter 1 % auf 5 m.
+
+### M2 Viewer
+- [ ] .ply und .spz laden
+- [ ] Rasterizer mit globaler Radix-Sortierung als Basis, Frame-Time-Anzeige
+- [ ] Hybride Sortierung mit Tile-Speicher (R1), kompakte Daten (R2), Chunks (R3), MetalFX (R4)
+- **Abnahme:** 1 Mio. Splats mit mindestens 60 Hz nativ und 120 Hz mit Hochskalierung, kein sichtbares Umspringen beim Drehen.
+
+### M3 Instant-Splats
+- [ ] Tiefe verdichten mit GPU-Bilateralfilter
+- [ ] Flache Scheiben-Initialisierung (T1), detailabhängige Dichte (T2)
+- [ ] Live-Anzeige im Kamerabild, Freiraum-Prüfung gegen Floater
+- **Abnahme:** erste Splats unter 0,5 s nach dem ersten Keyframe; Qualität gegenüber der Referenz dokumentiert.
+
+### M4 Trainer-Kern auf dem iPhone
+- [ ] msplat-Kernels nach iOS portieren (offiziell nur macOS)
+- [ ] Vorwärts- und Rückwärtsdurchlauf, Adam, Kachel-Batches (T5), Replay-Cache, flache Gaussians mit Flachheits-Regularisierung
+- [ ] Zuerst auf gespeicherten Datensätzen
+- **Abnahme:** mindestens Qualität von msplat mit 7.000 Iterationen in höchstens der halben Zeit.
+
+### M5 Beschleuniger
+- [ ] Farb-Löser (T3)
+- [ ] Fehlersteuerung, Einfrieren, Verdichtung an Fehlerpixeln (T4)
+- [ ] Training im Kameraformat YCbCr (T6), Posen und Belichtung mitoptimieren (T7), Auflösungsstufen (T8)
+- **Abnahme:** jeder Trick einzeln im A/B-Vergleich gemessen; gesamt höchstens 1 dB unter der Desktop-Referenz in höchstens 90 s.
+
+### M6 Training während des Scans
+- [ ] Live-Schleife mit Budget pro Bild (siehe KONZEPT, Abschnitt Live-Schleife)
+- [ ] Nur Neues hinzufügen, Freiraum-Prüfung, Thermik-Regler (T11)
+- **Abnahme:** Tracking bleibt flüssig; Feinschliff nach Scanende höchstens 60 s; kein Thermik-Status „serious" in einem 5-Minuten-Scan.
+
+### M7 Neural Engine
+- [ ] Prompt Depth Anything Small nach Core ML konvertieren, INT8- und palettisierte Varianten messen
+- [ ] Lizenz der Small-Transparent-Variante klären, dann ggf. einbauen
+- **Abnahme:** Tiefe pro Keyframe schneller als die Keyframe-Rate; messbarer Gewinn an dünnen Kanten, Profilen und Glas.
+
+### M8 Export und Werkzeuge
+- [ ] .ply (Y oben oder COLMAP), .spz, glTF mit `KHR_gaussian_splatting`, Nerfstudio-Datensatz, Quest-Preset
+- [ ] Boden auf Y = 0, Achsausrichtung am Grundriss, Kontrollmaß
+- [ ] Messen, Schnittbox, gespeicherte Ansichten
+- **Abnahme:** Dateien öffnen fehlerfrei in SuperSplat und auf der Quest 3; Messung auf der Referenzstrecke unter 1 % Abweichung.
+
+### M9 Veröffentlichung im App Store
+- [ ] Checkliste [`APP-STORE.md`](APP-STORE.md) vollständig
+- [ ] TestFlight-Betatest
+- [ ] Einreichung und Freigabe
+- **Abnahme:** App ist im App Store kostenlos verfügbar.
+
+## Phase 2 und Forschungsspur
+
+- [ ] **F1 Ohne LiDAR:** Tiefe aus Depth Anything V2 Small (Core ML, Apache 2.0) als Startwert, Maßstab über ARKit. Abnahme: Abstand zur LiDAR-Variante gemessen, Ziel unter 1 dB.
+- [ ] **F2 Fotosammlungen:** Vorhersage-Netz für Posen und Geometrie, zuerst auf dem Mac. Abnahme: 20–100 Fotos ergeben eine begehbare Szene, gemessen gegen COLMAP plus Desktop-3DGS.
+- [ ] **F3 Filmszenen:** Kamerafahrt, Brennweite pro Bild, bewegte Personen maskieren. Abnahme: Kulisse einer gemeinfreien Filmszene als begehbarer Splat.
+- [ ] **F4 Destillation:** kleine Vorhersage-Modelle für die Neural Engine (Vorlage Distill3R). Abnahme: F2 läuft vollständig auf dem iPhone.
+- [ ] **F5 Engines:** glTF mit Normalen, Kollisionsnetz und Kacheln. Abnahme: Szene lädt in Unreal Engine, PlayCanvas und Blender, eine Spielfigur läuft auf dem Kollisionsnetz.
+- [ ] **F6 Veröffentlichung:** offener Benchmark, Preprint, Quellcode des Trainers. Abnahme: alle Zahlen des Papers sind nachrechenbar.
+- [ ] **F7 Gelernter Optimierer:** LiDAR-Start plus gelernter Optimierer, klein genug für die Neural Engine; Training auf ScanNet++ mit SceneSplat-7K als Ziel, Nachtraining mit eigenen Scans. Abnahme: schneller als der handoptimierte Feinschliff aus M5 bei gleicher Qualität.
+- [ ] **F8 Unsicherheit pro Splat:** gemessen/geschätzt anzeigen, Maße mit Toleranz.

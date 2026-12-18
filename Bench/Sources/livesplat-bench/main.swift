@@ -22,6 +22,7 @@ usage:
                         [--pose-lr 0.0001] [--exposure-lr 0.001] [--correction-warmup 500]
                         [--out <file.ply>]
   livesplat-bench colors [--dataset <scan-dir>] [--passes 5] [--omega 1] [--adam-lr 0.025] [--eval-views <n>]
+  livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
 eval      one method on one dataset
 run       every method folder <renders>/<dataset>/<method> for every dataset in <data>
@@ -34,6 +35,8 @@ instant   instant splats (M3): time to first splats, time per keyframe, held-out
 train     trainer (M4) from the instant splats: held-out PSNR/SSIM against steps and time;
           --patches 0 trains on one full image per step, --compare full adds that run
 colors    color solver (T3, M5) against Adam on the base color, geometry fixed
+export    export (M8): alignment, thinning, time and size per format; instant splats of the
+          synthetic room without --file, random splats with --splats
 """
 
 func fail(_ message: String) -> Never {
@@ -278,6 +281,67 @@ do {
             omega: Float(options["omega"] ?? "") ?? 1, adamLearningRate: Float(options["adam-lr"] ?? "") ?? 0.025,
             evalViews: options["eval-views"].flatMap(Int.init))
         print(TrainBench.colorMarkdown(rows, platform: BenchReport.currentPlatform()))
+
+    case "export":
+        let cloud: GaussianCloud
+        let source: String
+        if let file = options["file"] {
+            cloud = try SplatFile.load(contentsOf: URL(fileURLWithPath: file))
+            source = URL(fileURLWithPath: file).lastPathComponent
+        } else if let n = options["splats"].flatMap(Int.init) {
+            cloud = ViewerTiming.syntheticCloud(count: n, shDegree: 0)
+            source = "\(n) zufällige Splats"
+        } else {
+            let frames = SyntheticRoom.frames(count: 120)
+            cloud = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery).1
+            source = "Instant-Splats synthetischer Raum"
+        }
+        let clock = ContinuousClock()
+        func seconds(_ d: Duration) -> Double { Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18 }
+        var t0 = clock.now
+        let alignment = SceneAlignment.estimate(cloud)
+        let tEstimate = seconds(t0.duration(to: clock.now))
+        t0 = clock.now
+        var prepared = cloud.aligned(alignment)
+        let tAlign = seconds(t0.duration(to: clock.now))
+        var tThin = 0.0
+        if let budget = options["budget"].flatMap(Int.init) {
+            t0 = clock.now
+            prepared = prepared.thinned(to: budget)
+            tThin = seconds(t0.duration(to: clock.now))
+        }
+        print("## Export: \(source), \(prepared.count) Splats, SH-Grad \(prepared.shDegree)\n")
+        print(String(format: "Ausrichtung: Drehung %.2f°, Boden %@, Wände %.2f; Schätzen %.0f ms, Anwenden %.0f ms%@\n",
+                     alignment.yaw * 180 / .pi, alignment.floorHeight.map { String(format: "%.3f m", $0) } ?? "nicht gefunden",
+                     alignment.wallConfidence, tEstimate * 1000, tAlign * 1000,
+                     options["budget"] == nil ? "" : String(format: ", Ausdünnen %.0f ms", tThin * 1000)))
+        print("| Format | Schreiben | Lesen | Größe | Byte/Splat |")
+        print("| --- | ---: | ---: | ---: | ---: |")
+        for format in SplatExportFormat.allCases {
+            t0 = clock.now
+            let data: Data = switch format {
+            case .ply: GaussianPLY.write(prepared)
+            case .spz: SPZ.write(prepared)
+            case .glb: GLTFSplat.writeGLB(prepared)
+            }
+            let tWrite = seconds(t0.duration(to: clock.now))
+            t0 = clock.now
+            let back: GaussianCloud = switch format {
+            case .ply: try GaussianPLY.read(data)
+            case .spz: try SPZ.read(data)
+            case .glb: try GLTFSplat.readGLB(data)
+            }
+            let tRead = seconds(t0.duration(to: clock.now))
+            guard back.count == prepared.count else { fail("\(format): read back \(back.count) splats") }
+            print(String(format: "| .%@ | %.2f s | %.2f s | %.1f MB | %.1f |", format.rawValue, tWrite, tRead,
+                         Double(data.count) / 1e6, Double(data.count) / Double(max(1, prepared.count))))
+            if let out = options["out"] {
+                let url = directory(out).appendingPathComponent("export.\(format.rawValue)")
+                try FileManager.default.createDirectory(at: directory(out), withIntermediateDirectories: true)
+                try data.write(to: url)
+            }
+        }
+        print("\nPlattform: \(BenchReport.currentPlatform())")
 
     default:
         fail(usage)

@@ -22,6 +22,7 @@ struct SplatViewerView: View {
     @State private var zoomStart: OrbitCamera?
     @State private var initialOrbit = OrbitCamera(target: .zero, distance: 2)
     @State private var renderer: MetalSplatRenderer?
+    @State private var exporting = false
 
     var body: some View {
         ZStack {
@@ -54,6 +55,19 @@ struct SplatViewerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .environment(\.colorScheme, .dark)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if cloud != nil {
+                    Button("Exportieren", systemImage: "square.and.arrow.up") { exporting = true }
+                }
+            }
+        }
+        .sheet(isPresented: $exporting) {
+            if let cloud {
+                ExportView(cloud: cloud, title: source.title)
+                    .environment(\.colorScheme, .dark)
+            }
+        }
         .task(id: source) { await load() }
     }
 

@@ -185,3 +185,26 @@ Die Störung (`--pose-noise` in m, `--angle-noise` in Grad, `--exposure-noise` a
 | T7 gestört, ab Schritt 0 | Lernrate Pose/Belichtung 3·10⁻⁵/10⁻³, 3·10⁻⁴/3·10⁻³, 10⁻³/10⁻² | 28,15 / 26,88 / 25,63 dB |
 
 Gleichverteilt erreicht das Training 33,57 dB erst nach 1500 Schritten (192 s): T4 spart rund 31 % Zeit (E41). T3 hilft für Farben ohne Training (Live-Phase), nicht vor dem vollen Training (E40). T8 ist auf der CPU bei gleicher Zeit neutral (E42). T7 hilft bei gestörten Posen deutlich und kostet bei exakten wenig, wenn es erst nach 500 Schritten einsetzt (E43).
+
+## Export (M8)
+
+```bash
+cd Bench && swift run -c release livesplat-bench export                       # Instant-Splats des synthetischen Raums
+cd Bench && swift run -c release livesplat-bench export --splats 1000000 --budget 500000
+cd Bench && swift run -c release livesplat-bench export --file <scan>/trained_splats.ply --out results/export
+```
+
+Misst Ausrichtung (Boden auf Y = 0, Wände achsparallel), Ausdünnen und je Format Schreiben, Lesen und Größe. Jede Datei wird zurückgelesen.
+
+18.12.2026, Linux-Container (x86, ohne GPU), Release:
+
+| Eingabe | Format | Schreiben | Lesen | Größe | Byte/Splat |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Instant-Splats synthetischer Raum (54 913) | .ply | < 0,01 s | < 0,01 s | 3,7 MB | 68,0 |
+| | .spz | 0,04 s | 0,01 s | 0,5 MB | 9,5 |
+| | .glb | 0,01 s | < 0,01 s | 4,0 MB | 72,0 |
+| 1 Mio. zufällige Splats, ausgedünnt auf 500 000 | .ply | 0,05 s | 0,05 s | 34,0 MB | 68,0 |
+| | .spz | 0,43 s | 0,14 s | 10,0 MB | 20,0 |
+| | .glb | 0,09 s | 0,04 s | 36,0 MB | 72,0 |
+
+Ausrichtung für 1 Mio. Splats: Schätzen 456 ms, Anwenden 27 ms, Ausdünnen 238 ms. Zufällige Splats sind der ungünstige Fall für die Kompression; echte Scans liegen näher an den Instant-Splats. **Offen:** Messung auf dem iPhone, Öffnen in SuperSplat und auf der Quest 3.

@@ -1,4 +1,4 @@
-// Reads Niantic's .spz format (github.com/nianticlabs/spz, MIT), checked
+// Reads and writes Niantic's .spz format (github.com/nianticlabs/spz, MIT), checked
 // against the reference implementation src/cc/load-spz.cc as of Dec 2026.
 //
 // Versions 1–3: one gzip stream holding a 16-byte header and the attribute
@@ -132,5 +132,73 @@ public enum SPZ {
         }
         q[largest] = max(0, 1 - sumSquares).squareRoot()
         return q
+    }
+}
+
+// MARK: Writing
+
+public extension SPZ {
+    /// Writes version 3 (gzip, smallest-three rotations), which every current
+    /// reader accepts, quantized as in the reference (save-spz.cc): 24-bit
+    /// fixed-point positions with 12 fractional bits, 8-bit alpha, color and
+    /// log scale, SH band 1 with 5 bits and higher bands with 4 bits.
+    static func write(_ cloud: GaussianCloud, fractionalBits: Int = 12) -> Data {
+        let n = cloud.count
+        let degree = min(cloud.shDegree, 3)
+        let dim = shDimension(degree), fileDim = cloud.restCoefficients
+        var b = [UInt8]()
+        b.reserveCapacity(16 + n * (9 + 1 + 3 + 3 + 4 + dim * 3))
+        func u32(_ v: UInt32) { for k in 0..<4 { b.append(UInt8(truncatingIfNeeded: v >> (8 * UInt32(k)))) } }
+        u32(magic)
+        u32(3)
+        u32(UInt32(n))
+        b += [UInt8(degree), UInt8(fractionalBits), cloud.antialiased ? 1 : 0, 0]
+        func byte(_ x: Float) -> UInt8 { UInt8(min(255, max(0, x.rounded()))) }
+
+        let scale = Float(1 << fractionalBits)
+        let limit = Float(1 << 23) - 1
+        for i in 0..<n {
+            for a in 0..<3 {
+                let fixed = Int32(min(limit, max(-limit, (cloud.positions[i * 3 + a] * scale).rounded())))
+                let bits = UInt32(bitPattern: fixed)
+                b += [UInt8(truncatingIfNeeded: bits), UInt8(truncatingIfNeeded: bits >> 8), UInt8(truncatingIfNeeded: bits >> 16)]
+            }
+        }
+        for i in 0..<n { b.append(byte(cloud.opacity(i) * 255)) }
+        for k in 0..<(n * 3) { b.append(byte((cloud.shDC[k] * colorScale + 0.5) * 255)) }
+        for k in 0..<(n * 3) { b.append(byte((cloud.logScales[k] + 10) * 16)) }
+        for i in 0..<n {
+            let q = packSmallestThree(cloud.rotation(i))
+            for k in 0..<4 { b.append(UInt8(truncatingIfNeeded: q >> (8 * UInt32(k)))) }
+        }
+        for i in 0..<n {
+            for k in 0..<dim {
+                let bucket = k < 3 ? 1 << (8 - 5) : 1 << (8 - 4)
+                for c in 0..<3 {
+                    let x = cloud.shRest[(i * fileDim + k) * 3 + c]
+                    let q = Int((x * 128).rounded()) + 128
+                    let bucketed = (q + bucket / 2) / bucket * bucket
+                    b.append(UInt8(min(255, max(0, bucketed))))
+                }
+            }
+        }
+        return Data(Deflate.gzip(b))
+    }
+
+    /// Inverse of `unpackSmallestThree`.
+    static func packSmallestThree(_ rotation: SIMD4<Float>) -> UInt32 {
+        let length = (rotation * rotation).sum().squareRoot()
+        var q = length > 0 ? rotation / length : SIMD4(0, 0, 0, 1)
+        var largest = 0
+        for i in 1..<4 where abs(q[i]) > abs(q[largest]) { largest = i }
+        if q[largest] < 0 { q = -q }
+        let mask: Float = Float((1 << 9) - 1)
+        var comp: UInt32 = 0
+        for i in 0..<4 where i != largest {
+            let negative: UInt32 = q[i] < 0 ? 1 : 0
+            let magnitude = UInt32(min(mask, (mask * abs(q[i]) / 0.707_106_78).rounded()))
+            comp = (comp << 10) | (negative << 9) | magnitude
+        }
+        return comp | UInt32(largest) << 30
     }
 }

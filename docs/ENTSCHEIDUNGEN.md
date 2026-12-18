@@ -2,6 +2,16 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 18.12.2026 – M2 Viewer
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E26 | Splats im Speicher als `GaussianCloud`: getrennte fp32-Arrays (Position, log-Skala, Quaternion x, y, z, w, Logit-Deckkraft, SH-DC, SH-Rest koeffizientenweise mit Farbe innen), Achsen intern RUB; Umrechnung nur in `Export/` (Inria-.ply = RDF, 180° um X inklusive SH-Vorzeichen) | Gleiche Parametrisierung wie 3DGS-Training, direkt als Metal-Puffer nutzbar. SH-Layout wie .spz, die Vorzeichentabelle stammt aus dessen `CoordinateConverter`. Eigene LiveSplat-Punktwolken (`sparse_pc.ply`) sind schon RUB und werden am Kommentar erkannt. | .ply aus Splatfacto, gsplat und Brush wird als RDF gelesen und geschrieben. Andere Achsen nur über den Parameter `axes`. Kompakte Formate (R2) kommen als eigene Struktur dazu. |
+| E27 | .spz: Version 2 und 3 (gzip) mit eigenem DEFLATE-Decoder; Version 4 (ZSTD-Streams, aktueller Standard der Referenz) wird erkannt und mit klarer Meldung abgelehnt | Foundation kann unter Linux kein gzip, Apples Compression-Framework kein gzip-Gehäuse; ein Decoder für alle Plattformen hält die Tests aussagekräftig. Ein ZSTD-Decoder wäre eine neue Abhängigkeit (BSD) oder viel eigener Code. Die Referenz-Bibliothek konnte hier nicht gebaut werden, darum prüfen von Python unabhängig erzeugte Testdateien (`Scripts/fixtures/make_spz_fixtures.py`). Gemessen: Kopie bei Rückverweisen war zuerst quadratisch (> 3 min für 1 Mio. Splats), nach Korrektur und 9-Bit-Tabelle 1,16 s. | Dateien aus neuen Niantic-Werkzeugen (v4) brauchen eine Entscheidung zu ZSTD (Eintrag in `THIRD_PARTY.md` oder eigener Decoder). Schreiben von .spz folgt mit M8. |
+| E28 | .ply wird zeilenweise gelesen | Spaltenweise lief 62-mal über die Datei: 2,79 s für 1 Mio. Splats, zeilenweise 0,50 s (Linux, x86, gleiche Datei). | – |
+| E29 | Basis-Renderer: Vorverarbeitung pro Splat, globale LSD-Radix-Sortierung (4 × 8 Bit, Blöcke zu 256, stabile Streuung), Zeichnen als instanzierte Quads von hinten nach vorn mit Hardware-Blending (vormultipliziertes Alpha) | Kein Kachel-Rasterizer nötig, wenig Code, gute Vergleichsbasis für R1. Die CPU-Referenz in `Renderer/` hat dieselbe Blockstruktur, sodass GPU-Zwischenpuffer Durchlauf für Durchlauf geprüft werden können. Der Scan läuft vorerst in einer Threadgruppe und ist bewusst einfach. | Unterschied zum 3DGS-Rasterizer: kein Abbruch bei Transmittanz < 10⁻⁴. Ziel 60 Hz bei 1 Mio. Splats noch ungemessen; Scan und Sortierung sind die ersten Kandidaten für R1. |
+| E30 | Metal-Shader als Quelltext-Ressource, zur Laufzeit übersetzt (`makeLibrary(source:)`); Ausgabe in `bgra8Unorm` | Läuft unverändert im Swift-Paket unter macOS-Tests und in der App, ohne `metallib`-Schritt im Build. SH-Farben sind wie im Training schon sRGB-kodiert, ein sRGB-Ziel würde doppelt kodieren. | Übersetzen kostet beim ersten Öffnen einige 10 ms (zu messen). Für den App-Store-Build später vorübersetzte Bibliothek prüfen. |
+
 ## 18.12.2026 – M1 Capture-App
 
 | Nr. | Entscheidung | Begründung | Folge |

@@ -168,3 +168,12 @@ func temporaryDirectory() throws -> URL {
         #expect(decoded.platform == report.platform)
     }
 }
+
+@Suite struct ViewerTimingTests {
+    @Test func smallRunHasAllSteps() throws {
+        let timing = try ViewerTiming.measure(splats: 2000, width: 320, height: 240, repeats: 1)
+        #expect(timing.splats == 2000)
+        #expect(timing.rows.count == 6)
+        #expect(timing.rows.allSatisfy { $0.milliseconds >= 0 })
+    }
+}

@@ -1,5 +1,6 @@
 import LiveSplatCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Start screen: choose mode and video format, start a scan, list saved scans.
 struct ScanHomeView: View {
@@ -8,6 +9,8 @@ struct ScanHomeView: View {
     @State private var scans: [ScanSummary] = []
     @State private var activeScan: ScanRequest?
     @State private var errorMessage: String?
+    @State private var importing = false
+    @State private var viewing: SplatSource?
 
     var body: some View {
         List {
@@ -36,12 +39,18 @@ struct ScanHomeView: View {
                     Text("Noch keine Scans.").foregroundStyle(.secondary)
                 }
                 ForEach(scans) { scan in
-                    VStack(alignment: .leading) {
-                        Text(scan.name).font(.body.monospaced())
-                        Text(scan.keyframes.map { "\($0) Keyframes" } ?? "unvollständig")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                    Button {
+                        viewing = SplatSource(url: scan.url.appendingPathComponent(NerfstudioDatasetWriter.startPointsFile), title: scan.name)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(scan.name).font(.body.monospaced())
+                            Text(scan.keyframes.map { "\($0) Keyframes" } ?? "unvollständig")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .tint(.primary)
+                    .disabled(scan.keyframes == nil)
                 }
                 .onDelete(perform: delete)
             } header: {
@@ -50,11 +59,27 @@ struct ScanHomeView: View {
                 Text("Die Datensätze liegen in der Dateien-App unter „Auf meinem iPhone › LiveSplat › Scans“ und lassen sich von dort auf Mac oder PC kopieren.")
             }
         }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Datei öffnen", systemImage: "square.and.arrow.down") { importing = true }
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: SplatFile.extensions.compactMap { UTType(filenameExtension: $0) }) { result in
+            switch result {
+            case .success(let url):
+                viewing = SplatSource(url: url, title: url.lastPathComponent, securityScoped: true)
+            case .failure(let error):
+                errorMessage = error.localizedDescription
+            }
+        }
+        .navigationDestination(item: $viewing) { source in
+            SplatViewerView(source: source)
+        }
         .onAppear(perform: reload)
         .fullScreenCover(item: $activeScan, onDismiss: reload) { request in
             ScanView(request: request)
         }
-        .alert("Scan nicht möglich", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert("Nicht möglich", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK") { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")

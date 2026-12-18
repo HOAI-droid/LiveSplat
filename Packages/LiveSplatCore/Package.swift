@@ -18,6 +18,7 @@ let package = Package(
             resources: [
                 .copy("Models/model-registry.json"),
                 .copy("Legal/third-party-notices.json"),
+                .copy("Renderer/Shaders/GaussianSplat.metal"),
             ],
             swiftSettings: [
                 .enableUpcomingFeature("ExistentialAny"),
@@ -25,7 +26,8 @@ let package = Package(
         ),
         .testTarget(
             name: "LiveSplatCoreTests",
-            dependencies: ["LiveSplatCore"]
+            dependencies: ["LiveSplatCore"],
+            resources: [.copy("Fixtures")]
         ),
     ],
     swiftLanguageModes: [.v6]

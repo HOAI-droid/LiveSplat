@@ -10,7 +10,7 @@ Lizenzangaben gelesen am 18.12.2026 auf den Repo-Seiten bzw. als Lizenz-Tag auf 
 | --- | --- | --- | --- | --- |
 | [msplat](https://github.com/rayanht/msplat) | Trainer-Basis (Metal-Kernels) | Apache 2.0 | App Store | geprüft; offiziell nur macOS 14+, iOS-Port nötig |
 | [MetalSplatter](https://github.com/scier/MetalSplatter) | Referenz für Viewer und Dateiformate | MIT | App Store | geprüft |
-| [spz](https://github.com/nianticlabs/spz) | .spz lesen und schreiben (C++) | MIT | App Store | geprüft |
+| [spz](https://github.com/nianticlabs/spz) | Formatbeschreibung für den eigenen .spz-Leser (Stand Commit 467602e); Code nicht eingebunden (E27) | MIT | App Store | geprüft |
 | [Prompt Depth Anything (Code)](https://github.com/DepthAnything/PromptDA) | Vorlage für Konvertierung | Apache 2.0 | App Store | geprüft |
 
 ## Werkzeuge

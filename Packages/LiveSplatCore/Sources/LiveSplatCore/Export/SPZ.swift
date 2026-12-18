@@ -1,0 +1,136 @@
+// Reads Niantic's .spz format (github.com/nianticlabs/spz, MIT), checked
+// against the reference implementation src/cc/load-spz.cc as of Dec 2026.
+//
+// Versions 1–3: one gzip stream holding a 16-byte header and the attribute
+// sections. Version 4 (current writer default): 32-byte plain header plus
+// independently ZSTD-compressed streams. Version 4 is recognized but not yet
+// decoded, because no ZSTD decoder is available without a new dependency
+// (decision E27). Version 1 (float16 positions, never released) is rejected.
+//
+// Axes: spz stores RUB, LiveSplat's own convention, so no conversion happens.
+
+import Foundation
+
+public enum SPZError: Error, CustomStringConvertible, Equatable {
+    case notSPZ
+    case unsupportedVersion(Int)
+    case zstdNotSupported
+    case invalid(String)
+
+    public var description: String {
+        switch self {
+        case .notSPZ: return "not an .spz file"
+        case .unsupportedVersion(let v): return ".spz version \(v) is not supported"
+        case .zstdNotSupported: return ".spz version 4 (ZSTD) cannot be read yet; save as version 3 or .ply"
+        case .invalid(let what): return "invalid .spz: \(what)"
+        }
+    }
+}
+
+public enum SPZ {
+    public static let magic: UInt32 = 0x5053_474E // "NGSP"
+    /// DC color scale used by spz instead of the SH constant, see splat-utils.h.
+    public static let colorScale: Float = 0.15
+
+    public static func read(_ data: Data) throws -> GaussianCloud {
+        let head = [UInt8](data.prefix(4))
+        if head.count >= 2, head[0] == 0x1F, head[1] == 0x8B {
+            return try decodeLegacy(Inflate.gunzip(data))
+        }
+        if head == [0x4E, 0x47, 0x53, 0x50] { // "NGSP": version 4 plain header
+            throw SPZError.zstdNotSupported
+        }
+        throw SPZError.notSPZ
+    }
+
+    public static func read(contentsOf url: URL) throws -> GaussianCloud {
+        try read(Data(contentsOf: url))
+    }
+
+    /// SH rest coefficients per color channel stored for a degree.
+    static func shDimension(_ degree: Int) -> Int { GaussianCloud.restCoefficients(forDegree: degree) }
+
+    /// Decodes the uncompressed payload of versions 2 and 3.
+    public static func decodeLegacy(_ b: [UInt8]) throws -> GaussianCloud {
+        guard b.count >= 16 else { throw SPZError.invalid("short header") }
+        func u32(_ i: Int) -> UInt32 { UInt32(b[i]) | UInt32(b[i + 1]) << 8 | UInt32(b[i + 2]) << 16 | UInt32(b[i + 3]) << 24 }
+        guard u32(0) == magic else { throw SPZError.notSPZ }
+        let version = Int(u32(4))
+        guard version == 2 || version == 3 else { throw SPZError.unsupportedVersion(version) }
+        let n = Int(u32(8))
+        let degree = Int(b[12])
+        let fractionalBits = Int(b[13])
+        let flags = b[14]
+        guard degree <= 4 else { throw SPZError.invalid("SH degree \(degree)") }
+        guard n <= (b.count - 16) / 9 else { throw SPZError.invalid("point count \(n) does not fit the data") }
+
+        let smallestThree = version >= 3
+        let shDim = shDimension(degree)
+        let rotationBytes = smallestThree ? 4 : 3
+        var at = 16
+        let positionsAt = at; at += n * 9
+        let alphasAt = at; at += n
+        let colorsAt = at; at += n * 3
+        let scalesAt = at; at += n * 3
+        let rotationsAt = at; at += n * rotationBytes
+        let shAt = at; at += n * shDim * 3
+        guard at <= b.count else { throw SPZError.invalid("data shorter than the header says") }
+
+        var cloud = GaussianCloud(count: n, shDegree: degree)
+        cloud.antialiased = flags & 0x1 != 0
+        let positionScale = 1 / Float(1 << fractionalBits)
+        for i in 0..<n {
+            for a in 0..<3 {
+                let o = positionsAt + i * 9 + a * 3
+                var fixed = Int32(b[o]) | Int32(b[o + 1]) << 8 | Int32(b[o + 2]) << 16
+                if fixed & 0x80_0000 != 0 { fixed |= Int32(bitPattern: 0xFF00_0000) }
+                cloud.positions[i * 3 + a] = Float(fixed) * positionScale
+                cloud.logScales[i * 3 + a] = Float(b[scalesAt + i * 3 + a]) / 16 - 10
+                cloud.shDC[i * 3 + a] = (Float(b[colorsAt + i * 3 + a]) / 255 - 0.5) / colorScale
+            }
+            cloud.logitOpacities[i] = inverseSigmoid(Float(b[alphasAt + i]) / 255)
+            let q = smallestThree
+                ? unpackSmallestThree(b, rotationsAt + i * 4)
+                : unpackFirstThree(b, rotationsAt + i * 3)
+            for k in 0..<4 { cloud.rotations[i * 4 + k] = q[k] }
+        }
+        for k in 0..<(n * shDim * 3) {
+            cloud.shRest[k] = (Float(b[shAt + k]) - 128) / 128
+        }
+        return cloud
+    }
+
+    /// Same as the reference: log(x / (1 - x)); 0 and 255 give -inf and +inf.
+    static func inverseSigmoid(_ x: Float) -> Float { log(x / (1 - x)) }
+
+    /// Version 2: x, y, z as 8-bit values, w >= 0 reconstructed.
+    /// The quantized x, y, z can exceed unit length slightly; unlike the
+    /// reference we normalize, because the renderer expects unit quaternions.
+    static func unpackFirstThree(_ b: [UInt8], _ o: Int) -> SIMD4<Float> {
+        let xyz = SIMD3<Float>(Float(b[o]), Float(b[o + 1]), Float(b[o + 2])) / 127.5 - 1
+        let q = SIMD4(xyz, max(0, 1 - (xyz * xyz).sum()).squareRoot())
+        return q / (q * q).sum().squareRoot()
+    }
+
+    /// Version 3+: index of the largest component in the top 2 bits, the other
+    /// three as sign + 9-bit magnitude scaled by 1/sqrt(2), last component in
+    /// the lowest bits. Component order x, y, z, w.
+    static func unpackSmallestThree(_ b: [UInt8], _ o: Int) -> SIMD4<Float> {
+        var comp = UInt32(b[o]) | UInt32(b[o + 1]) << 8 | UInt32(b[o + 2]) << 16 | UInt32(b[o + 3]) << 24
+        let mask: UInt32 = (1 << 9) - 1
+        let largest = Int(comp >> 30)
+        var q = SIMD4<Float>(repeating: 0)
+        var sumSquares: Float = 0
+        for i in stride(from: 3, through: 0, by: -1) where i != largest {
+            let magnitude = comp & mask
+            let negative = (comp >> 9) & 1 == 1
+            comp >>= 10
+            var v = 0.707_106_78 * Float(magnitude) / Float(mask)
+            if negative { v = -v }
+            q[i] = v
+            sumSquares += v * v
+        }
+        q[largest] = max(0, 1 - sumSquares).squareRoot()
+        return q
+    }
+}

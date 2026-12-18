@@ -72,3 +72,20 @@ ns-train splatfacto --data <scan> nerfstudio-data \
 3. **Deckung Tiefe/Bild:** `overlay` legt die LiDAR-Tiefe über das Farbbild. Farbsäume an Kanten zeigen einen Versatz. Das reicht für grobe Fehler; für das Kriterium „unter 1 Pixel" fehlt noch eine automatische Kantenmessung.
 4. **Maßband-Test:** Eine bekannte Strecke von etwa 5 m scannen, `sparse_pc.ply` in CloudCompare oder Blender öffnen und die Strecke zwischen zwei Punkten messen. Ziel: unter 1 % Abweichung.
 5. **1440p gegen 4K:** Denselben Bauteil-Scan in beiden Formaten aufnehmen, gleich trainieren, mit `run` vergleichen.
+
+## Viewer (M2)
+
+`livesplat-bench viewer` misst den CPU-Pfad des Viewers: Laden, Projektion mit SH, Radix-Sortierung und Kachelzuordnung, jeweils bestes von drei Läufen. Ohne `--file` mit einer synthetischen Wolke (1 Mio. Splats, SH-Grad 3, in einem 4-m-Würfel); mit `--file` für eine echte `.ply` oder `.spz`. Die CPU-Zahlen sind die Referenz, gegen die der Metal-Renderer gemessen wird.
+
+Referenz vom 18.12.2026 (Linux-Container, x86, 4 Kerne, Swift 6.2 Release), 1 Mio. Splats, SH-Grad 3:
+
+| Schritt | ms |
+| --- | ---: |
+| .ply schreiben (236 MB) | 670 |
+| .ply lesen | 500 |
+| .spz Version 3 lesen (46 MB, gzip -6) | 1165 |
+| Projektion + SH bei 1920 × 1440 | 950–1060 |
+| Radix-Sort Referenz (4 × 8 Bit) | 39–78 |
+| Swift `sorted` zum Vergleich | 109–195 |
+
+Auf dem Gerät zeigt der Viewer die mittlere GPU-Zeit pro Bild (aus den Zeitstempeln des Command-Buffers). Für die M2-Abnahme: dieselbe 1-Mio.-Datei laden, einmal herumdrehen, GPU-Zeit ablesen; Ziel unter 16,7 ms (60 Hz).

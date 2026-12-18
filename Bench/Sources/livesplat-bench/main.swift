@@ -12,12 +12,14 @@ usage:
   livesplat-bench selftest
   livesplat-bench inspect --dataset <scan-dir>
   livesplat-bench overlay --dataset <scan-dir> --frame <n> --out <file.png>
+  livesplat-bench viewer [--splats 1000000] [--file <splats.ply|.spz>]
 
 eval      one method on one dataset
 run       every method folder <renders>/<dataset>/<method> for every dataset in <data>
 selftest  synthetic dataset, checks the pipeline end to end
 inspect   checks a scan from the capture app (completeness, spacing, blur)
 overlay   LiDAR depth over the color image of one keyframe (registration check)
+viewer    CPU reference times of the viewer: loading, projection, radix sort, tiles
 """
 
 func fail(_ message: String) -> Never {
@@ -132,6 +134,11 @@ do {
         let pixels = DepthOverlay.render(image: image, depthMillimeters: depth)
         try PNGEncoder.rgb8(width: image.width, height: image.height, pixels: pixels).write(to: URL(fileURLWithPath: out))
         print("written: \(out)")
+
+    case "viewer":
+        let splats = Int(options["splats"] ?? "") ?? 1_000_000
+        let timing = try ViewerTiming.measure(splats: splats, file: options["file"].map { URL(fileURLWithPath: $0) })
+        print(timing.markdown(platform: BenchReport.currentPlatform()))
 
     default:
         fail(usage)

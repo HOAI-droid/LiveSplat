@@ -2,7 +2,7 @@
 
 Laufende Checkliste. Erledigte Punkte werden abgehakt, Messergebnisse kommen mit Datum in die Spalte oder unter den Punkt. Hintergrund zu jedem Schritt steht in [`KONZEPT.md`](KONZEPT.md).
 
-Stand: 18.12.2026 – M0 und M1 in Arbeit. Code für Grundgerüst, Registry, Benchmark und Aufnahme steht; offen sind alle Schritte auf Mac, iPhone und RTX-PC.
+Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry, Benchmark, Aufnahme und Viewer steht; offen sind alle Schritte auf Mac, iPhone und RTX-PC.
 
 ## Phase 1: Live-Scans mit LiDAR (iPhone 16 Pro)
 
@@ -32,7 +32,9 @@ Stand: 18.12.2026 – M0 und M1 in Arbeit. Code für Grundgerüst, Registry, Ben
 
 ### M2 Viewer
 - [ ] .ply und .spz laden
+  - 18.12.2026: `GaussianCloud`, Inria-.ply lesen und schreiben (Rundlauf SH 0–3), .spz Version 2 und 3 mit eigenem gzip-Decoder, gegen unabhängig erzeugte Testdateien geprüft (E26–E28). 1 Mio. Splats SH 3 unter Linux: .ply 0,50 s, .spz 1,16 s. **Offen:** .spz Version 4 (ZSTD, E27), Ladezeit auf dem iPhone.
 - [ ] Rasterizer mit globaler Radix-Sortierung als Basis, Frame-Time-Anzeige
+  - 18.12.2026: CPU-Referenz (EWA-Projektion, SH, Radix-Sort mit GPU-Blockstruktur, Kacheln 16 × 16, Rasterizer) mit von Hand gerechneten Werten getestet. Metal-Renderer (Vorverarbeitung, 4 Radix-Durchläufe, instanzierte Quads) und Viewer in der App mit Orbit-Steuerung und GPU-Zeit geschrieben (E29, E30). **Offen:** erster Lauf auf Mac und iPhone, Vergleich GPU gegen CPU-Referenz, Messung der Abnahme.
 - [ ] Hybride Sortierung mit Tile-Speicher (R1), kompakte Daten (R2), Chunks (R3), MetalFX (R4)
 - **Abnahme:** 1 Mio. Splats mit mindestens 60 Hz nativ und 120 Hz mit Hochskalierung, kein sichtbares Umspringen beim Drehen.
 

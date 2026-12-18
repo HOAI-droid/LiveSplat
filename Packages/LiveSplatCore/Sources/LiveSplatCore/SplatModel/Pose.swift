@@ -69,6 +69,27 @@ public struct Pose: Hashable, Sendable {
         (0..<4).map { r in [c0[r], c1[r], c2[r], c3[r]] }
     }
 
+    /// Inverse of a rigid transform: (R^T, -R^T t).
+    public var inverse: Pose {
+        let r0 = SIMD3(c0.x, c1.x, c2.x), r1 = SIMD3(c0.y, c1.y, c2.y), r2 = SIMD3(c0.z, c1.z, c2.z)
+        let t = translation
+        func d(_ c: SIMD4<Float>) -> Float { c.x * t.x + c.y * t.y + c.z * t.z }
+        let it = -SIMD3(d(c0), d(c1), d(c2))
+        return Pose(c0: SIMD4(r0, 0), c1: SIMD4(r1, 0), c2: SIMD4(r2, 0), c3: SIMD4(it, 1))
+    }
+
+    /// Camera-to-world pose of a camera at `eye` looking at `target`, Y up.
+    public static func lookAt(eye: SIMD3<Float>, target: SIMD3<Float>, up: SIMD3<Float> = [0, 1, 0]) -> Pose {
+        func normalize(_ v: SIMD3<Float>) -> SIMD3<Float> { v / (v * v).sum().squareRoot() }
+        func cross(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> SIMD3<Float> {
+            SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+        }
+        let back = normalize(eye - target)        // +Z points away from the view direction
+        let right = normalize(cross(up, back))
+        let trueUp = cross(back, right)
+        return Pose(c0: SIMD4(right, 0), c1: SIMD4(trueUp, 0), c2: SIMD4(back, 0), c3: SIMD4(eye, 1))
+    }
+
     public var isFinite: Bool {
         [c0, c1, c2, c3].allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite && $0.w.isFinite }
     }

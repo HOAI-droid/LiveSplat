@@ -142,7 +142,40 @@ public enum StoredPNGReader {
         }
     }
 
+    public struct Gray8: Sendable {
+        public var width: Int
+        public var height: Int
+        public var values: [UInt8]
+    }
+
     public static func gray16(_ data: Data) throws -> Gray16 {
+        let (width, height, raw) = try rawRows(data, bitDepth: 16)
+        var values = [UInt16](repeating: 0, count: width * height)
+        let rowBytes = width * 2 + 1
+        for y in 0..<height {
+            guard raw[y * rowBytes] == 0 else { throw ReadError.unsupported("PNG filter") }
+            for x in 0..<width {
+                let o = y * rowBytes + 1 + x * 2
+                values[y * width + x] = UInt16(raw[o]) << 8 | UInt16(raw[o + 1])
+            }
+        }
+        return Gray16(width: width, height: height, values: values)
+    }
+
+    /// 8-bit grayscale, e.g. the ARKit confidence maps.
+    public static func gray8(_ data: Data) throws -> Gray8 {
+        let (width, height, raw) = try rawRows(data, bitDepth: 8)
+        var values = [UInt8](repeating: 0, count: width * height)
+        let rowBytes = width + 1
+        for y in 0..<height {
+            guard raw[y * rowBytes] == 0 else { throw ReadError.unsupported("PNG filter") }
+            for x in 0..<width { values[y * width + x] = raw[y * rowBytes + 1 + x] }
+        }
+        return Gray8(width: width, height: height, values: values)
+    }
+
+    /// Size and the filtered scanlines of a grayscale PNG with stored blocks.
+    private static func rawRows(_ data: Data, bitDepth: UInt8) throws -> (Int, Int, [UInt8]) {
         let b = [UInt8](data)
         guard b.count > 8, b[0] == 0x89 else { throw ReadError.unsupported("no PNG signature") }
         func u32(_ i: Int) -> Int { Int(b[i]) << 24 | Int(b[i + 1]) << 16 | Int(b[i + 2]) << 8 | Int(b[i + 3]) }
@@ -154,7 +187,7 @@ public enum StoredPNGReader {
             let body = Array(b[(i + 8)..<(i + 8 + length)])
             if type == "IHDR" {
                 width = u32(i + 8); height = u32(i + 12)
-                guard body[8] == 16, body[9] == 0 else { throw ReadError.unsupported("expected 16-bit grayscale") }
+                guard body[8] == bitDepth, body[9] == 0 else { throw ReadError.unsupported("expected \(bitDepth)-bit grayscale") }
             }
             if type == "IDAT" { idat += body }
             i += 12 + length
@@ -171,16 +204,7 @@ public enum StoredPNGReader {
             p += 5 + len
             if header & 1 == 1 { break }
         }
-        var values = [UInt16](repeating: 0, count: width * height)
-        let rowBytes = width * 2 + 1
-        for y in 0..<height {
-            guard raw[y * rowBytes] == 0 else { throw ReadError.unsupported("PNG filter") }
-            for x in 0..<width {
-                let o = y * rowBytes + 1 + x * 2
-                values[y * width + x] = UInt16(raw[o]) << 8 | UInt16(raw[o + 1])
-            }
-        }
-        return Gray16(width: width, height: height, values: values)
+        return (width, height, raw)
     }
 }
 

@@ -67,6 +67,28 @@ import LiveSplatCore
         #expect(decoded.values == values)
     }
 
+    @Test func storedPNGRoundTrip8Bit() throws {
+        let values: [UInt8] = (0..<(70 * 33)).map { UInt8($0 % 3) }
+        let decoded = try StoredPNGReader.gray8(PNGEncoder.gray8(width: 70, height: 33, pixels: values))
+        #expect(decoded.width == 70 && decoded.height == 33)
+        #expect(decoded.values == values)
+    }
+
+    @Test func instantSplatsFromSimulatedScan() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("instant-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let written = try writeSimulatedScan(to: dir)
+        let frames = try InstantBench.loadScan(dir)
+        #expect(frames.count == written)
+        #expect(frames[0].depth.meters.allSatisfy { abs($0 - 2) < 1e-3 })
+        let (result, cloud) = InstantBench.run(frames: frames, source: "sim", holdoutEvery: 4, workingWidth: 96)
+        #expect(cloud.count > 0)
+        // All splats lie on the wall 2 m in front of the path.
+        #expect((0..<cloud.count).allSatisfy { abs(cloud.position($0).z + 2) < 0.01 })
+        #expect(result.heldOut == written / 4)
+        #expect((result.coverage ?? 0) > 0.9)
+    }
+
     @Test func colormapStaysInRange() {
         for i in 0...100 {
             let c = DepthOverlay.colormap(Float(i) / 100)

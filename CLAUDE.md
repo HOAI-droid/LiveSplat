@@ -4,7 +4,7 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 
 ## Aktueller Stand
 
-- 18.12.2026: M0, M1 und M2 in Arbeit. Code für Grundgerüst, Modell-Registry, Benchmark, Aufnahme (ARKit, Keyframes, Nerfstudio-Export) und Viewer (.ply/.spz, CPU-Referenz, Metal-Renderer) steht, App-Oberfläche nach Konzept mit Dark Mode als Standard (E31, E32), Tests grün unter Linux. **Offen:** erster Xcode-Build und Test auf dem iPhone (auch Metal-Renderer, bisher nie gelaufen), Bundle-ID, Referenzscans, Desktop-Referenzen, Messungen der Abnahmen M1/M2 (Anleitung in `Bench/README.md`), .spz Version 4 (E27).
+- 18.12.2026: M0 bis M3 in Arbeit. Code für Grundgerüst, Modell-Registry, Benchmark, Aufnahme (ARKit, Keyframes, Nerfstudio-Export), Viewer (.ply/.spz, CPU-Referenz, Metal-Renderer) und Instant-Splats (Tiefe verdichten, flache Scheiben T1/T2, Freiraum-Prüfung, Live-Overlay; E33–E35) steht, App-Oberfläche nach Konzept mit Dark Mode als Standard (E31, E32), Tests grün unter Linux. **Offen:** erster Xcode-Build und Test auf dem iPhone (Metal-Renderer und Tiefen-Kernel bisher nie gelaufen), Bundle-ID, Referenzscans, Desktop-Referenzen, Messungen der Abnahmen M1–M3 (Anleitung in `Bench/README.md`), .spz Version 4 (E27).
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -51,6 +51,7 @@ cd Bench && swift test
 cd Bench && swift run -c release livesplat-bench selftest
 cd Bench && swift run -c release livesplat-bench run --data data --renders results/raw --out results
 cd Bench && swift run -c release livesplat-bench viewer --splats 1000000
+cd Bench && swift run -c release livesplat-bench instant [--dataset <scan>]
 cd Bench && swift run -c release livesplat-bench inspect --dataset <scan>
 # Xcode-Projekt nach Änderungen an project.yml neu erzeugen (E16)
 xcodegen

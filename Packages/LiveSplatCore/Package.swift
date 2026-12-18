@@ -19,6 +19,7 @@ let package = Package(
                 .copy("Models/model-registry.json"),
                 .copy("Legal/third-party-notices.json"),
                 .copy("Renderer/Shaders/GaussianSplat.metal"),
+                .copy("Depth/Shaders/DepthUpsample.metal"),
             ],
             swiftSettings: [
                 .enableUpcomingFeature("ExistentialAny"),

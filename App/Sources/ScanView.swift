@@ -1,5 +1,6 @@
 import ARKit
 import LiveSplatCore
+import MetalKit
 import RealityKit
 import SwiftUI
 
@@ -21,11 +22,15 @@ final class CaptureController {
         lastBlurryWindow.map { Date.now.timeIntervalSince($0) < 2 } ?? false
     }
     @ObservationIgnored private(set) var capture: ARCaptureSession!
+    /// Draws the instant splats over the camera image; nil without Metal.
+    @ObservationIgnored let splatRenderer = try? MetalSplatRenderer()
 
     init() {
-        capture = ARCaptureSession { [weak self] status in
+        capture = ARCaptureSession(onStatus: { [weak self] status in
             Task { @MainActor [weak self] in self?.status = status }
-        }
+        }, onSplats: { [weak self] cloud in
+            Task { @MainActor [weak self] in try? self?.splatRenderer?.load(cloud) }
+        })
     }
 }
 
@@ -34,11 +39,18 @@ struct ScanView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var controller = CaptureController()
     @State private var startError: String?
+    @State private var showSplats = true
 
     var body: some View {
         ZStack {
             ARCameraView(session: controller.capture.session)
                 .ignoresSafeArea()
+            if showSplats, let renderer = controller.splatRenderer {
+                ARSplatOverlay(session: controller.capture.session, renderer: renderer)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
             VStack(spacing: 12) {
                 topBar
                 Spacer()
@@ -81,8 +93,12 @@ struct ScanView: View {
             }
             .animation(.snappy, value: controller.status.keyframes)
             Spacer()
-            // Balances the close button so the capsule stays centred.
-            Color.clear.frame(width: 44, height: 44)
+            GlassIconButton(symbol: showSplats ? "cube.transparent.fill" : "cube.transparent",
+                            label: showSplats ? "Splats ausblenden" : "Splats einblenden",
+                            isOn: showSplats) {
+                withAnimation(.easeInOut(duration: 0.2)) { showSplats.toggle() }
+            }
+            .disabled(controller.splatRenderer == nil)
         }
     }
 
@@ -112,7 +128,7 @@ struct ScanView: View {
             VStack(spacing: 22) {
                 HStack(spacing: 10) {
                     MetricCard(value: "\(controller.status.keyframes)", label: "Keyframes", symbol: "photo.stack")
-                    MetricCard(value: controller.status.startPoints.formatted(.number.notation(.compactName)), label: "Startpunkte", symbol: "circle.grid.3x3")
+                    MetricCard(value: controller.status.splats.formatted(.number.notation(.compactName)), label: "Splats", symbol: "circle.hexagongrid")
                 }
                 ShutterStopButton { controller.capture.stop() }
                     .disabled(controller.status.phase != .recording)
@@ -186,6 +202,70 @@ private struct RecordingDot: View {
             .phaseAnimator([1.0, 0.35]) { dot, opacity in
                 dot.opacity(active ? opacity : 1)
             } animation: { _ in .easeInOut(duration: 0.8) }
+    }
+}
+
+/// Instant splats over the camera image. Each frame takes the camera of the
+/// current ARFrame for the screen orientation, so splats stay locked to the
+/// scene. Transparent background; the camera view lies underneath.
+struct ARSplatOverlay: UIViewRepresentable {
+    let session: ARSession
+    let renderer: MetalSplatRenderer
+
+    func makeCoordinator() -> Coordinator { Coordinator(session: session, renderer: renderer) }
+
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: renderer.device)
+        view.colorPixelFormat = MetalSplatRenderer.colorPixelFormat
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        view.isOpaque = false
+        view.layer.isOpaque = false
+        view.backgroundColor = .clear
+        view.preferredFramesPerSecond = 60
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: MTKView, context: Context) {}
+
+    @MainActor
+    final class Coordinator: NSObject, @preconcurrency MTKViewDelegate {
+        let session: ARSession
+        let renderer: MetalSplatRenderer
+        let queue: MTLCommandQueue?
+
+        init(session: ARSession, renderer: MetalSplatRenderer) {
+            self.session = session
+            self.renderer = renderer
+            queue = renderer.device.makeCommandQueue()
+        }
+
+        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+        func draw(in view: MTKView) {
+            guard let queue, let frame = session.currentFrame, let pass = view.currentRenderPassDescriptor,
+                  let drawable = view.currentDrawable, let commandBuffer = queue.makeCommandBuffer() else { return }
+            let orientation = view.window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
+            let camera = Self.renderCamera(frame.camera, orientation: orientation, viewport: view.bounds.size, drawable: view.drawableSize)
+            renderer.encode(into: commandBuffer, pass: pass, camera: camera)
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+        }
+
+        /// Pinhole camera matching ARKit's projection for the viewport
+        /// (aspect fill, as the camera view shows it), in drawable pixels.
+        /// From the OpenGL projection P: fx = P00 W / 2, fy = P11 H / 2,
+        /// cx = (1 - P20) W / 2, cy = (1 + P21) H / 2.
+        static func renderCamera(_ camera: ARCamera, orientation: UIInterfaceOrientation, viewport: CGSize, drawable: CGSize) -> RenderCamera {
+            let p = camera.projectionMatrix(for: orientation, viewportSize: viewport, zNear: 0.05, zFar: 50)
+            let w = Float(drawable.width), h = Float(drawable.height)
+            let intrinsics = CameraIntrinsics(
+                fx: p.columns.0.x * w / 2, fy: p.columns.1.y * h / 2,
+                cx: (1 - p.columns.2.x) * w / 2, cy: (1 + p.columns.2.y) * h / 2,
+                width: Int(w), height: Int(h))
+            let pose = Pose(camera.viewMatrix(for: orientation).inverse)
+            return RenderCamera(pose: pose, intrinsics: intrinsics, near: 0.05)
+        }
     }
 }
 

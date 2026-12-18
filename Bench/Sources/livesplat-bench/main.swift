@@ -13,6 +13,8 @@ usage:
   livesplat-bench inspect --dataset <scan-dir>
   livesplat-bench overlay --dataset <scan-dir> --frame <n> --out <file.png>
   livesplat-bench viewer [--splats 1000000] [--file <splats.ply|.spz>]
+  livesplat-bench instant [--dataset <scan-dir>] [--frames 120] [--holdout-every 8]
+                          [--sigma 0.65] [--opacity 0.95] [--min-tile 2] [--lift 0] [--out <file.ply>] [--preview <file.png>]
 
 eval      one method on one dataset
 run       every method folder <renders>/<dataset>/<method> for every dataset in <data>
@@ -20,6 +22,8 @@ selftest  synthetic dataset, checks the pipeline end to end
 inspect   checks a scan from the capture app (completeness, spacing, blur)
 overlay   LiDAR depth over the color image of one keyframe (registration check)
 viewer    CPU reference times of the viewer: loading, projection, radix sort, tiles
+instant   instant splats (M3): time to first splats, time per keyframe, held-out PSNR;
+          synthetic room without --dataset, a capture app scan with it (macOS)
 """
 
 func fail(_ message: String) -> Never {
@@ -139,6 +143,50 @@ do {
         let splats = Int(options["splats"] ?? "") ?? 1_000_000
         let timing = try ViewerTiming.measure(splats: splats, file: options["file"].map { URL(fileURLWithPath: $0) })
         print(timing.markdown(platform: BenchReport.currentPlatform()))
+
+    case "instant":
+        let count = Int(options["frames"] ?? "")
+        let frames: [InstantBench.Frame]
+        let source: String
+        if let path = options["dataset"] {
+            frames = try InstantBench.loadScan(directory(path), limit: count)
+            source = directory(path).lastPathComponent
+        } else {
+            frames = SyntheticRoom.frames(count: count ?? 120)
+            source = "synthetischer Raum (\(frames.count) Bilder)"
+        }
+        var parameters = InstantSplatter.Parameters()
+        if let v = options["sigma"].flatMap(Float.init) { parameters.sigmaFactor = v }
+        if let v = options["opacity"].flatMap(Float.init) { parameters.initialOpacity = v }
+        if let v = options["min-tile"].flatMap(Int.init) { parameters.minTile = v }
+        if let v = options["lift"].flatMap(Float.init) { parameters.detailLift = v }
+        let (result, cloud) = InstantBench.run(frames: frames, source: source, holdoutEvery: holdoutEvery, parameters: parameters)
+        print(result.markdown(platform: BenchReport.currentPlatform()))
+        print(String(format: "Parameter: sigma %.2f, Deckkraft %.2f, kleinste Kachel %d px, Anhebung %.4f",
+                     parameters.sigmaFactor, parameters.initialOpacity, parameters.minTile, parameters.detailLift))
+        if let out = options["out"] {
+            try GaussianPLY.write(cloud).write(to: URL(fileURLWithPath: out))
+            print("written: \(out)")
+        }
+        if let preview = options["preview"] {
+            // First held-out view: camera image left, instant splats right.
+            let frame = frames[holdoutEvery - 1]
+            let color = frame.color.downsampled(by: max(1, frame.color.width / 480))
+            let k = frame.intrinsics.scaled(toWidth: color.width, height: color.height)
+            let render = CPURasterizer.render(cloud, camera: RenderCamera(pose: frame.pose, intrinsics: k, near: 0.05))
+            var pixels = [UInt8](repeating: 255, count: (color.width * 2 + 8) * color.height * 3)
+            for y in 0..<color.height {
+                for x in 0..<color.width {
+                    for c in 0..<3 {
+                        let o = (y * color.width + x) * 3 + c
+                        pixels[(y * (color.width * 2 + 8) + x) * 3 + c] = UInt8(min(max(color.rgb[o], 0), 1) * 255)
+                        pixels[(y * (color.width * 2 + 8) + color.width + 8 + x) * 3 + c] = UInt8(min(max(render.pixels[o], 0), 1) * 255)
+                    }
+                }
+            }
+            try PNGEncoder.rgb8(width: color.width * 2 + 8, height: color.height, pixels: pixels).write(to: URL(fileURLWithPath: preview))
+            print("written: \(preview)")
+        }
 
     default:
         fail(usage)

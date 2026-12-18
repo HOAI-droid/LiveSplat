@@ -2,6 +2,14 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 18.12.2026 – M3 Instant-Splats
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E33 | Instant-Splats: eine flache Scheibe pro Kachel eines Quadtrees (16 bis 2 px bei 480 × 360), σ = 0,75 Kachel, Deckkraft 0,9, Dicke 5 % der kleineren Achse; Teilung bei Helligkeitsstreuung über Kachel plus halbe Kachel Rand, bei Abweichung von der Tiefenebene oder über 12 cm Kachelgröße, nicht unter 4 mm | Gemessen am synthetischen Raum (Bench/README.md): Konzeptwerte σ 0,75 · 0,9 am besten (23,73 dB), σ 0,6 kostet 3,4 dB, T2 bringt +2,8 dB gegenüber festen 16-px-Kacheln. Die Teilung muss die Umgebung prüfen, sonst reichen große Scheiben über Kanten (Schachbrett 13,5 → 16,8 dB). Eine Anhebung feiner Scheiben zur Kamera half frontal (+1 dB), kostete auf neuen Ansichten 0,35 dB und ist aus. | Kanten bleiben weich, Schärfe kommt aus dem Training (M4) und dem Farb-Löser (T3). Scheiben aus schrägen Ansichten bleiben lang gezogen, bis trainiert wird. |
+| E34 | „Nur Neues hinzufügen“ über ein Abdeckungsgitter (2-px-Zellen) mit aufsummierter Deckkraft der projizierten Splats, bedeckt ab 80 %; im selben Durchlauf die Freiraum-Prüfung (Splat mehr als 3 % + 3 cm vor der gemessenen Fläche: Deckkraft halbieren, unter 5 % entfernen) | Zellen schon bei Berührung durch eine Scheibe als bedeckt zu zählen ließ halbdurchsichtige Nähte zwischen Keyframes (sichtbar in der Vorschau). Aufsummierte Deckkraft: +0,95 dB, gleiche Splat-Zahl, Setzen 3 → 10 ms je Keyframe. Eine Projektion pro Splat reicht für beides. | Aufwand wächst mit der Splat-Zahl (O(N) je Keyframe). Für große Räume braucht es Chunks (R3) oder die GPU. |
+| E35 | Tiefe verdichten: Joint-Bilateral-Upsampling mit Konfidenzgewicht, Kantenauswahl um die stärkste Probe (Toleranz wächst mit dem Abstand) und gewichteter linearer Anpassung statt Mittelwert; Ebene der Kachel in 1/d über mindestens 8 px, nur Pixel derselben Fläche | Der Mittelwert verschob geneigte Flächen am Bildrand um 2 % (Normalen bis 27° falsch); die lineare Anpassung bringt den Fehler auf 0,07 %. 1/d ist für Ebenen linear in Pixelkoordinaten, d nicht. Kleine Kacheln haben feinere Pixel als die LiDAR-Tiefe, darum das 8-px-Fenster. | CPU 60–88 ms je Keyframe; der Metal-Kernel rechnet dasselbe, ist geschrieben und gegen die CPU-Referenz testbar (macOS-Test), aber noch nie gelaufen. Live läuft vorerst die CPU-Version auf eigener Warteschlange, umstellen nach der Messung auf dem iPhone. Prompt Depth Anything ersetzt den Filter in M7. |
+
 ## 18.12.2026 – App-Design
 
 | Nr. | Entscheidung | Begründung | Folge |

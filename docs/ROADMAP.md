@@ -40,8 +40,12 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 
 ### M3 Instant-Splats
 - [ ] Tiefe verdichten mit GPU-Bilateralfilter
-- [ ] Flache Scheiben-Initialisierung (T1), detailabhängige Dichte (T2)
+  - 18.12.2026: Joint-Bilateral mit Konfidenz, Kantenauswahl und linearer Anpassung als CPU-Referenz (`Depth/DepthUpsampler.swift`), getestet: konstante Tiefe exakt, Tiefenkanten ohne Zwischenwerte, geneigte Ebene 0,07 % Fehler (E35). Metal-Kernel geschrieben, macOS-Test gegen CPU vorhanden. **Offen:** Kernel auf Mac und iPhone laufen lassen, Live-Pfad auf GPU umstellen.
+- [x] Flache Scheiben-Initialisierung (T1), detailabhängige Dichte (T2)
+  - 18.12.2026: `Trainer/InstantSplatter.swift`, Quadtree 16 bis 2 px, Parameter gemessen (E33). Synthetischer Raum: 24,68 dB auf zurückgehaltenen Ansichten, T2 +2,8 dB.
 - [ ] Live-Anzeige im Kamerabild, Freiraum-Prüfung gegen Floater
+  - 18.12.2026: Freiraum-Prüfung und „nur Neues“ getestet (E34). Live-Pipeline (`LiveInstantSplats`) an die Aufnahme angebunden, Overlay mit ARKit-Kamera in der App, Splats beim Scan-Ende als `instant_splats.ply` gespeichert, der Viewer öffnet sie. **Offen:** Test auf dem iPhone (App-Code nie kompiliert).
+- Messung 18.12.2026 (Linux, CPU, ein Thread, synthetischer Raum): erste Splats 67–74 ms nach dem ersten Keyframe. Siehe `Bench/README.md`.
 - **Abnahme:** erste Splats unter 0,5 s nach dem ersten Keyframe; Qualität gegenüber der Referenz dokumentiert.
 
 ### M4 Trainer-Kern auf dem iPhone

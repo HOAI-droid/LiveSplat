@@ -43,6 +43,10 @@ public struct CaptureStatus: Equatable, Sendable {
     /// Keyframes skipped because writing fell behind.
     public var droppedKeyframes = 0
     public var startPoints = 0
+    /// Instant splats shown in the camera image (M3).
+    public var splats = 0
+    /// Time for upsampling and splatting the last keyframe.
+    public var instantMilliseconds: Double = 0
 
     public init() {}
 }
@@ -55,6 +59,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
     private let frameQueue = DispatchQueue(label: "livesplat.capture.frames", qos: .userInteractive)
     private let ioQueue = DispatchQueue(label: "livesplat.capture.io", qos: .userInitiated)
     private let onStatus: @Sendable (CaptureStatus) -> Void
+    private let onSplats: (@Sendable (GaussianCloud) -> Void)?
 
     // Confined to frameQueue.
     private var status = CaptureStatus()
@@ -67,12 +72,18 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
     // Confined to ioQueue.
     private var writer: NerfstudioDatasetWriter?
     private var startPoints = StartPointCloud()
+    private var instant: LiveInstantSplats?
     private var mode: ScanMode = .room
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
 
-    /// - Parameter onStatus: called on a background queue whenever the status changes.
-    public init(onStatus: @escaping @Sendable (CaptureStatus) -> Void) {
+    /// - Parameters:
+    ///   - onStatus: called on a background queue whenever the status changes.
+    ///   - onSplats: called on a background queue with the instant splats
+    ///     after each processed keyframe; nil turns instant splats off.
+    public init(onStatus: @escaping @Sendable (CaptureStatus) -> Void,
+                onSplats: (@Sendable (GaussianCloud) -> Void)? = nil) {
         self.onStatus = onStatus
+        self.onSplats = onSplats
         super.init()
         session.delegate = self
         session.delegateQueue = frameQueue
@@ -115,9 +126,21 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         configuration.environmentTexturing = .none
         configuration.planeDetection = []
 
+        let instant = onSplats.map { onSplats in
+            LiveInstantSplats(maxDepth: mode.maxDepthMeters, maxSplats: min(SplatBudget.current().maxSplats, 2_000_000)) { [weak self] snapshot in
+                onSplats(snapshot.cloud)
+                guard let self else { return }
+                frameQueue.async { [self] in
+                    status.splats = snapshot.cloud.count
+                    status.instantMilliseconds = snapshot.lastMilliseconds
+                    publish()
+                }
+            }
+        }
         ioQueue.sync {
             self.writer = writer
             self.startPoints = StartPointCloud()
+            self.instant = instant
             self.mode = mode
         }
         frameQueue.sync {
@@ -147,12 +170,13 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
                 let result: CaptureStatus.Phase
                 do {
                     guard let writer else { throw NerfstudioDatasetWriter.WriterError.noFrames }
-                    let url = try writer.finish(startPoints: startPoints.points)
+                    let url = try writer.finish(startPoints: startPoints.points, instantSplats: instant?.finish())
                     result = .finished(url.deletingLastPathComponent())
                 } catch {
                     result = .failed(String(describing: error))
                 }
                 writer = nil
+                instant = nil
                 frameQueue.async { [self] in
                     status.phase = result
                     publish()
@@ -265,6 +289,14 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             return 0
         }
         guard var depth else { return 0 }
+        if let instant, let color = FrameConverter.colorImage(image, width: LiveInstantSplats.workingWidth) {
+            instant.submit(LiveInstantSplats.Input(
+                color: color,
+                depth: depth,
+                confidence: confidence,
+                intrinsics: intrinsics.scaled(toWidth: color.width, height: color.height),
+                cameraToWorld: keyframe.sample.pose))
+        }
         let maxDepth = mode.maxDepthMeters
         depth.meters = depth.meters.map { $0 <= maxDepth ? $0 : 0 }
         return FrameConverter.withColorSampler(image) { sample in
@@ -374,6 +406,42 @@ enum FrameConverter {
         let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
         let luma = UnsafeBufferPointer(start: base.assumingMemoryBound(to: UInt8.self), count: bytesPerRow * height)
         return Sharpness.laplacianVariance(luma: luma, width: width, height: height, bytesPerRow: bytesPerRow, step: max(4, width / 240))
+    }
+
+    /// Box-filtered RGB copy of the bi-planar YCbCr image at `width`
+    /// (e.g. 1920 x 1440 -> 480 x 360): luma averaged over each block,
+    /// chroma from the block center.
+    static func colorImage(_ buffer: CVPixelBuffer, width: Int) -> ColorImage? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard CVPixelBufferGetPlaneCount(buffer) >= 2,
+              let yBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
+              let cBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) else { return nil }
+        let fullWidth = CVPixelBufferGetWidthOfPlane(buffer, 0)
+        let fullHeight = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        let factor = max(1, fullWidth / width)
+        let w = fullWidth / factor, h = fullHeight / factor
+        let yRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        let cRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+        let yPlane = yBase.assumingMemoryBound(to: UInt8.self)
+        let cPlane = cBase.assumingMemoryBound(to: UInt8.self)
+        var image = ColorImage(width: w, height: h)
+        let norm = 1 / Float(factor * factor)
+        for y in 0..<h {
+            for x in 0..<w {
+                var sum = 0
+                for dy in 0..<factor {
+                    let row = (y * factor + dy) * yRow + x * factor
+                    for dx in 0..<factor { sum += Int(yPlane[row + dx]) }
+                }
+                let cx = x * factor + factor / 2, cy = y * factor + factor / 2
+                let c = (cy / 2) * cRow + (cx / 2) * 2
+                let luma = UInt8(min(255, Float(sum) * norm))
+                let rgb = YCbCr.toRGB(y: luma, cb: cPlane[c], cr: cPlane[c + 1])
+                image[x, y] = SIMD3(Float(rgb.x), Float(rgb.y), Float(rgb.z)) / 255
+            }
+        }
+        return image
     }
 
     /// Calls `body` with an RGB lookup into the bi-planar YCbCr image.

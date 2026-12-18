@@ -7,6 +7,7 @@
 //   depth/frame_00000.png         16-bit millimeters, 0 = no measurement
 //   confidence/frame_00000.png    8-bit ARKit confidence 0/1/2
 //   sparse_pc.ply                 start points from high-confidence LiDAR depth
+//   instant_splats.ply            instant splats of the scan (M3), Inria .ply, optional
 //
 // Conventions: transform_matrix is camera-to-world in OpenGL convention
 // (+X right, +Y up, looking down -Z), which is exactly ARKit's camera
@@ -91,6 +92,7 @@ public struct KeyframeRecord: Sendable {
 public final class NerfstudioDatasetWriter {
     public static let depthUnitScaleFactor = 0.001
     public static let startPointsFile = "sparse_pc.ply"
+    public static let instantSplatsFile = "instant_splats.ply"
 
     public let directory: URL
     /// Can be completed until `finish` (exposure values are known only after the lock).
@@ -151,7 +153,7 @@ public final class NerfstudioDatasetWriter {
 
     /// Writes start points and transforms.json. Call once at the end.
     @discardableResult
-    public func finish(startPoints: [ColoredPoint]) throws -> URL {
+    public func finish(startPoints: [ColoredPoint], instantSplats: GaussianCloud? = nil) throws -> URL {
         guard let first else { throw WriterError.noFrames }
         var root: [String: Any] = [
             "camera_model": "PINHOLE",
@@ -164,6 +166,9 @@ public final class NerfstudioDatasetWriter {
         if !startPoints.isEmpty {
             try PLYWriter.pointCloud(startPoints).write(to: directory.appendingPathComponent(Self.startPointsFile))
             root["ply_file_path"] = Self.startPointsFile
+        }
+        if let instantSplats, instantSplats.count > 0 {
+            try GaussianPLY.write(instantSplats).write(to: directory.appendingPathComponent(Self.instantSplatsFile))
         }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601

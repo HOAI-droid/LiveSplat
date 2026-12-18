@@ -89,3 +89,40 @@ Referenz vom 18.12.2026 (Linux-Container, x86, 4 Kerne, Swift 6.2 Release), 1 Mi
 | Swift `sorted` zum Vergleich | 109–195 |
 
 Auf dem Gerät zeigt der Viewer die mittlere GPU-Zeit pro Bild (aus den Zeitstempeln des Command-Buffers). Für die M2-Abnahme: dieselbe 1-Mio.-Datei laden, einmal herumdrehen, GPU-Zeit ablesen; Ziel unter 16,7 ms (60 Hz).
+
+## Instant-Splats (M3)
+
+`livesplat-bench instant` misst Phase A: Tiefe verdichten (Joint-Bilateral mit linearer Anpassung) und flache Scheiben setzen (T1, T2), Keyframe für Keyframe wie während des Scans. Jedes 8. Bild wird zurückgehalten und am Ende mit dem CPU-Rasterizer gerendert (PSNR, Abdeckung).
+
+```bash
+# synthetischer Raum (5 × 2,6 × 4 m, Tisch, Plakate, Fliesen), 120 Bilder, läuft überall
+swift run -c release livesplat-bench instant
+# Scan aus der App (JPEG lesen braucht ImageIO, also macOS)
+swift run -c release livesplat-bench instant --dataset data/<scan> --out results/instant.ply --preview results/instant.png
+# Varianten
+swift run -c release livesplat-bench instant --sigma 0.75 --opacity 0.9 --min-tile 2 --lift 0
+```
+
+Referenz vom 18.12.2026 (Linux-Container, x86, 4 Kerne, Release, CPU, ein Thread), synthetischer Raum, 120 Bilder, Arbeitsauflösung 480 × 360, Tiefe 256 × 192:
+
+| Messgröße | Wert |
+| --- | ---: |
+| Erste Splats nach dem ersten Keyframe | 67–74 ms (1602 Splats) |
+| Tiefe verdichten je Keyframe (Median) | 60–88 ms |
+| Splats setzen je Keyframe (Median) | 9,8 ms |
+| Splats nach 105 Keyframes | 54 913 |
+| PSNR zurückgehaltene Ansichten | 24,68 dB |
+| Abdeckung zurückgehaltene Ansichten | 100 % |
+
+Gewählte Parameter (E33), PSNR auf den zurückgehaltenen Ansichten, damals noch mit einfacher Abdeckungsprüfung:
+
+| Variante | PSNR | Splats |
+| --- | ---: | ---: |
+| σ 0,75 · Deckkraft 0,9 (gewählt) | 23,73 dB | 54 880 |
+| σ 0,75 · 0,9 mit Detail-Anhebung 0,001 | 23,38 dB | 56 002 |
+| σ 0,65 · 0,95 | 22,93 dB | 54 880 |
+| σ 0,6 · 0,9 | 20,38 dB | 56 002 |
+| ohne T2 (nur 16-px-Kacheln) | 20,90 dB | 4 246 |
+| gewählt + Abdeckung als aufsummierte Deckkraft (E34) | **24,68 dB** | 54 913 |
+
+Die Tiefe ist im synthetischen Raum exakt; echte LiDAR-Daten haben Rauschen und Lücken. Für die M3-Abnahme auf dem iPhone: In der Aufnahme zeigt die Kennzahl „Splats“ den Fortschritt, die Zeit je Keyframe steht in `CaptureStatus.instantMilliseconds`. Danach den Scan auf den Mac kopieren und `instant --dataset` laufen lassen, Ergebnis gegen die Desktop-Referenz (splatfacto oder Brush mit 30 000 Schritten) in `results/` ablegen.

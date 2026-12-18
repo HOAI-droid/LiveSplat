@@ -154,8 +154,14 @@ struct ScanHomeView: View {
 
     // MARK: Actions
 
+    /// Opens the instant splats of a scan, or its start points for scans
+    /// recorded before M3.
     private func open(_ scan: ScanSummary) {
-        viewing = SplatSource(url: scan.url.appendingPathComponent(NerfstudioDatasetWriter.startPointsFile), title: scan.displayTitle)
+        let instant = scan.url.appendingPathComponent(NerfstudioDatasetWriter.instantSplatsFile)
+        let file = FileManager.default.fileExists(atPath: instant.path)
+            ? instant
+            : scan.url.appendingPathComponent(NerfstudioDatasetWriter.startPointsFile)
+        viewing = SplatSource(url: file, title: scan.displayTitle)
     }
 
     private func startScan() {

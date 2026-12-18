@@ -24,6 +24,7 @@ public struct TrainBench: Sendable {
         public var stepMs: Double
         public var peakMemoryBytes: UInt64?
         public var cloud: GaussianCloud
+        public var corrections: [ViewCorrection]
     }
 
     public struct Views: Sendable {
@@ -78,12 +79,14 @@ public struct TrainBench: Sendable {
         }
         let p = parameters
         let batch = p.patchesPerStep == 0 ? "1 Vollbild" : "\(p.patchesPerStep) × \(p.patchSize)² px"
+        let t7 = [p.optimizePoses ? "Posen" : nil, p.optimizeExposure ? "Belichtung" : nil].compactMap { $0 }
         return Result(label: label,
-                      parameters: "\(batch) je Schritt, Fehlerwahl \(p.errorSampling), grob \(p.coarseSteps)×\(p.coarseFactor), Flachheit \(p.flatness), \(p.threads) Threads",
+                      parameters: "\(batch) je Schritt, T7 \(t7.isEmpty ? "aus" : t7.joined(separator: "+")), Fehlerwahl \(p.errorSampling), grob \(p.coarseSteps)×\(p.coarseFactor), Flachheit \(p.flatness), \(p.threads) Threads",
                       checkpoints: checkpoints,
                       stepMs: trained * 1000 / Double(max(1, trainer.step)),
                       peakMemoryBytes: MemoryFootprint.sample()?.peakBytes,
-                      cloud: trainer.cloud)
+                      cloud: trainer.cloud,
+                      corrections: trainer.corrections)
     }
 
     public static func markdown(_ results: [Result], platform: String) -> String {
@@ -153,5 +156,64 @@ extension TrainBench {
                 + (r.trainMSE.map { String(format: "%.5f", $0) } ?? "–") + " |\n"
         }
         return text + "\nCPU-Referenz. Messplatz: \(platform)"
+    }
+}
+
+// MARK: Pose and exposure errors (T7)
+
+extension TrainBench {
+    public struct Noise: Sendable {
+        public var translation: Float = 0   // meters, standard deviation per axis
+        public var angleDegrees: Float = 0  // standard deviation per axis
+        public var exposure: Float = 0      // standard deviation of the log gain
+        public var seed: UInt64 = 7
+        public init() {}
+        public var isZero: Bool { translation == 0 && angleDegrees == 0 && exposure == 0 }
+    }
+
+    /// Simulated tracking drift and exposure changes on the training frames
+    /// (the images stay rendered from the true poses). Held-out frames and
+    /// the first frame (the anchor of the corrections) stay exact.
+    public static func perturb(_ frames: [InstantBench.Frame], holdoutEvery: Int, noise: Noise) -> [InstantBench.Frame] {
+        guard !noise.isZero else { return frames }
+        var state = noise.seed
+        func gaussian() -> Float {
+            func uniform() -> Float {
+                state &+= 0x9E37_79B9_7F4A_7C15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                return (Float((z ^ (z >> 31)) >> 40) + 0.5) / Float(1 << 24)
+            }
+            return (-2 * log(uniform())).squareRoot() * cos(2 * .pi * uniform())
+        }
+        return frames.enumerated().map { index, frame in
+            guard index > 0, index % holdoutEvery != holdoutEvery - 1 else { return frame }
+            var f = frame
+            let angle = noise.angleDegrees * .pi / 180
+            let drift = Pose.exp(rotation: SIMD3(gaussian(), gaussian(), gaussian()) * angle,
+                                 translation: SIMD3(gaussian(), gaussian(), gaussian()) * noise.translation)
+            f.pose = (drift * frame.pose.inverse).inverse // error in camera space
+            let gain = exp(gaussian() * noise.exposure)
+            let tint = SIMD3(exp(gaussian() * noise.exposure * 0.2), 1, exp(gaussian() * noise.exposure * 0.2))
+            for i in 0..<(f.color.width * f.color.height) {
+                for c in 0..<3 { f.color.rgb[i * 3 + c] = min(1, f.color.rgb[i * 3 + c] * gain * tint[c]) }
+            }
+            return f
+        }
+    }
+
+    /// Mean remaining pose error of the training views (corrected camera
+    /// against the true pose): centimeters and degrees.
+    public static func poseError(views: [TrainingView], corrections: [ViewCorrection]?, truth: [InstantBench.Frame],
+                                 holdoutEvery: Int) -> (centimeters: Double, degrees: Double) {
+        let trainingTruth = truth.enumerated().filter { $0.offset % holdoutEvery != holdoutEvery - 1 }.map(\.element.pose)
+        var cm = 0.0, deg = 0.0
+        for (v, view) in views.enumerated() {
+            let camera = corrections.map { $0[v].camera(view.camera) } ?? view.camera
+            cm += Double(camera.pose.distance(to: trainingTruth[v])) * 100
+            deg += Double(camera.pose.rotationAngle(to: trainingTruth[v])) * 180 / .pi
+        }
+        return (cm / Double(views.count), deg / Double(views.count))
     }
 }

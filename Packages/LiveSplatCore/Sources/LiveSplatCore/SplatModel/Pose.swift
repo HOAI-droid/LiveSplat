@@ -45,6 +45,19 @@ public struct Pose: Hashable, Sendable {
         set { c3 = SIMD4(newValue, 1) }
     }
 
+    /// Composition: `a * b` applies b first, then a.
+    public static func * (a: Pose, b: Pose) -> Pose {
+        func apply(_ c: SIMD4<Float>) -> SIMD4<Float> { a.c0 * c.x + a.c1 * c.y + a.c2 * c.z + a.c3 * c.w }
+        return Pose(c0: apply(b.c0), c1: apply(b.c1), c2: apply(b.c2), c3: apply(b.c3))
+    }
+
+    /// Small rigid motion from a rotation vector (radians) and a translation.
+    public static func exp(rotation w: SIMD3<Float>, translation: SIMD3<Float>) -> Pose {
+        let angle = (w * w).sum().squareRoot()
+        guard angle > 1e-12 else { return Pose(c0: [1, 0, 0, 0], c1: [0, 1, 0, 0], c2: [0, 0, 1, 0], c3: SIMD4(translation, 1)) }
+        return Pose(axis: w / angle, angle: angle, translation: translation)
+    }
+
     /// Applies the transform to a point.
     public func transform(_ p: SIMD3<Float>) -> SIMD3<Float> {
         let r = c0 * p.x + c1 * p.y + c2 * p.z + c3

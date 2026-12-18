@@ -18,6 +18,8 @@ usage:
   livesplat-bench train [--dataset <scan-dir>] [--frames 120] [--steps 1000] [--seconds <s>] [--eval-every 100]
                         [--eval-views <n>] [--patches 16] [--patch-size 64] [--flatness 0] [--threads <n>]
                         [--compare full] [--color-passes 0] [--error-sampling 0] [--coarse-steps 0] [--coarse-factor 2]
+                        [--pose-noise <m>] [--angle-noise <deg>] [--exposure-noise <log>] [--optimize poses,exposure]
+                        [--pose-lr 0.0001] [--exposure-lr 0.001] [--correction-warmup 500]
                         [--out <file.ply>]
   livesplat-bench colors [--dataset <scan-dir>] [--passes 5] [--omega 1] [--adam-lr 0.025] [--eval-views <n>]
 
@@ -198,12 +200,17 @@ do {
 
     case "train":
         let count = Int(options["frames"] ?? "")
-        let frames: [InstantBench.Frame]
+        let truth: [InstantBench.Frame]
         if let path = options["dataset"] {
-            frames = try InstantBench.loadScan(directory(path), limit: count)
+            truth = try InstantBench.loadScan(directory(path), limit: count)
         } else {
-            frames = SyntheticRoom.frames(count: count ?? 120)
+            truth = SyntheticRoom.frames(count: count ?? 120)
         }
+        var noise = TrainBench.Noise()
+        if let v = options["pose-noise"].flatMap(Float.init) { noise.translation = v }
+        if let v = options["angle-noise"].flatMap(Float.init) { noise.angleDegrees = v }
+        if let v = options["exposure-noise"].flatMap(Float.init) { noise.exposure = v }
+        let frames = TrainBench.perturb(truth, holdoutEvery: holdoutEvery, noise: noise)
         var (instant, start) = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery)
         print(String(format: "Start: %d Instant-Splats, %.2f dB", start.count, instant.psnr ?? 0))
         let views = TrainBench.views(frames: frames, holdoutEvery: holdoutEvery)
@@ -223,6 +230,13 @@ do {
         if let v = options["error-sampling"].flatMap(Float.init) { parameters.errorSampling = v }
         if let v = options["coarse-steps"].flatMap(Int.init) { parameters.coarseSteps = v }
         if let v = options["coarse-factor"].flatMap(Int.init) { parameters.coarseFactor = v }
+        if let v = options["optimize"] {
+            parameters.optimizePoses = v.contains("poses")
+            parameters.optimizeExposure = v.contains("exposure")
+        }
+        if let v = options["pose-lr"].flatMap(Float.init) { parameters.poseRotation = v; parameters.poseTranslation = v }
+        if let v = options["exposure-lr"].flatMap(Float.init) { parameters.exposure = v }
+        if let v = options["correction-warmup"].flatMap(Int.init) { parameters.correctionWarmup = v }
         if let v = options["threads"].flatMap(Int.init) { parameters.threads = v }
         let steps = Int(options["steps"] ?? "") ?? 1000
         let seconds = Double(options["seconds"] ?? "") ?? .infinity
@@ -240,6 +254,12 @@ do {
                                    seconds: seconds, evalEvery: evalEvery, evalViews: evalViews)
             results.append(r)
             print(TrainBench.markdown([r], platform: BenchReport.currentPlatform()))
+            if !noise.isZero {
+                let before = TrainBench.poseError(views: views.training, corrections: nil, truth: truth, holdoutEvery: holdoutEvery)
+                let after = TrainBench.poseError(views: views.training, corrections: r.corrections, truth: truth, holdoutEvery: holdoutEvery)
+                print(String(format: "Posenfehler Training: vorher %.2f cm / %.3f°, nachher %.2f cm / %.3f°",
+                             before.centimeters, before.degrees, after.centimeters, after.degrees))
+            }
             print("")
         }
         if let out = options["out"] {

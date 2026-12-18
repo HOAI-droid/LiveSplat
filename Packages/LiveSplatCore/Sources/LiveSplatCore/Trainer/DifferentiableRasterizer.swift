@@ -294,9 +294,14 @@ public enum DifferentiableRasterizer {
         }
     }
 
-    /// Chain rule from screen quantities to the cloud's parameters.
+    /// Chain rule from screen quantities to the cloud's parameters. Returns
+    /// the gradient of a camera correction applied in camera space,
+    /// t' = (I + [omega]x) t + shift, at omega = 0, shift = 0 (T7).
+    @discardableResult
     public static func backwardProjection(_ cloud: GaussianCloud, camera: RenderCamera, projected: [Projected],
-                                          screen g: ScreenGradients, into out: inout CloudGradients) {
+                                          screen g: ScreenGradients, into out: inout CloudGradients)
+        -> (rotation: SIMD3<Float>, translation: SIMD3<Float>) {
+        var gOmega = SIMD3<Float>.zero, gShift = SIMD3<Float>.zero
         let v = camera.view
         let k = camera.intrinsics
         let limX = 1.3 * Float(k.width) * 0.5 / k.fx
@@ -371,6 +376,13 @@ public enum DifferentiableRasterizer {
             gt.y += gCenter.y * (-k.fy) / d
             gd += gCenter.x * (-k.fx * t.x / (d * d)) + gCenter.y * (k.fy * t.y / (d * d))
             gt.z -= gd
+            // Camera correction: point term t x dL/dt, and the rotation of W
+            // in the covariance (rows w0, w1, w2 of W).
+            gShift += gt
+            gOmega += SIMD3(t.y * gt.z - t.z * gt.y, t.z * gt.x - t.x * gt.z, t.x * gt.y - t.y * gt.x)
+            let gw0 = j00 * gT0, gw1 = j11 * gT1, gw2 = j02 * gT0 + j12 * gT1
+            // M_rs = g_r . w_s; dL/domega = (M21 - M12, M02 - M20, M10 - M01).
+            gOmega += SIMD3(dot3(gw2, w1) - dot3(gw1, w2), dot3(gw0, w2) - dot3(gw2, w0), dot3(gw1, w0) - dot3(gw0, w1))
             // World position: t = W p + c, dL/dp = W^T dL/dt.
             let gp = w0 * gt.x + w1 * gt.y + w2 * gt.z
             out.positions[i * 3] += gp.x; out.positions[i * 3 + 1] += gp.y; out.positions[i * 3 + 2] += gp.z
@@ -399,5 +411,6 @@ public enum DifferentiableRasterizer {
             out.rotations[i * 4] += gq.x; out.rotations[i * 4 + 1] += gq.y
             out.rotations[i * 4 + 2] += gq.z; out.rotations[i * 4 + 3] += gq.w
         }
+        return (gOmega, gShift)
     }
 }

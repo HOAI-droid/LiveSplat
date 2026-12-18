@@ -329,3 +329,106 @@ func linearLoss(_ cloud: GaussianCloud, _ camera: RenderCamera, _ weights: [Floa
         #expect(sampler.errors[0][0] == 0.5)
     }
 }
+
+@Suite struct ViewCorrectionTests {
+    @Test(arguments: [UInt64(1), 2])
+    func poseGradientMatchesFiniteDifferences(seed: UInt64) {
+        let (cloud, camera) = smallScene(seed: seed)
+        var rng = SplitMix(seed: seed + 50)
+        let weights = (0..<(16 * 16 * 3)).map { _ in rng.uniform(-1, 1) / 100 }
+        func loss(_ delta: Pose) -> Double {
+            var c = ViewCorrection()
+            c.pose = delta
+            return linearLoss(cloud, c.camera(camera), weights, background: .zero).0
+        }
+        // Analytic gradient at the identity correction.
+        let projected = DifferentiableRasterizer.project(cloud, camera: camera)
+        let f = DifferentiableRasterizer.forward(projected, camera: camera, patch: .full(camera.intrinsics))
+        var screen = DifferentiableRasterizer.ScreenGradients(count: cloud.count)
+        DifferentiableRasterizer.backwardPixels(projected, forward: f, dLdImage: weights, into: &screen)
+        var g = CloudGradients(count: cloud.count)
+        let analytic = DifferentiableRasterizer.backwardProjection(cloud, camera: camera, projected: projected, screen: screen, into: &g)
+        // A rotation moves every splat at once, so it crosses the 1/255
+        // cutoff sooner: smaller step than for the translation.
+        for k in 0..<6 {
+            let eps: Float = k < 3 ? 2e-4 : 1e-3
+            var e = SIMD3<Float>.zero
+            e[k % 3] = eps
+            let plus = k < 3 ? Pose.exp(rotation: e, translation: .zero) : Pose.exp(rotation: .zero, translation: e)
+            let minus = k < 3 ? Pose.exp(rotation: -e, translation: .zero) : Pose.exp(rotation: .zero, translation: -e)
+            let numeric = (loss(plus) - loss(minus)) / Double(2 * eps)
+            let a = Double(k < 3 ? analytic.rotation[k] : analytic.translation[k - 3])
+            #expect(abs(a - numeric) <= 0.02 * abs(numeric) + 1e-4, "component \(k): \(a) vs \(numeric)")
+        }
+    }
+
+    @Test func exposureGradientMatchesFiniteDifferences() {
+        let (cloud, camera) = smallScene(seed: 4)
+        var rng = SplitMix(seed: 9)
+        let image = ColorImage(width: 16, height: 16, rgb: (0..<(16 * 16 * 3)).map { _ in rng.uniform(0.2, 0.8) })
+        let views = [TrainingView(image: image, camera: camera)]
+        var p = SplatTrainer.Parameters()
+        p.ssimWeight = 1 // smooth, no L1 kinks
+        p.optimizeExposure = true
+        p.threads = 1
+        var c = ViewCorrection()
+        c.logGain = [0.1, -0.05, 0.2]
+        c.bias = [0.02, -0.01, 0.03]
+        let batch: SplatTrainer.Batch = [(0, [.full(camera.intrinsics)])]
+        let g = SplatTrainer.gradients(cloud: cloud, views: views, batch: batch, parameters: p, corrections: [c]).views[0]
+        func loss(_ c: ViewCorrection) -> Double {
+            Double(SplatTrainer.gradients(cloud: cloud, views: views, batch: batch, parameters: p, corrections: [c]).loss)
+        }
+        let eps: Float = 1e-3
+        for k in 0..<6 {
+            var plus = c, minus = c
+            if k < 3 { plus.logGain[k] += eps; minus.logGain[k] -= eps } else { plus.bias[k - 3] += eps; minus.bias[k - 3] -= eps }
+            let numeric = (loss(plus) - loss(minus)) / Double(2 * eps)
+            let a = Double(k < 3 ? g.logGain[k] : g.bias[k - 3])
+            #expect(abs(a - numeric) <= 0.02 * abs(numeric) + 1e-4, "component \(k): \(a) vs \(numeric)")
+        }
+    }
+
+    @Test func recoversExposureAndPoseOffset() {
+        // Targets from the truth; view 1 rendered brighter and from a shifted pose.
+        var rng = SplitMix(seed: 41)
+        var truth = GaussianCloud(count: 60, shDegree: 0)
+        for i in 0..<truth.count {
+            truth.positions[i * 3] = rng.uniform(-0.8, 0.8)
+            truth.positions[i * 3 + 1] = rng.uniform(-0.6, 0.6)
+            truth.positions[i * 3 + 2] = rng.uniform(-0.1, 0.1)
+            for a in 0..<3 { truth.logScales[i * 3 + a] = log(rng.uniform(0.06, 0.12)) }
+            truth.logitOpacities[i] = 3
+            for a in 0..<3 { truth.shDC[i * 3 + a] = rng.uniform(-1.5, 1.5) }
+        }
+        let k = CameraIntrinsics(fx: 40, fy: 40, cx: 24, cy: 16, width: 48, height: 32)
+        let cameras = (0..<3).map { v in RenderCamera(pose: Pose.lookAt(eye: [Float(v) * 0.15 - 0.15, 0, 2], target: .zero), intrinsics: k, near: 0.05) }
+        let offset = Pose.exp(rotation: [0, 0.004, 0], translation: [0.01, -0.005, 0])
+        var views: [TrainingView] = []
+        for (v, camera) in cameras.enumerated() {
+            var render = camera
+            if v == 1 { render.pose = (offset * camera.view).inverse }
+            var pixels = CPURasterizer.render(truth, camera: render).pixels
+            if v == 1 { pixels = pixels.map { $0 * 1.2 } }
+            views.append(TrainingView(image: ColorImage(width: k.width, height: k.height, rgb: pixels), camera: camera))
+        }
+        var p = SplatTrainer.Parameters()
+        p.patchesPerStep = 0
+        p.optimizePoses = true
+        p.optimizeExposure = true
+        p.poseRotation = 0.0005
+        p.poseTranslation = 0.0005
+        p.exposure = 0.01
+        p.correctionWarmup = 0
+        p.logScale = 0; p.rotation = 0; p.logitOpacity = 0; p.shDC = 0; p.positionInitial = 1e-12; p.positionFinal = 1e-12
+        p.threads = 1
+        p.errorSampling = 0
+        var trainer = SplatTrainer(cloud: truth, views: views, parameters: p)
+        trainer.train(steps: 300)
+        let c = trainer.corrections[1]
+        #expect(abs(exp(c.logGain.x) - 1.2) < 0.05, "gain \(c.logGain), bias \(c.bias)")
+        #expect(abs(c.pose.translation.x - 0.01) < 0.004, "translation \(c.pose.translation)")
+        #expect(c.pose.c2.x > 0.002, "rotation about y: \(c.pose.c2.x), offset 0.004") // R02 = sin(angle)
+        #expect(trainer.corrections[0].isIdentity)
+    }
+}

@@ -166,7 +166,11 @@ swift run -c release livesplat-bench colors --passes 5 --omega 1.5
 swift run -c release livesplat-bench train --color-passes 2
 swift run -c release livesplat-bench train --error-sampling 0      # gleichverteilt (M4)
 swift run -c release livesplat-bench train --coarse-steps 300 --coarse-factor 2
+# Posen und Belichtung (T7) auf gestörten Trainingsdaten
+swift run -c release livesplat-bench train --pose-noise 0.01 --angle-noise 0.3 --exposure-noise 0.1 --optimize poses,exposure
 ```
+
+Die Störung (`--pose-noise` in m, `--angle-noise` in Grad, `--exposure-noise` als relative Verstärkung je Bild) trifft nur die Trainingsansichten außer Bild 0, vor den Instant-Splats. Die Testansichten bleiben exakt. Die Ausgabe nennt den Posenfehler vor und nach dem Training.
 
 | Trick | Variante | Ergebnis |
 | --- | --- | --- |
@@ -175,5 +179,9 @@ swift run -c release livesplat-bench train --coarse-steps 300 --coarse-factor 2
 | T3 vor dem Training | 2 Durchgänge, dann 500 Schritte | 31,73 dB (ohne: 31,87 dB) |
 | T4 Fehlerwahl | Anteil 0 / 0,5 / 1,0, 1000 Schritte | 33,03 / 33,41 / 33,59 dB (124 / 133 / 132 s) |
 | T8 Stufen | 0 / 300 / 600 grobe Schritte, 1000 Schritte | 33,59 / 33,75 / 33,72 dB (132 / 142 / 152 s) |
+| T7 gestörte Posen | ohne / ab Schritt 0 / ab 300 / ab 500, 1000 Schritte | 26,40 / 28,39 / 28,70 / 28,67 dB (Instant-Splats 21,26 dB) |
+| T7 exakte Posen | ohne / ab Schritt 0 / ab 300 / ab 500 | 33,59 / 31,92 / 33,34 / 33,46 dB |
+| T7 ab Schritt 0, exakt | nur Belichtung / nur Posen | 33,29 / 32,20 dB |
+| T7 gestört, ab Schritt 0 | Lernrate Pose/Belichtung 3·10⁻⁵/10⁻³, 3·10⁻⁴/3·10⁻³, 10⁻³/10⁻² | 28,15 / 26,88 / 25,63 dB |
 
-Gleichverteilt erreicht das Training 33,57 dB erst nach 1500 Schritten (192 s): T4 spart rund 31 % Zeit (E41). T3 hilft für Farben ohne Training (Live-Phase), nicht vor dem vollen Training (E40). T8 ist auf der CPU bei gleicher Zeit neutral (E42).
+Gleichverteilt erreicht das Training 33,57 dB erst nach 1500 Schritten (192 s): T4 spart rund 31 % Zeit (E41). T3 hilft für Farben ohne Training (Live-Phase), nicht vor dem vollen Training (E40). T8 ist auf der CPU bei gleicher Zeit neutral (E42). T7 hilft bei gestörten Posen deutlich und kostet bei exakten wenig, wenn es erst nach 500 Schritten einsetzt (E43).

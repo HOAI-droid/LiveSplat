@@ -19,6 +19,34 @@ public struct TrainingView: Sendable {
     }
 }
 
+/// Per-keyframe correction (T7): a small rigid motion applied in camera
+/// space (view' = pose * view) and an affine exposure per channel,
+/// rendered' = exp(logGain) * rendered + bias.
+public struct ViewCorrection: Sendable, Equatable {
+    public var pose: Pose = .identity
+    public var logGain: SIMD3<Float> = .zero
+    public var bias: SIMD3<Float> = .zero
+    public init() {}
+
+    public func camera(_ c: RenderCamera) -> RenderCamera {
+        guard pose != .identity else { return c }
+        var out = c
+        out.pose = (pose * c.view).inverse
+        return out
+    }
+
+    public var isIdentity: Bool { self == ViewCorrection() }
+}
+
+/// Gradient of the loss for one view's correction.
+public struct ViewGradient: Sendable {
+    public var rotation = SIMD3<Float>.zero
+    public var translation = SIMD3<Float>.zero
+    public var logGain = SIMD3<Float>.zero
+    public var bias = SIMD3<Float>.zero
+    public init() {}
+}
+
 public struct SplatTrainer: Sendable {
     public struct Parameters: Sendable {
         // Learning rates (msplat / 3DGS). Positions are scaled by the scene
@@ -59,6 +87,17 @@ public struct SplatTrainer: Sendable {
         public var coarseSteps = 0
         public var coarseFactor = 2
 
+        /// T7: optimize a pose and an exposure correction per keyframe. The
+        /// first view stays fixed (it anchors scene position and brightness).
+        public var optimizePoses = false
+        public var optimizeExposure = false
+        public var poseRotation: Float = 0.000_1
+        public var poseTranslation: Float = 0.000_1
+        public var exposure: Float = 0.001
+        /// Corrections start after this many steps, once the splats roughly
+        /// fit; earlier their gradients mostly absorb the model's own error.
+        public var correctionWarmup = 500
+
         /// Only the base color is trained (baseline for the color solver, T3).
         public var colorOnly = false
 
@@ -89,6 +128,11 @@ public struct SplatTrainer: Sendable {
     /// camera distance from the camera centroid).
     public private(set) var extent: Float
 
+    /// Corrections per training view (T7).
+    public internal(set) var corrections: [ViewCorrection]
+    private var viewMoments: [[Float]]
+    private var viewSteps: [Int]
+
     private var moment1: CloudGradients
     private var moment2: CloudGradients
     private var sampler: BatchSampler
@@ -99,6 +143,9 @@ public struct SplatTrainer: Sendable {
         self.cloud = cloud
         self.views = views
         extent = Self.sceneExtent(views)
+        corrections = .init(repeating: ViewCorrection(), count: views.count)
+        viewMoments = .init(repeating: .init(repeating: 0, count: 24), count: views.count)
+        viewSteps = .init(repeating: 0, count: views.count)
         moment1 = CloudGradients(count: cloud.count)
         moment2 = CloudGradients(count: cloud.count)
         sampler = BatchSampler(seed: parameters.seed)
@@ -216,35 +263,54 @@ public struct SplatTrainer: Sendable {
     /// Loss and gradient of one batch (no update). Public for tests.
     public static func gradients(cloud: GaussianCloud, views: [TrainingView],
                                  batch: Batch,
-                                 parameters: Parameters) -> (loss: Float, l1: Float, ssim: Float, gradients: CloudGradients, seen: [Bool], patchErrors: [[Float]]) {
+                                 parameters: Parameters, corrections: [ViewCorrection]? = nil)
+        -> (loss: Float, l1: Float, ssim: Float, gradients: CloudGradients, seen: [Bool], patchErrors: [[Float]], views: [ViewGradient]) {
         let totalPatches = batch.reduce(0) { $0 + $1.patches.count }
         let scale = 1 / Float(max(1, totalPatches))
         // One result slot per view group, computed in parallel.
         let groups = batch.count
-        let slots = Slots<(Float, Float, Float, CloudGradients, [Bool], [Float])>(count: groups)
+        let slots = Slots<(Float, Float, Float, CloudGradients, [Bool], [Float], ViewGradient)>(count: groups)
         let work: @Sendable (Int) -> Void = { g in
             let entry = batch[g]
             let view = views[entry.view]
-            let projected = DifferentiableRasterizer.project(cloud, camera: view.camera)
+            let correction = corrections?[entry.view] ?? ViewCorrection()
+            let camera = correction.camera(view.camera)
+            let gain = SIMD3<Float>(exp(correction.logGain.x), exp(correction.logGain.y), exp(correction.logGain.z))
+            var viewGradient = ViewGradient()
+            let projected = DifferentiableRasterizer.project(cloud, camera: camera)
             var screen = DifferentiableRasterizer.ScreenGradients(count: cloud.count)
             var loss: Float = 0, l1: Float = 0, ssim: Float = 0
             var errors: [Float] = []
             for patch in entry.patches {
-                let f = DifferentiableRasterizer.forward(projected, camera: view.camera, patch: patch,
+                let f = DifferentiableRasterizer.forward(projected, camera: camera, patch: patch,
                                                          background: parameters.background)
                 let target = crop(view.image, patch)
-                let r = PhotometricLoss.evaluate(rendered: f.image, target: target, width: patch.width,
+                var rendered = f.image
+                if !correction.isIdentity {
+                    for k in rendered.indices { rendered[k] = gain[k % 3] * rendered[k] + correction.bias[k % 3] }
+                }
+                var r = PhotometricLoss.evaluate(rendered: rendered, target: target, width: patch.width,
                                                  height: patch.height, ssimWeight: parameters.ssimWeight, scale: scale)
                 loss += r.loss; l1 += r.l1 * scale; ssim += r.ssim * scale
                 errors.append(r.l1)
+                if !correction.isIdentity || parameters.optimizeExposure {
+                    for k in r.gradient.indices {
+                        let c = k % 3, g = r.gradient[k]
+                        viewGradient.logGain[c] += g * gain[c] * f.image[k]
+                        viewGradient.bias[c] += g
+                        r.gradient[k] = g * gain[c]
+                    }
+                }
                 DifferentiableRasterizer.backwardPixels(projected, forward: f, dLdImage: r.gradient, into: &screen)
             }
             var grads = CloudGradients(count: cloud.count)
-            DifferentiableRasterizer.backwardProjection(cloud, camera: view.camera, projected: projected,
-                                                        screen: screen, into: &grads)
+            let poseGradient = DifferentiableRasterizer.backwardProjection(cloud, camera: camera, projected: projected,
+                                                                           screen: screen, into: &grads)
+            viewGradient.rotation = poseGradient.rotation
+            viewGradient.translation = poseGradient.translation
             var seen = [Bool](repeating: false, count: cloud.count)
             for i in 0..<cloud.count where screen.opacity[i] != 0 || screen.color[i] != .zero { seen[i] = true }
-            slots[g] = (loss, l1, ssim, grads, seen, errors)
+            slots[g] = (loss, l1, ssim, grads, seen, errors, viewGradient)
         }
         if groups > 1 && parameters.threads > 1 {
             DispatchQueue.concurrentPerform(iterations: groups, execute: work)
@@ -255,14 +321,16 @@ public struct SplatTrainer: Sendable {
         var seen = [Bool](repeating: false, count: cloud.count)
         var loss: Float = 0, l1: Float = 0, ssim: Float = 0
         var patchErrors: [[Float]] = []
+        var viewGradients: [ViewGradient] = []
         for r in slots.values {
             guard let r else { continue }
             patchErrors.append(r.5)
+            viewGradients.append(r.6)
             loss += r.0; l1 += r.1; ssim += r.2
             total.add(r.3)
             for i in seen.indices where r.4[i] { seen[i] = true }
         }
-        return (loss, l1, ssim, total, seen, patchErrors)
+        return (loss, l1, ssim, total, seen, patchErrors, viewGradients)
     }
 
     static func crop(_ image: ColorImage, _ p: DifferentiableRasterizer.Patch) -> [Float] {
@@ -305,7 +373,12 @@ public struct SplatTrainer: Sendable {
         if step == parameters.coarseSteps && !coarseViews.isEmpty { sampler.errors = [] } // new cell grid
         let active = coarse ? coarseViews : views
         let batch = sampler.next(views: active, parameters: parameters)
-        var (loss, l1, ssim, g, seen, patchErrors) = Self.gradients(cloud: cloud, views: active, batch: batch, parameters: parameters)
+        let optimizeViews = parameters.optimizePoses || parameters.optimizeExposure
+        var (loss, l1, ssim, g, seen, patchErrors, viewGradients) = Self.gradients(
+            cloud: cloud, views: active, batch: batch, parameters: parameters, corrections: optimizeViews ? corrections : nil)
+        if optimizeViews {
+            for (entry, vg) in zip(batch, viewGradients) where entry.view != 0 && step >= parameters.correctionWarmup { updateCorrection(entry.view, vg) }
+        }
         if parameters.errorSampling > 0 { sampler.record(batch, errors: patchErrors) }
         loss += Self.addFlatness(cloud: cloud, seen: seen, weight: parameters.flatness,
                                  floor: parameters.flatnessFloor, into: &g)
@@ -317,6 +390,36 @@ public struct SplatTrainer: Sendable {
             pruned = prune()
         }
         return StepReport(step: step, loss: loss, l1: l1, ssim: ssim, pruned: pruned, splats: cloud.count)
+    }
+
+    /// Adam on one view's correction, counted in that view's own steps; the
+    /// pose increment is composed on the left (camera space).
+    mutating func updateCorrection(_ v: Int, _ g: ViewGradient) {
+        let p = parameters
+        viewSteps[v] += 1
+        let t = Float(viewSteps[v])
+        let bc1 = 1 - pow(p.beta1, t), bc2 = 1 - pow(p.beta2, t)
+        let grads: [Float] = [g.rotation.x, g.rotation.y, g.rotation.z, g.translation.x, g.translation.y, g.translation.z,
+                              g.logGain.x, g.logGain.y, g.logGain.z, g.bias.x, g.bias.y, g.bias.z]
+        let rates: [Float] = [p.optimizePoses ? p.poseRotation : 0, p.optimizePoses ? p.poseTranslation : 0,
+                              p.optimizeExposure ? p.exposure : 0, p.optimizeExposure ? p.exposure : 0]
+        var delta = [Float](repeating: 0, count: 12)
+        for k in 0..<12 {
+            let m = p.beta1 * viewMoments[v][k] + (1 - p.beta1) * grads[k]
+            let s = p.beta2 * viewMoments[v][12 + k] + (1 - p.beta2) * grads[k] * grads[k]
+            viewMoments[v][k] = m
+            viewMoments[v][12 + k] = s
+            delta[k] = -rates[k / 3] / bc1 * m / (s.squareRoot() / bc2.squareRoot() + 1e-12)
+        }
+        var c = corrections[v]
+        if p.optimizePoses {
+            c.pose = Pose.exp(rotation: SIMD3(delta[0], delta[1], delta[2]), translation: SIMD3(delta[3], delta[4], delta[5])) * c.pose
+        }
+        if p.optimizeExposure {
+            c.logGain += SIMD3(delta[6], delta[7], delta[8])
+            c.bias += SIMD3(delta[9], delta[10], delta[11])
+        }
+        corrections[v] = c
     }
 
     mutating func adam(_ g: CloudGradients) {

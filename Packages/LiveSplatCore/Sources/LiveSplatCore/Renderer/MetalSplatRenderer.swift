@@ -37,21 +37,21 @@ public enum MetalRendererError: Error {
 public final class MetalSplatRenderer {
     public static let colorPixelFormat: MTLPixelFormat = .bgra8Unorm // SH colors are already sRGB-encoded
 
-    public let device: MTLDevice
+    public let device: any MTLDevice
     public let timer = FrameTimer()
     public private(set) var splatCount = 0
 
-    private let preprocess: MTLComputePipelineState
-    private let histogram: MTLComputePipelineState
-    private let scan: MTLComputePipelineState
-    private let scatter: MTLComputePipelineState
-    private let draw: MTLRenderPipelineState
+    private let preprocess: any MTLComputePipelineState
+    private let histogram: any MTLComputePipelineState
+    private let scan: any MTLComputePipelineState
+    private let scatter: any MTLComputePipelineState
+    private let draw: any MTLRenderPipelineState
 
-    private var input: [MTLBuffer] = []   // positions, logScales, rotations, opacities, dc, rest
-    private var records: MTLBuffer?
-    private var keys: [MTLBuffer] = []
-    private var values: [MTLBuffer] = []
-    private var counters: MTLBuffer?
+    private var input: [any MTLBuffer] = []   // positions, logScales, rotations, opacities, dc, rest
+    private var records: (any MTLBuffer)?
+    private var keys: [any MTLBuffer] = []
+    private var values: [any MTLBuffer] = []
+    private var counters: (any MTLBuffer)?
     private var shDegree = 0
 
     private struct Uniforms {
@@ -68,14 +68,14 @@ public final class MetalSplatRenderer {
         var pad: UInt32 = 0
     }
 
-    public init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) throws {
+    public init(device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) throws {
         guard let device else { throw MetalRendererError.noDevice }
         self.device = device
         guard let url = Bundle.module.url(forResource: "GaussianSplat", withExtension: "metal") else {
             throw MetalRendererError.shaderMissing
         }
         let library = try device.makeLibrary(source: String(contentsOf: url, encoding: .utf8), options: nil)
-        func compute(_ name: String) throws -> MTLComputePipelineState {
+        func compute(_ name: String) throws -> any MTLComputePipelineState {
             guard let f = library.makeFunction(name: name) else { throw MetalRendererError.functionMissing(name) }
             return try device.makeComputePipelineState(function: f)
         }
@@ -101,14 +101,14 @@ public final class MetalSplatRenderer {
 
     /// Uploads a cloud (fp32, shared storage). Replaces the previous one.
     public func load(_ cloud: GaussianCloud) throws {
-        func buffer(_ a: [Float]) throws -> MTLBuffer {
+        func buffer(_ a: [Float]) throws -> any MTLBuffer {
             let b = a.isEmpty
                 ? device.makeBuffer(length: 16, options: .storageModeShared)
                 : a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
             guard let b else { throw MetalRendererError.allocationFailed }
             return b
         }
-        func empty(_ length: Int) throws -> MTLBuffer {
+        func empty(_ length: Int) throws -> any MTLBuffer {
             guard let b = device.makeBuffer(length: max(16, length), options: .storageModePrivate) else {
                 throw MetalRendererError.allocationFailed
             }
@@ -126,7 +126,7 @@ public final class MetalSplatRenderer {
     }
 
     /// Encodes preprocessing, sorting and drawing. The caller presents and commits.
-    public func encode(into commandBuffer: MTLCommandBuffer, pass: MTLRenderPassDescriptor, camera: RenderCamera) {
+    public func encode(into commandBuffer: any MTLCommandBuffer, pass: MTLRenderPassDescriptor, camera: RenderCamera) {
         let timer = self.timer
         commandBuffer.addCompletedHandler { cb in
             let t = cb.gpuEndTime - cb.gpuStartTime

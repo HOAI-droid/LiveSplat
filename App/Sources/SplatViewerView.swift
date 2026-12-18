@@ -148,7 +148,7 @@ struct MetalSplatView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, @preconcurrency MTKViewDelegate {
         let renderer: MetalSplatRenderer
-        let queue: MTLCommandQueue?
+        let queue: (any MTLCommandQueue)?
         var orbit = OrbitCamera(target: .zero, distance: 2)
 
         init(renderer: MetalSplatRenderer) {

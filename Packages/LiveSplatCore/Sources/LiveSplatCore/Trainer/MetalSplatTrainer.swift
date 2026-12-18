@@ -18,30 +18,30 @@ public enum MetalTrainerError: Error {
 }
 
 public final class MetalSplatTrainer {
-    public let device: MTLDevice
+    public let device: any MTLDevice
     public var parameters: SplatTrainer.Parameters
     public private(set) var step = 0
     public let extent: Float
 
-    private let queue: MTLCommandQueue
-    private let pipelines: [String: MTLComputePipelineState]
+    private let queue: any MTLCommandQueue
+    private let pipelines: [String: any MTLComputePipelineState]
     private let views: [TrainingView]
-    private let targets: MTLBuffer
+    private let targets: any MTLBuffer
     private var targetOffsets: [Int] = []
     private var sampler: SplatTrainer.BatchSampler
 
     private var count = 0
     private var shDegree = 0
     // Parameters, gradients, Adam moments: positions, logScales, rotations, logits, shDC.
-    private var values: [MTLBuffer] = []
-    private var grads: [MTLBuffer] = []
-    private var moment1: [MTLBuffer] = []
-    private var moment2: [MTLBuffer] = []
-    private var shRest: MTLBuffer!
-    private var records: MTLBuffer!
-    private var counts: MTLBuffer!
-    private var screen: MTLBuffer!
-    private let weights: MTLBuffer
+    private var values: [any MTLBuffer] = []
+    private var grads: [any MTLBuffer] = []
+    private var moment1: [any MTLBuffer] = []
+    private var moment2: [any MTLBuffer] = []
+    private var shRest: (any MTLBuffer)!
+    private var records: (any MTLBuffer)!
+    private var counts: (any MTLBuffer)!
+    private var screen: (any MTLBuffer)!
+    private let weights: any MTLBuffer
     private static let strides = [3, 3, 4, 1, 3]
 
     /// Intermediate buffers of the last render, kept when `captureStages` is
@@ -88,7 +88,7 @@ public final class MetalSplatTrainer {
     }
 
     public init(cloud: GaussianCloud, views: [TrainingView], parameters: SplatTrainer.Parameters = .init(),
-                device: MTLDevice? = MTLCreateSystemDefaultDevice()) throws {
+                device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) throws {
         guard let device, let queue = device.makeCommandQueue() else { throw MetalTrainerError.noDevice }
         precondition(!views.isEmpty)
         self.device = device
@@ -104,7 +104,7 @@ public final class MetalSplatTrainer {
         // Training kernels plus the radix sort of the renderer, same math mode as the CPU.
         let options = MTLCompileOptions()
         options.mathMode = .safe
-        var pipelines: [String: MTLComputePipelineState] = [:]
+        var pipelines: [String: any MTLComputePipelineState] = [:]
         for (file, names) in [
             ("SplatTraining", ["train_project", "train_emit", "train_gather", "train_ranges", "train_forward",
                                "loss_prepare", "blur_h", "blur_v", "ssim_terms", "ssim_combine",
@@ -138,7 +138,7 @@ public final class MetalSplatTrainer {
 
     // MARK: Buffers
 
-    private func buffer(_ a: [Float]) throws -> MTLBuffer {
+    private func buffer(_ a: [Float]) throws -> any MTLBuffer {
         let b = a.isEmpty
             ? device.makeBuffer(length: 16, options: .storageModeShared)
             : a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
@@ -146,13 +146,13 @@ public final class MetalSplatTrainer {
         return b
     }
 
-    private func zeros(_ length: Int) throws -> MTLBuffer {
+    private func zeros(_ length: Int) throws -> any MTLBuffer {
         guard let b = device.makeBuffer(length: max(16, length), options: .storageModeShared) else { throw MetalTrainerError.allocationFailed }
         memset(b.contents(), 0, b.length)
         return b
     }
 
-    private func read(_ b: MTLBuffer, count: Int) -> [Float] {
+    private func read(_ b: any MTLBuffer, count: Int) -> [Float] {
         Array(UnsafeBufferPointer(start: b.contents().assumingMemoryBound(to: Float.self), count: count))
     }
 
@@ -170,7 +170,7 @@ public final class MetalSplatTrainer {
         screen = try zeros(count * 9 * 4)
     }
 
-    private func gradients(from buffers: [MTLBuffer]) -> CloudGradients {
+    private func gradients(from buffers: [any MTLBuffer]) -> CloudGradients {
         var g = CloudGradients(count: count)
         g.positions = read(buffers[0], count: count * 3)
         g.logScales = read(buffers[1], count: count * 3)
@@ -194,7 +194,7 @@ public final class MetalSplatTrainer {
 
     // MARK: Dispatch helpers
 
-    private func run(_ body: (MTLComputeCommandEncoder) throws -> Void) throws {
+    private func run(_ body: (any MTLComputeCommandEncoder) throws -> Void) throws {
         guard let cb = queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { throw MetalTrainerError.commandFailed }
         try body(enc)
         enc.endEncoding()
@@ -203,7 +203,7 @@ public final class MetalSplatTrainer {
         if cb.status != .completed { throw MetalTrainerError.commandFailed }
     }
 
-    private func dispatch1D(_ enc: MTLComputeCommandEncoder, _ name: String, _ n: Int) {
+    private func dispatch1D(_ enc: any MTLComputeCommandEncoder, _ name: String, _ n: Int) {
         let p = pipelines[name]!
         enc.setComputePipelineState(p)
         let w = p.threadExecutionWidth
@@ -211,7 +211,7 @@ public final class MetalSplatTrainer {
                                  threadsPerThreadgroup: MTLSize(width: w, height: 1, depth: 1))
     }
 
-    private func dispatch2D(_ enc: MTLComputeCommandEncoder, _ name: String, _ w: Int, _ h: Int, _ d: Int = 1) {
+    private func dispatch2D(_ enc: any MTLComputeCommandEncoder, _ name: String, _ w: Int, _ h: Int, _ d: Int = 1) {
         let p = pipelines[name]!
         enc.setComputePipelineState(p)
         enc.dispatchThreadgroups(MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: d),
@@ -236,7 +236,7 @@ public final class MetalSplatTrainer {
 
     /// Stable LSD radix sort of `count` keys with values, `passes` x 8 bits;
     /// an even number of passes ends in buffer 0.
-    private func sort(_ enc: MTLComputeCommandEncoder, keys: [MTLBuffer], values: [MTLBuffer], counters: MTLBuffer,
+    private func sort(_ enc: any MTLComputeCommandEncoder, keys: [any MTLBuffer], values: [any MTLBuffer], counters: any MTLBuffer,
                       count n: Int, passes: Int) {
         let blocks = (n + RadixSort.blockSize - 1) / RadixSort.blockSize
         let groups = MTLSize(width: blocks, height: 1, depth: 1)
@@ -359,7 +359,7 @@ public final class MetalSplatTrainer {
         }
         let rendered = read(image, count: pixels * 3)
         if captureStages {
-            func words(_ b: MTLBuffer, _ c: Int) -> [UInt32] {
+            func words(_ b: any MTLBuffer, _ c: Int) -> [UInt32] {
                 Array(UnsafeBufferPointer(start: b.contents().assumingMemoryBound(to: UInt32.self), count: c))
             }
             stages = Stages(records: read(records, count: n * 16), counts: words(counts, n), offsets: words(offsets, n),
@@ -381,7 +381,7 @@ public final class MetalSplatTrainer {
             enc.setBuffer(dImage, offset: 0, index: 4)
             dispatch2D(enc, "loss_prepare", pw, ph)
             if parameters.ssimWeight > 0 {
-                func blur(_ input: MTLBuffer, _ output: MTLBuffer, planes count: Int) {
+                func blur(_ input: any MTLBuffer, _ output: any MTLBuffer, planes count: Int) {
                     for (name, src, dst) in [("blur_h", input, tmp), ("blur_v", tmp, output)] {
                         enc.setBuffer(src, offset: 0, index: 0)
                         enc.setBuffer(dst, offset: 0, index: 1)

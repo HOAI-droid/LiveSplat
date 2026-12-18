@@ -7,10 +7,10 @@ import Foundation
 import Metal
 
 public final class MetalDepthUpsampler {
-    public let device: MTLDevice
+    public let device: any MTLDevice
     public var parameters: DepthUpsampler.Parameters
-    private let pipeline: MTLComputePipelineState
-    private let queue: MTLCommandQueue
+    private let pipeline: any MTLComputePipelineState
+    private let queue: any MTLCommandQueue
 
     private struct Params {
         var lowSize: SIMD2<UInt32>
@@ -26,7 +26,7 @@ public final class MetalDepthUpsampler {
         var confidenceWeights: SIMD4<Float>
     }
 
-    public init(device: MTLDevice? = MTLCreateSystemDefaultDevice(), parameters: DepthUpsampler.Parameters = .init()) throws {
+    public init(device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(), parameters: DepthUpsampler.Parameters = .init()) throws {
         guard let device, let queue = device.makeCommandQueue() else { throw MetalRendererError.noDevice }
         precondition(parameters.radius <= 4, "the kernel holds at most 8 x 8 samples")
         guard let url = Bundle.module.url(forResource: "DepthUpsample", withExtension: "metal") else {
@@ -49,7 +49,7 @@ public final class MetalDepthUpsampler {
     /// Synchronous convenience for tests and the benchmark. The live path
     /// encodes into its own command buffer with `encode`.
     public func upsample(depth: DepthMap, confidence: ConfidenceMap?, guide: GrayImage) throws -> DenseDepth {
-        func shared(_ bytes: UnsafeRawBufferPointer) throws -> MTLBuffer {
+        func shared(_ bytes: UnsafeRawBufferPointer) throws -> any MTLBuffer {
             guard let b = device.makeBuffer(bytes: bytes.baseAddress!, length: max(bytes.count, 4), options: .storageModeShared) else {
                 throw MetalRendererError.allocationFailed
             }
@@ -70,8 +70,8 @@ public final class MetalDepthUpsampler {
                           sourceScale: Float(guide.width) / Float(depth.width))
     }
 
-    public func encode(into commandBuffer: MTLCommandBuffer, lowDepth: MTLBuffer, confidence: MTLBuffer?, guide: MTLBuffer,
-                       lowSize: (Int, Int), outSize: (Int, Int), output: MTLBuffer) {
+    public func encode(into commandBuffer: any MTLCommandBuffer, lowDepth: any MTLBuffer, confidence: (any MTLBuffer)?, guide: any MTLBuffer,
+                       lowSize: (Int, Int), outSize: (Int, Int), output: any MTLBuffer) {
         let p = parameters
         var params = Params(
             lowSize: SIMD2(UInt32(lowSize.0), UInt32(lowSize.1)),

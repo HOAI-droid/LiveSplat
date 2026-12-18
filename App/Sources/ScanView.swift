@@ -232,7 +232,7 @@ struct ARSplatOverlay: UIViewRepresentable {
     final class Coordinator: NSObject, @preconcurrency MTKViewDelegate {
         let session: ARSession
         let renderer: MetalSplatRenderer
-        let queue: MTLCommandQueue?
+        let queue: (any MTLCommandQueue)?
 
         init(session: ARSession, renderer: MetalSplatRenderer) {
             self.session = session

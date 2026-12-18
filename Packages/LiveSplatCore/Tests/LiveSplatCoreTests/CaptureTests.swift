@@ -324,3 +324,28 @@ func approx(_ a: Float, _ b: Float, _ tolerance: Float = 1e-4) -> Bool { abs(a -
         #expect(throws: NerfstudioDatasetWriter.WriterError.self) { try writer.finish(startPoints: []) }
     }
 }
+
+@Suite struct ScanStorageTests {
+    @Test func listReadsModeAndPreview() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("scans-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = ScanStorage(root: root)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = try storage.newScanDirectory(mode: .room, date: date)
+        let second = try storage.newScanDirectory(mode: .room, date: date)
+        let images = second.appendingPathComponent("images")
+        try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+        for i in 0..<3 {
+            try Data([0]).write(to: images.appendingPathComponent(NerfstudioDatasetWriter.frameName(i) + ".jpg"))
+        }
+
+        let scans = storage.list()
+        #expect(scans.count == 2)
+        #expect(scans.allSatisfy { $0.mode == .room })
+        let withImages = try #require(scans.first { $0.url.lastPathComponent == second.lastPathComponent })
+        #expect(withImages.previewImage?.lastPathComponent == NerfstudioDatasetWriter.frameName(1) + ".jpg")
+        let empty = try #require(scans.first { $0.url.lastPathComponent == first.lastPathComponent })
+        #expect(empty.previewImage == nil)
+        #expect(ScanSummary(url: root, name: "x", keyframes: nil).mode == nil)
+    }
+}

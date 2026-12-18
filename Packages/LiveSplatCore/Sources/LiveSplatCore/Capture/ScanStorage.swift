@@ -10,6 +10,22 @@ public struct ScanSummary: Hashable, Identifiable, Sendable {
     public var createdAt: Date?
     /// Keyframes in transforms.json; nil while the scan is incomplete.
     public var keyframes: Int?
+
+    /// Mode taken from the directory name ("…_room", "…_room_2").
+    public var mode: ScanMode? {
+        let parts = name.split(separator: "_")
+        return parts.reversed().prefix(2).lazy.compactMap { ScanMode(rawValue: String($0)) }.first
+    }
+
+    /// Middle keyframe as a preview picture; nil without images.
+    public var previewImage: URL? {
+        let images = url.appendingPathComponent("images", isDirectory: true)
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: images.path)) ?? [])
+            .filter { !$0.hasPrefix(".") }
+            .sorted()
+        guard !files.isEmpty else { return nil }
+        return images.appendingPathComponent(files[files.count / 2])
+    }
 }
 
 public struct ScanStorage: Sendable {

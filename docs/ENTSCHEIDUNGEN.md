@@ -2,6 +2,13 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 18.12.2026 – App-Design
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E31 | Erscheinungsbild Dunkel als Standard, umschaltbar auf Hell oder „Wie System“ (Info › Darstellung, `@AppStorage("appearance")`) | Wunsch des Projektinhabers; Splats und Kamerabild wirken auf dunklem Grund besser. Die Bausteine nutzen semantische Systemfarben, Hell bleibt dadurch ohne eigenen Code stimmig. | Aufnahme und Viewer bleiben immer dunkel, unabhängig von der Einstellung. |
+| E32 | Oberfläche nach dem Konzept „LiveSplat · Konzept iOS 26“ (Liquid Glass): Modus-Kacheln, Hinweiskarte, Scan-Raster mit Vorschaubild, Glas-Kapseln über Kamera und Viewer, Stopp-Knopf wie der Kamera-Auslöser | Einheitliche Bausteine in `App/Sources/Design/`, Akzent `#0A6CFF`. Vorschaubild ist der mittlere Keyframe, verkleinert geladen; kein zusätzliches Bild im Datensatz. | Abdeckung und Splat-Zahl während der Aufnahme fehlen noch (kommen mit M3, Training); bis dahin zeigt die Aufnahme Keyframes und Startpunkte. Viewer-Werkzeuge wie Messen folgen mit eigenen Meilensteinen. |
+
 ## 18.12.2026 – M2 Viewer
 
 | Nr. | Entscheidung | Begründung | Folge |

@@ -17,6 +17,8 @@ struct ModeTile: View {
                 Text(title).font(.subheadline.weight(.semibold))
                 Text(subtitle)
                     .font(.caption)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .foregroundStyle(isSelected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
             }
             .frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
@@ -172,13 +174,16 @@ struct ScanCard: View {
     let subtitle: LocalizedStringKey
     let preview: URL?
 
+    @State private var thumbnail: UIImage?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Color(.secondarySystemFill)
+            Color(.secondarySystemGroupedBackground)
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
-                    if let preview, let image = UIImage(contentsOfFile: preview.path) {
-                        Image(uiImage: image).resizable().scaledToFill()
+                    if let thumbnail {
+                        Image(uiImage: thumbnail).resizable().scaledToFill()
+                            .transition(.opacity)
                     } else {
                         Image(systemName: "cube.transparent").font(.largeTitle).foregroundStyle(.tertiary)
                     }
@@ -189,6 +194,14 @@ struct ScanCard: View {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 4)
+        }
+        .task(id: preview) {
+            guard let preview else { return }
+            // Keyframes are full sensor size; decode a small copy off the main thread.
+            let image = await Task.detached(priority: .utility) {
+                UIImage(contentsOfFile: preview.path)?.preparingThumbnail(of: CGSize(width: 480, height: 360))
+            }.value
+            withAnimation(.easeOut(duration: 0.2)) { thumbnail = image }
         }
     }
 }

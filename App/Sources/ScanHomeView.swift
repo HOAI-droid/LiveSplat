@@ -2,7 +2,7 @@ import LiveSplatCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Start screen: choose mode and video format, start a scan, list saved scans.
+/// Start screen: choose mode and video format, start a scan, browse saved scans.
 struct ScanHomeView: View {
     @State private var mode: ScanMode = .room
     @State private var quality: CaptureQuality = ScanMode.room.defaultQuality
@@ -11,54 +11,26 @@ struct ScanHomeView: View {
     @State private var errorMessage: String?
     @State private var importing = false
     @State private var viewing: SplatSource?
+    @State private var pendingDelete: ScanSummary?
 
     var body: some View {
-        List {
-            Section {
-                Picker("Modus", selection: $mode) {
-                    ForEach(ScanMode.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: mode) { _, newMode in quality = newMode.defaultQuality }
-                Picker("Videoformat", selection: $quality) {
-                    ForEach(CaptureQuality.allCases) { Text($0.title).tag($0) }
-                }
-                Button {
-                    startScan()
-                } label: {
-                    Label("Scan starten", systemImage: "record.circle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-            } footer: {
-                Text(mode.hint)
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Räume und Bauteile in 3D erfassen")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
 
-            Section {
-                if scans.isEmpty {
-                    Text("Noch keine Scans.").foregroundStyle(.secondary)
-                }
-                ForEach(scans) { scan in
-                    Button {
-                        viewing = SplatSource(url: scan.url.appendingPathComponent(NerfstudioDatasetWriter.startPointsFile), title: scan.name)
-                    } label: {
-                        VStack(alignment: .leading) {
-                            Text(scan.name).font(.body.monospaced())
-                            Text(scan.keyframes.map { "\($0) Keyframes" } ?? "unvollständig")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .tint(.primary)
-                    .disabled(scan.keyframes == nil)
-                }
-                .onDelete(perform: delete)
-            } header: {
-                Text("Scans")
-            } footer: {
-                Text("Die Datensätze liegen in der Dateien-App unter „Auf meinem iPhone › LiveSplat › Scans“ und lassen sich von dort auf Mac oder PC kopieren.")
+                modeTiles
+                hintCard
+                PrimaryActionButton(title: "Scan starten", action: startScan)
+                    .padding(.top, 4)
+
+                recentScans
             }
+            .padding(.horizontal, Theme.screenPadding)
+            .padding(.bottom, 32)
         }
+        .background(Color(.systemGroupedBackground))
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Datei öffnen", systemImage: "square.and.arrow.down") { importing = true }
@@ -79,11 +51,111 @@ struct ScanHomeView: View {
         .fullScreenCover(item: $activeScan, onDismiss: reload) { request in
             ScanView(request: request)
         }
+        .confirmationDialog("Scan löschen?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
+            Button("Löschen", role: .destructive) {
+                if let pendingDelete { delete(pendingDelete) }
+            }
+        } message: {
+            Text("Bilder, Tiefe und Punktwolke dieses Scans werden vom iPhone entfernt.")
+        }
         .alert("Nicht möglich", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK") { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
         }
+    }
+
+    // MARK: Sections
+
+    private var modeTiles: some View {
+        HStack(spacing: 10) {
+            ForEach(ScanMode.allCases) { candidate in
+                ModeTile(
+                    title: candidate.title,
+                    subtitle: (candidate == mode ? quality : candidate.defaultQuality).shortTitle,
+                    symbol: candidate.symbol,
+                    isSelected: candidate == mode
+                ) {
+                    withAnimation(.snappy) {
+                        mode = candidate
+                        quality = candidate.defaultQuality
+                    }
+                }
+            }
+        }
+    }
+
+    private var hintCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(mode.hint)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentTransition(.opacity)
+            HStack(spacing: 6) {
+                TagLabel(text: "LiDAR")
+                TagLabel(text: "Metrisch")
+                Spacer(minLength: 0)
+                Menu {
+                    Picker("Videoformat", selection: $quality) {
+                        ForEach(CaptureQuality.allCases) { Text($0.title).tag($0) }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(quality.shortTitle)
+                        Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+                    }
+                    .font(.caption.weight(.medium))
+                }
+                .accessibilityLabel("Videoformat")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: Theme.cardRadius))
+    }
+
+    @ViewBuilder
+    private var recentScans: some View {
+        Text("Zuletzt")
+            .font(.title3.weight(.bold))
+            .padding(.top, 12)
+
+        if scans.isEmpty {
+            ContentUnavailableView {
+                Label("Noch keine Scans", systemImage: "cube.transparent")
+            } description: {
+                Text("Fertige Scans erscheinen hier mit Vorschaubild.")
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 18) {
+                ForEach(scans) { scan in
+                    Button {
+                        open(scan)
+                    } label: {
+                        ScanCard(title: scan.displayTitle, subtitle: scan.subtitle, preview: scan.previewImage)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(scan.keyframes == nil)
+                    .opacity(scan.keyframes == nil ? 0.5 : 1)
+                    .contextMenu {
+                        Button("Löschen", systemImage: "trash", role: .destructive) { pendingDelete = scan }
+                    }
+                }
+            }
+        }
+
+        Text("Die Datensätze liegen in der Dateien-App unter „Auf meinem iPhone › LiveSplat › Scans“ und lassen sich von dort auf Mac oder PC kopieren.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .padding(.top, 8)
+    }
+
+    // MARK: Actions
+
+    private func open(_ scan: ScanSummary) {
+        viewing = SplatSource(url: scan.url.appendingPathComponent(NerfstudioDatasetWriter.startPointsFile), title: scan.displayTitle)
     }
 
     private func startScan() {
@@ -104,12 +176,10 @@ struct ScanHomeView: View {
         scans = (try? ScanStorage.default().list()) ?? []
     }
 
-    private func delete(at offsets: IndexSet) {
-        guard let storage = try? ScanStorage.default() else { return }
-        for index in offsets {
-            try? storage.delete(scans[index])
-        }
-        reload()
+    private func delete(_ scan: ScanSummary) {
+        try? ScanStorage.default().delete(scan)
+        pendingDelete = nil
+        withAnimation { reload() }
     }
 }
 
@@ -120,12 +190,30 @@ struct ScanRequest: Identifiable {
     var directory: URL
 }
 
+extension ScanSummary {
+    /// "Raum" plus date, e.g. "Raum · 18. Dez., 14:30".
+    var displayTitle: String {
+        let date = createdAt?.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+        return [mode?.titleText, date].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? name
+    }
+
+    var subtitle: LocalizedStringKey {
+        if let keyframes { "\(keyframes) Keyframes" } else { "unvollständig" }
+    }
+}
+
+private extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
+}
+
 extension ScanMode {
-    var title: LocalizedStringKey {
+    var title: LocalizedStringKey { LocalizedStringKey(titleText) }
+
+    var titleText: String {
         switch self {
-        case .component: "Bauteil"
-        case .room: "Raum"
-        case .facade: "Fassade"
+        case .component: String(localized: "Bauteil")
+        case .room: String(localized: "Raum")
+        case .facade: String(localized: "Fassade")
         }
     }
 

@@ -24,15 +24,25 @@ struct SplatViewerView: View {
     @State private var renderer: MetalSplatRenderer?
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
+        ZStack {
             Color.black.ignoresSafeArea()
             if let renderer, cloud != nil {
                 MetalSplatView(renderer: renderer, orbit: orbit)
                     .ignoresSafeArea()
                     .gesture(orbitGesture.simultaneously(with: zoomGesture))
                     .onTapGesture(count: 2) { withAnimation { orbit = initialOrbit } }
-                FrameTimeBadge(timer: renderer.timer, splats: renderer.splatCount)
-                    .padding()
+                VStack {
+                    Spacer()
+                    HStack {
+                        FrameTimeBadge(timer: renderer.timer, splats: renderer.splatCount)
+                        Spacer()
+                        GlassIconButton(symbol: "scope", label: "Ansicht zurücksetzen") {
+                            withAnimation { orbit = initialOrbit }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
             } else if let errorMessage {
                 ContentUnavailableView("Datei nicht lesbar", systemImage: "exclamationmark.triangle", description: Text(errorMessage))
                     .foregroundStyle(.white)
@@ -42,7 +52,8 @@ struct SplatViewerView: View {
         }
         .navigationTitle(source.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .environment(\.colorScheme, .dark)
         .task(id: source) { await load() }
     }
 
@@ -102,14 +113,13 @@ struct FrameTimeBadge: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
             let ms = timer.meanMilliseconds
-            VStack(alignment: .leading, spacing: 2) {
-                Text(String(format: "%.1f ms GPU", ms))
-                Text("\(splats.formatted()) Splats")
+            GlassCapsule {
+                Text("\(splats.formatted(.number.notation(.compactName))) Splats")
+                Rectangle().fill(.white.opacity(0.3)).frame(width: 1, height: 16)
+                Text(String(format: "%.1f ms", ms))
+                    .foregroundStyle(ms > 16.7 ? Theme.warning : .primary)
             }
-            .font(.caption.monospacedDigit())
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityLabel(Text("\(splats) Splats, \(String(format: "%.1f", ms)) Millisekunden GPU-Zeit pro Bild"))
         }
     }
 }

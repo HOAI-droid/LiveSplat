@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// User-selected color scheme. Dark is the default (see docs/ENTSCHEIDUNGEN.md).
+/// User-selected color scheme. Dark is the default (decision E31).
 enum Appearance: String, CaseIterable, Identifiable {
     case dark
     case light

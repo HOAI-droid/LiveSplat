@@ -9,10 +9,13 @@ final class CaptureController {
     private(set) var status = CaptureStatus() {
         didSet {
             if status.blurryWindows > oldValue.blurryWindows { lastBlurryWindow = .now }
+            if status.phase == .recording, recordingStarted == nil { recordingStarted = .now }
         }
     }
     /// When the selector last discarded a window because every frame was blurred.
     private(set) var lastBlurryWindow: Date?
+    /// Start of the recording phase, for the elapsed-time display.
+    private(set) var recordingStarted: Date?
 
     var recentlyBlurry: Bool {
         lastBlurryWindow.map { Date.now.timeIntervalSince($0) < 2 } ?? false
@@ -36,60 +39,101 @@ struct ScanView: View {
         ZStack {
             ARCameraView(session: controller.capture.session)
                 .ignoresSafeArea()
-            VStack {
-                statusBar
+            VStack(spacing: 12) {
+                topBar
                 Spacer()
                 if let hint {
-                    Text(hint)
-                        .padding(10)
-                        .background(.ultraThinMaterial, in: .capsule)
+                    HintCapsule(text: hint, symbol: hintSymbol)
                 }
-                controls
+                bottomPanel
             }
-            .padding()
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .animation(.snappy, value: hint == nil)
         }
+        // The camera image looks the same in light and dark mode; keep glass and text dark.
+        .environment(\.colorScheme, .dark)
         .onAppear(perform: start)
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .onChange(of: controller.status.phase) { _, phase in
             if case .finished = phase { dismiss() }
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: controller.status.keyframes)
     }
 
-    private var statusBar: some View {
+    // MARK: Parts
+
+    private var topBar: some View {
         HStack {
-            Label(phaseText, systemImage: "circle.fill")
-                .foregroundStyle(controller.status.phase == .recording ? Color.red : Color.secondary)
+            GlassIconButton(symbol: "xmark", label: "Scan beenden") { stopOrClose() }
             Spacer()
-            Text("\(controller.status.keyframes) Keyframes")
-                .monospacedDigit()
+            GlassCapsule {
+                RecordingDot(active: controller.status.phase == .recording)
+                if let started = controller.recordingStarted {
+                    Text(timerInterval: started...Date.distantFuture, countsDown: false)
+                        .frame(minWidth: 44)
+                } else {
+                    Text(phaseText)
+                }
+                Rectangle().fill(.white.opacity(0.3)).frame(width: 1, height: 16)
+                Text("\(controller.status.keyframes) Keyframes")
+                    .contentTransition(.numericText())
+            }
+            .animation(.snappy, value: controller.status.keyframes)
+            Spacer()
+            // Balances the close button so the capsule stays centred.
+            Color.clear.frame(width: 44, height: 44)
         }
-        .font(.headline)
-        .padding(10)
-        .background(.ultraThinMaterial, in: .rect(cornerRadius: 12))
     }
 
-    private var controls: some View {
-        Group {
-            switch controller.status.phase {
-            case .failed(let message):
-                VStack {
-                    Text(message)
-                    Button("Schließen") { dismiss() }.buttonStyle(.borderedProminent)
+    @ViewBuilder
+    private var bottomPanel: some View {
+        switch controller.status.phase {
+        case .failed(let message):
+            VStack(spacing: 14) {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                Button("Schließen") { dismiss() }
+                    .buttonStyle(.glassProminent)
+                    .tint(Theme.accent)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity)
+            .glassEffect(.regular, in: .rect(cornerRadius: Theme.cardRadius))
+        case .finishing, .finished:
+            HStack(spacing: 12) {
+                ProgressView()
+                Text("Speichern …").font(.headline)
+            }
+            .frame(maxWidth: .infinity, minHeight: 64)
+            .glassEffect(.regular, in: .rect(cornerRadius: Theme.cardRadius))
+            .padding(.bottom, 26)
+        default:
+            VStack(spacing: 22) {
+                HStack(spacing: 10) {
+                    MetricCard(value: "\(controller.status.keyframes)", label: "Keyframes", symbol: "photo.stack")
+                    MetricCard(value: controller.status.startPoints.formatted(.number.notation(.compactName)), label: "Startpunkte", symbol: "circle.grid.3x3")
                 }
-            case .finishing:
-                ProgressView("Speichern …")
-            default:
-                Button {
-                    controller.capture.stop()
-                } label: {
-                    Label("Scan beenden", systemImage: "stop.circle.fill")
-                        .font(.title2)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
+                ShutterStopButton { controller.capture.stop() }
+                    .disabled(controller.status.phase != .recording)
             }
         }
-        .padding(.top)
+    }
+
+    private func stopOrClose() {
+        switch controller.status.phase {
+        case .recording, .warmingUp: controller.capture.stop()
+        default: dismiss()
+        }
+    }
+
+    private var hintSymbol: String {
+        if startError != nil { return "exclamationmark.triangle" }
+        switch controller.status.tracking {
+        case .insufficientFeatures: return "square.grid.3x3.square"
+        case .relocalizing, .notAvailable: return "location.slash"
+        default: return "tortoise"
+        }
     }
 
     private var phaseText: LocalizedStringKey {
@@ -128,6 +172,20 @@ struct ScanView: View {
         } catch {
             startError = error.localizedDescription
         }
+    }
+}
+
+/// Red dot that pulses while recording.
+private struct RecordingDot: View {
+    let active: Bool
+
+    var body: some View {
+        Circle()
+            .fill(active ? Theme.recording : Color.white.opacity(0.5))
+            .frame(width: 10, height: 10)
+            .phaseAnimator([1.0, 0.35]) { dot, opacity in
+                dot.opacity(active ? opacity : 1)
+            } animation: { _ in .easeInOut(duration: 0.8) }
     }
 }
 

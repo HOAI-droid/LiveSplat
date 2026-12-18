@@ -212,14 +212,17 @@ kernel void train_gather(device const uint* order [[buffer(0)]],
 }
 
 /// Range [start, end) per tile of the list sorted by (tile, depth, splat).
+/// Start and end of one tile come from different threads, so they are
+/// written as separate 32-bit words: a store to one component of a uint2
+/// may write the whole vector and undo the other thread's store.
 kernel void train_ranges(device const uint* tileKeys [[buffer(0)]],
-                         device uint2* ranges [[buffer(1)]],
+                         device uint* ranges [[buffer(1)]],
                          constant uint& count [[buffer(2)]],
                          uint k [[thread_position_in_grid]]) {
     if (k >= count) return;
     uint tile = tileKeys[k];
-    if (k == 0 || tileKeys[k - 1] != tile) ranges[tile].x = k;
-    if (k == count - 1 || tileKeys[k + 1] != tile) ranges[tile].y = k + 1;
+    if (k == 0 || tileKeys[k - 1] != tile) ranges[tile * 2] = k;
+    if (k == count - 1 || tileKeys[k + 1] != tile) ranges[tile * 2 + 1] = k + 1;
 }
 
 // MARK: Rasterization

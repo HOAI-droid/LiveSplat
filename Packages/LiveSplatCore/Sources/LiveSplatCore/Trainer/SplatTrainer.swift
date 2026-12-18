@@ -1,0 +1,327 @@
+// CPU reference trainer (M4): Adam on all splat parameters with the learning
+// rates of msplat / 3DGS, loss L1 + 0.2 D-SSIM, tile batches (T5) and a
+// flatness regularizer for the surface splats from M3.
+//
+// It defines what the Metal trainer must reproduce and measures the training
+// recipe on Linux. Densification is not part of M4: the start comes from the
+// dense instant splats (T1/T2), new splats at error pixels follow in M5 (T4).
+
+import Foundation
+
+public struct TrainingView: Sendable {
+    public var image: ColorImage
+    public var camera: RenderCamera
+
+    public init(image: ColorImage, camera: RenderCamera) {
+        precondition(image.width == camera.intrinsics.width && image.height == camera.intrinsics.height)
+        self.image = image
+        self.camera = camera
+    }
+}
+
+public struct SplatTrainer: Sendable {
+    public struct Parameters: Sendable {
+        // Learning rates (msplat / 3DGS). Positions are scaled by the scene
+        // extent and decay log-linearly to `positionFinal` over `scheduleSteps`.
+        public var positionInitial: Float = 0.000_16
+        public var positionFinal: Float = 0.000_001_6
+        public var scheduleSteps = 7000
+        public var logScale: Float = 0.005
+        public var rotation: Float = 0.001
+        public var shDC: Float = 0.0025
+        public var logitOpacity: Float = 0.05
+        public var beta1: Float = 0.9
+        public var beta2: Float = 0.999
+        public var epsilon: Float = 1e-15
+
+        public var ssimWeight: Float = 0.2
+        /// Weight of mean(s_min / s_max) over the splats seen in a step; only
+        /// the smallest axis is pushed, and not below `flatnessFloor`.
+        public var flatness: Float = 0
+        public var flatnessFloor: Float = 0.01
+
+        /// Tile batches (T5): patches per step and their edge in pixels.
+        /// `patchesPerStep == 0` trains on one full image per step (3DGS).
+        public var patchesPerStep = 16
+        public var patchSize = 64
+
+        /// Splats below this opacity are removed every `pruneEvery` steps (0 = never).
+        public var pruneEvery = 500
+        public var pruneOpacity: Float = 0.005
+
+        public var background: SIMD3<Float> = .zero
+        public var seed: UInt64 = 1
+        /// Patches are processed in parallel on this many threads.
+        public var threads = ProcessInfo.processInfo.activeProcessorCount
+
+        public init() {}
+    }
+
+    public struct StepReport: Sendable {
+        public var step: Int
+        public var loss: Float
+        public var l1: Float
+        public var ssim: Float
+        public var pruned: Int
+        public var splats: Int
+    }
+
+    public var parameters: Parameters
+    public internal(set) var cloud: GaussianCloud
+    public private(set) var views: [TrainingView]
+    public private(set) var step = 0
+    /// Scene extent for the position learning rate (3DGS: 1.1 x the largest
+    /// camera distance from the camera centroid).
+    public private(set) var extent: Float
+
+    private var moment1: CloudGradients
+    private var moment2: CloudGradients
+    private var sampler: BatchSampler
+
+    public init(cloud: GaussianCloud, views: [TrainingView], parameters: Parameters = Parameters()) {
+        precondition(!views.isEmpty)
+        self.parameters = parameters
+        self.cloud = cloud
+        self.views = views
+        extent = Self.sceneExtent(views)
+        moment1 = CloudGradients(count: cloud.count)
+        moment2 = CloudGradients(count: cloud.count)
+        sampler = BatchSampler(seed: parameters.seed)
+        Self.normalizeRotations(&self.cloud)
+    }
+
+    public var positionLearningRate: Float {
+        Self.positionLearningRate(step: step, extent: extent, parameters: parameters)
+    }
+
+    // MARK: Batches
+
+    public typealias Batch = [(view: Int, patches: [DifferentiableRasterizer.Patch])]
+
+    /// Draws the views and patches of each step; shared with the Metal trainer
+    /// so both see the same batches for the same seed.
+    public struct BatchSampler: Sendable {
+        var rng: SplitMix64
+        public init(seed: UInt64) { rng = SplitMix64(seed: seed) }
+
+        public mutating func next(views: [TrainingView], parameters: Parameters) -> Batch {
+            if parameters.patchesPerStep == 0 {
+                let v = Int(rng.next() % UInt64(views.count))
+                return [(v, [.full(views[v].camera.intrinsics)])]
+            }
+            var byView: [Int: [DifferentiableRasterizer.Patch]] = [:]
+            for _ in 0..<parameters.patchesPerStep {
+                let v = Int(rng.next() % UInt64(views.count))
+                let k = views[v].camera.intrinsics
+                let pw = min(parameters.patchSize, k.width), ph = min(parameters.patchSize, k.height)
+                let x0 = Int(rng.next() % UInt64(k.width - pw + 1)), y0 = Int(rng.next() % UInt64(k.height - ph + 1))
+                byView[v, default: []].append(.init(x0: x0, y0: y0, x1: x0 + pw, y1: y0 + ph))
+            }
+            return byView.keys.sorted().map { ($0, byView[$0]!) }
+        }
+    }
+
+    /// 3DGS: 1.1 x the largest camera distance from the camera centroid.
+    public static func sceneExtent(_ views: [TrainingView]) -> Float {
+        let centers = views.map(\.camera.position)
+        let centroid = centers.reduce(SIMD3<Float>.zero, +) / Float(centers.count)
+        let radius = centers.map { (($0 - centroid) * ($0 - centroid)).sum().squareRoot() }.max() ?? 0
+        return max(1.1 * radius, 0.1)
+    }
+
+    /// Log-linear decay from `positionInitial` to `positionFinal`, times the extent.
+    public static func positionLearningRate(step: Int, extent: Float, parameters p: Parameters) -> Float {
+        let t = min(1, Float(step) / Float(max(1, p.scheduleSteps)))
+        return exp(log(p.positionInitial) * (1 - t) + log(p.positionFinal) * t) * extent
+    }
+
+    // MARK: Gradients
+
+    /// Loss and gradient of one batch (no update). Public for tests.
+    public static func gradients(cloud: GaussianCloud, views: [TrainingView],
+                                 batch: Batch,
+                                 parameters: Parameters) -> (loss: Float, l1: Float, ssim: Float, gradients: CloudGradients, seen: [Bool]) {
+        let totalPatches = batch.reduce(0) { $0 + $1.patches.count }
+        let scale = 1 / Float(max(1, totalPatches))
+        // One result slot per view group, computed in parallel.
+        let groups = batch.count
+        let slots = Slots<(Float, Float, Float, CloudGradients, [Bool])>(count: groups)
+        let work: @Sendable (Int) -> Void = { g in
+            let entry = batch[g]
+            let view = views[entry.view]
+            let projected = DifferentiableRasterizer.project(cloud, camera: view.camera)
+            var screen = DifferentiableRasterizer.ScreenGradients(count: cloud.count)
+            var loss: Float = 0, l1: Float = 0, ssim: Float = 0
+            for patch in entry.patches {
+                let f = DifferentiableRasterizer.forward(projected, camera: view.camera, patch: patch,
+                                                         background: parameters.background)
+                let target = crop(view.image, patch)
+                let r = PhotometricLoss.evaluate(rendered: f.image, target: target, width: patch.width,
+                                                 height: patch.height, ssimWeight: parameters.ssimWeight, scale: scale)
+                loss += r.loss; l1 += r.l1 * scale; ssim += r.ssim * scale
+                DifferentiableRasterizer.backwardPixels(projected, forward: f, dLdImage: r.gradient, into: &screen)
+            }
+            var grads = CloudGradients(count: cloud.count)
+            DifferentiableRasterizer.backwardProjection(cloud, camera: view.camera, projected: projected,
+                                                        screen: screen, into: &grads)
+            var seen = [Bool](repeating: false, count: cloud.count)
+            for i in 0..<cloud.count where screen.opacity[i] != 0 || screen.color[i] != .zero { seen[i] = true }
+            slots[g] = (loss, l1, ssim, grads, seen)
+        }
+        if groups > 1 && parameters.threads > 1 {
+            DispatchQueue.concurrentPerform(iterations: groups, execute: work)
+        } else {
+            for g in 0..<groups { work(g) }
+        }
+        var total = CloudGradients(count: cloud.count)
+        var seen = [Bool](repeating: false, count: cloud.count)
+        var loss: Float = 0, l1: Float = 0, ssim: Float = 0
+        for r in slots.values {
+            guard let r else { continue }
+            loss += r.0; l1 += r.1; ssim += r.2
+            total.add(r.3)
+            for i in seen.indices where r.4[i] { seen[i] = true }
+        }
+        return (loss, l1, ssim, total, seen)
+    }
+
+    static func crop(_ image: ColorImage, _ p: DifferentiableRasterizer.Patch) -> [Float] {
+        var out = [Float](repeating: 0, count: p.width * p.height * 3)
+        for y in p.y0..<p.y1 {
+            let src = (y * image.width + p.x0) * 3, dst = (y - p.y0) * p.width * 3
+            for k in 0..<(p.width * 3) { out[dst + k] = image.rgb[src + k] }
+        }
+        return out
+    }
+
+    /// Adds the flatness term for the seen splats; returns its loss.
+    static func addFlatness(cloud: GaussianCloud, seen: [Bool], weight: Float, floor: Float, into g: inout CloudGradients) -> Float {
+        guard weight > 0 else { return 0 }
+        let count = seen.reduce(0) { $0 + ($1 ? 1 : 0) }
+        guard count > 0 else { return 0 }
+        var loss: Float = 0
+        for i in 0..<cloud.count where seen[i] {
+            let l = cloud.logScales[(i * 3)..<(i * 3 + 3)]
+            let lo = l.indices.min { l[$0] < l[$1] }!, hi = l.indices.max { l[$0] < l[$1] }!
+            let ratio = exp(l[lo] - l[hi])
+            loss += ratio
+            guard ratio > floor else { continue }
+            g.logScales[lo] += weight * ratio / Float(count) // d ratio / d log s_min = ratio
+        }
+        return weight * loss / Float(count)
+    }
+
+    // MARK: Step
+
+    @discardableResult
+    public mutating func train(steps: Int) -> StepReport {
+        var last = StepReport(step: step, loss: 0, l1: 0, ssim: 0, pruned: 0, splats: cloud.count)
+        for _ in 0..<steps { last = trainStep() }
+        return last
+    }
+
+    public mutating func trainStep() -> StepReport {
+        let batch = sampler.next(views: views, parameters: parameters)
+        var (loss, l1, ssim, g, seen) = Self.gradients(cloud: cloud, views: views, batch: batch, parameters: parameters)
+        loss += Self.addFlatness(cloud: cloud, seen: seen, weight: parameters.flatness,
+                                 floor: parameters.flatnessFloor, into: &g)
+        step += 1
+        adam(g)
+        Self.normalizeRotations(&cloud)
+        var pruned = 0
+        if parameters.pruneEvery > 0 && step % parameters.pruneEvery == 0 {
+            pruned = prune()
+        }
+        return StepReport(step: step, loss: loss, l1: l1, ssim: ssim, pruned: pruned, splats: cloud.count)
+    }
+
+    mutating func adam(_ g: CloudGradients) {
+        let p = parameters
+        let bc1 = 1 - pow(p.beta1, Float(step)), bc2 = 1 - pow(p.beta2, Float(step))
+        func update(_ values: inout [Float], _ m: inout [Float], _ v: inout [Float], _ grad: [Float], _ lr: Float) {
+            let stepSize = lr / bc1, root = bc2.squareRoot()
+            for i in values.indices {
+                let gi = grad[i]
+                m[i] = p.beta1 * m[i] + (1 - p.beta1) * gi
+                v[i] = p.beta2 * v[i] + (1 - p.beta2) * gi * gi
+                values[i] -= stepSize * m[i] / (v[i].squareRoot() / root + p.epsilon)
+            }
+        }
+        update(&cloud.positions, &moment1.positions, &moment2.positions, g.positions, positionLearningRate)
+        update(&cloud.logScales, &moment1.logScales, &moment2.logScales, g.logScales, p.logScale)
+        update(&cloud.rotations, &moment1.rotations, &moment2.rotations, g.rotations, p.rotation)
+        update(&cloud.logitOpacities, &moment1.logitOpacities, &moment2.logitOpacities, g.logitOpacities, p.logitOpacity)
+        update(&cloud.shDC, &moment1.shDC, &moment2.shDC, g.shDC, p.shDC)
+    }
+
+    static func normalizeRotations(_ cloud: inout GaussianCloud) {
+        for i in 0..<cloud.count {
+            var q = cloud.rotation(i)
+            let n = (q * q).sum().squareRoot()
+            q = n > 1e-12 ? q / n : SIMD4(0, 0, 0, 1)
+            for k in 0..<4 { cloud.rotations[i * 4 + k] = q[k] }
+        }
+    }
+
+    mutating func prune() -> Int {
+        let drop = (0..<cloud.count).filter { cloud.opacity($0) < parameters.pruneOpacity }
+        guard !drop.isEmpty else { return 0 }
+        cloud.remove(drop)
+        moment1.remove(drop)
+        moment2.remove(drop)
+        return drop.count
+    }
+}
+
+extension CloudGradients {
+    mutating func remove(_ indices: [Int]) {
+        var drop = [Bool](repeating: false, count: count)
+        for i in indices { drop[i] = true }
+        func compact(_ a: inout [Float], _ stride: Int) {
+            var write = 0
+            for i in 0..<drop.count where !drop[i] {
+                for k in 0..<stride { a[write * stride + k] = a[i * stride + k] }
+                write += 1
+            }
+            a.removeLast((drop.count - write) * stride)
+        }
+        compact(&positions, 3)
+        compact(&logScales, 3)
+        compact(&rotations, 4)
+        compact(&shDC, 3)
+        compact(&logitOpacities, 1)
+    }
+}
+
+/// One slot per parallel job; each index is written by exactly one job.
+final class Slots<T>: @unchecked Sendable {
+    private let base: UnsafeMutablePointer<T?>
+    let count: Int
+    init(count: Int) {
+        self.count = count
+        base = .allocate(capacity: count)
+        base.initialize(repeating: nil, count: count)
+    }
+    deinit {
+        base.deinitialize(count: count)
+        base.deallocate()
+    }
+    subscript(i: Int) -> T? {
+        get { base[i] }
+        set { base[i] = newValue }
+    }
+    var values: [T?] { (0..<count).map { base[$0] } }
+}
+
+/// Deterministic generator for batch sampling.
+struct SplitMix64: Sendable {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}

@@ -50,8 +50,11 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 
 ### M4 Trainer-Kern auf dem iPhone
 - [ ] msplat-Kernels nach iOS portieren (offiziell nur macOS)
+  - 18.12.2026: eigene MSL-Kernels nach dem Aufbau von msplat (E36), `Trainer/Shaders/SplatTraining.metal` mit `MetalSplatTrainer`, macOS-Tests gegen die CPU-Referenz (Bild, Gradienten, fünf Adam-Schritte). **Offen:** erster Lauf auf Mac und iPhone, Puffer wiederverwenden, Flachheit auf der GPU.
 - [ ] Vorwärts- und Rückwärtsdurchlauf, Adam, Kachel-Batches (T5), Replay-Cache, flache Gaussians mit Flachheits-Regularisierung
+  - 18.12.2026: CPU-Referenz (`DifferentiableRasterizer`, `PhotometricLoss`, `SplatTrainer`), Gradienten gegen numerische Ableitungen geprüft. Kachel-Batches gemessen (E38), Flachheit gemessen (E39). **Offen:** Replay-Cache (erst auf der GPU sinnvoll).
 - [ ] Zuerst auf gespeicherten Datensätzen
+  - 18.12.2026: `livesplat-bench train`, synthetischer Raum: 24,68 → 33,57 dB in 1500 Schritten (CPU, 192 s). **Offen:** Scans aus der App, Vergleich mit msplat 7000 Schritte auf dem Mac.
 - **Abnahme:** mindestens Qualität von msplat mit 7.000 Iterationen in höchstens der halben Zeit.
 
 ### M5 Beschleuniger

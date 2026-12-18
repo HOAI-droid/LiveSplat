@@ -15,6 +15,9 @@ usage:
   livesplat-bench viewer [--splats 1000000] [--file <splats.ply|.spz>]
   livesplat-bench instant [--dataset <scan-dir>] [--frames 120] [--holdout-every 8]
                           [--sigma 0.65] [--opacity 0.95] [--min-tile 2] [--lift 0] [--out <file.ply>] [--preview <file.png>]
+  livesplat-bench train [--dataset <scan-dir>] [--frames 120] [--steps 1000] [--seconds <s>] [--eval-every 100]
+                        [--eval-views <n>] [--patches 16] [--patch-size 64] [--flatness 0] [--threads <n>]
+                        [--compare full] [--out <file.ply>]
 
 eval      one method on one dataset
 run       every method folder <renders>/<dataset>/<method> for every dataset in <data>
@@ -24,6 +27,8 @@ overlay   LiDAR depth over the color image of one keyframe (registration check)
 viewer    CPU reference times of the viewer: loading, projection, radix sort, tiles
 instant   instant splats (M3): time to first splats, time per keyframe, held-out PSNR;
           synthetic room without --dataset, a capture app scan with it (macOS)
+train     trainer (M4) from the instant splats: held-out PSNR/SSIM against steps and time;
+          --patches 0 trains on one full image per step, --compare full adds that run
 """
 
 func fail(_ message: String) -> Never {
@@ -186,6 +191,45 @@ do {
             }
             try PNGEncoder.rgb8(width: color.width * 2 + 8, height: color.height, pixels: pixels).write(to: URL(fileURLWithPath: preview))
             print("written: \(preview)")
+        }
+
+    case "train":
+        let count = Int(options["frames"] ?? "")
+        let frames: [InstantBench.Frame]
+        if let path = options["dataset"] {
+            frames = try InstantBench.loadScan(directory(path), limit: count)
+        } else {
+            frames = SyntheticRoom.frames(count: count ?? 120)
+        }
+        let (instant, start) = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery)
+        print(String(format: "Start: %d Instant-Splats, %.2f dB", start.count, instant.psnr ?? 0))
+        let views = TrainBench.views(frames: frames, holdoutEvery: holdoutEvery)
+        var parameters = SplatTrainer.Parameters()
+        if let v = options["patches"].flatMap(Int.init) { parameters.patchesPerStep = v }
+        if let v = options["patch-size"].flatMap(Int.init) { parameters.patchSize = v }
+        if let v = options["flatness"].flatMap(Float.init) { parameters.flatness = v }
+        if let v = options["threads"].flatMap(Int.init) { parameters.threads = v }
+        let steps = Int(options["steps"] ?? "") ?? 1000
+        let seconds = Double(options["seconds"] ?? "") ?? .infinity
+        let evalEvery = Int(options["eval-every"] ?? "") ?? 100
+        let evalViews = options["eval-views"].flatMap(Int.init)
+        var runs: [(String, SplatTrainer.Parameters)] = [(parameters.patchesPerStep == 0 ? "Vollbilder" : "Kachel-Batches (T5)", parameters)]
+        if options["compare"] == "full" && parameters.patchesPerStep > 0 {
+            var full = parameters
+            full.patchesPerStep = 0
+            runs.append(("Vollbilder (3DGS)", full))
+        }
+        var results: [TrainBench.Result] = []
+        for (label, p) in runs {
+            let r = TrainBench.run(start: start, views: views, parameters: p, label: label, steps: steps,
+                                   seconds: seconds, evalEvery: evalEvery, evalViews: evalViews)
+            results.append(r)
+            print(TrainBench.markdown([r], platform: BenchReport.currentPlatform()))
+            print("")
+        }
+        if let out = options["out"] {
+            try GaussianPLY.write(results[0].cloud).write(to: URL(fileURLWithPath: out))
+            print("written: \(out)")
         }
 
     default:

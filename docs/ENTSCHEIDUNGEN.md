@@ -2,6 +2,15 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 18.12.2026 – M4 Trainer-Kern
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E36 | Eigene Trainings-Kernels in MSL statt einer wörtlichen Übernahme von msplat; msplat bleibt Vorlage für Aufbau (Projektion, Kachel-Binning, Sortierung, Raster vorwärts und rückwärts, fused Adam) und Lernraten | msplat rechnet in COLMAP-Achsen und wird aus ObjC++ gesteuert. LiveSplat rechnet intern RUB mit Blick entlang −Z und steuert Metal aus Swift. Die Kernels spiegeln Zeile für Zeile die CPU-Referenz (`DifferentiableRasterizer`), die gegen numerische Ableitungen geprüft ist, so lässt sich jede Stufe auf dem Mac gegen die CPU testen. Kein übernommener Code, also kein zusätzlicher Pflichthinweis. | Der Metal-Trainer ist geschrieben, aber noch nie gelaufen (kein Mac im Container). Erste Version: Puffer pro Render neu, ein Warten pro Render für die Paarzahl, Flachheits-Term nur auf der CPU. |
+| E37 | Trainingsrezept wie 3DGS: Lernraten von msplat (Position 1,6·10⁻⁴ → 1,6·10⁻⁶ log-linear über 7000 Schritte, mal Szenengröße), L1 + 0,2 D-SSIM, Adam (0,9 / 0,999 / 10⁻¹⁵), keine Verdichtung; Start aus den Instant-Splats | Der dichte Start (T1/T2) ersetzt die Verdichtungsphase. Gemessen am synthetischen Raum: 24,68 → 33,57 dB in 1500 Schritten. Neue Splats an Fehlerpixeln kommen mit T4 in M5. | Höhere SH-Bänder werden noch nicht trainiert (Instant-Splats starten mit Band 0). |
+| E38 | Kachel-Batches (T5) als Standard: 16 Ausschnitte zu 64 × 64 px aus zufälligen Keyframes je Schritt | Bei gleicher Rechenzeit besser als ein Vollbild je Schritt: nach 100 s 32,5 gegen 32,0 dB, nach 200 s 33,6 gegen 33,1 dB (CPU, 4 Threads). Ein Schritt kostet 128 statt 439 ms. | Auf lange Sicht holt das Vollbild auf (34,7 dB nach 1500 Schritten, aber 3,4-mal so lange). Auf dem iPhone neu messen. |
+| E39 | Flachheits-Regularisierung (Verhältnis kleinste zu größter Achse, nur auf die kleinste Achse, Untergrenze 1 %) eingebaut, Gewicht vorerst 0 | Gewicht 1, 10 und 100: PSNR unverändert (31,87 dB nach 500 Schritten); Gewicht 100 macht die Scheiben dünner (mittleres Verhältnis 4,1 → 2,9 %). Ohne den Term bleiben sie ohnehin flach (höchstens 6,7 %), weil die Instant-Splats schon flach starten. | Mit echten LiDAR-Scans erneut messen, dort zählen Normalen für Messen und Kollisionsnetz (M8). |
+
 ## 18.12.2026 – M3 Instant-Splats
 
 | Nr. | Entscheidung | Begründung | Folge |

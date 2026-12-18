@@ -20,6 +20,7 @@ let package = Package(
                 .copy("Legal/third-party-notices.json"),
                 .copy("Renderer/Shaders/GaussianSplat.metal"),
                 .copy("Depth/Shaders/DepthUpsample.metal"),
+                .copy("Trainer/Shaders/SplatTraining.metal"),
             ],
             swiftSettings: [
                 .enableUpcomingFeature("ExistentialAny"),

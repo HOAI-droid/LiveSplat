@@ -126,3 +126,31 @@ Gewählte Parameter (E33), PSNR auf den zurückgehaltenen Ansichten, damals noch
 | gewählt + Abdeckung als aufsummierte Deckkraft (E34) | **24,68 dB** | 54 913 |
 
 Die Tiefe ist im synthetischen Raum exakt; echte LiDAR-Daten haben Rauschen und Lücken. Für die M3-Abnahme auf dem iPhone: In der Aufnahme zeigt die Kennzahl „Splats“ den Fortschritt, die Zeit je Keyframe steht in `CaptureStatus.instantMilliseconds`. Danach den Scan auf den Mac kopieren und `instant --dataset` laufen lassen, Ergebnis gegen die Desktop-Referenz (splatfacto oder Brush mit 30 000 Schritten) in `results/` ablegen.
+
+## Trainer (M4)
+
+`livesplat-bench train` startet von den Instant-Splats (gleiche Aufteilung wie `instant`, jedes 8. Bild zurückgehalten) und trainiert mit der CPU-Referenz. Alle `--eval-every` Schritte werden PSNR und SSIM auf den zurückgehaltenen Ansichten gemessen; die Zeit dafür zählt nicht zur Trainingszeit.
+
+```bash
+# Kachel-Batches (T5, Standard: 16 × 64² px je Schritt), Vergleich mit einem Vollbild je Schritt
+swift run -c release livesplat-bench train --steps 1500 --eval-every 250 --compare full
+# Varianten
+swift run -c release livesplat-bench train --patches 0            # nur Vollbilder
+swift run -c release livesplat-bench train --flatness 10 --out results/trained.ply
+swift run -c release livesplat-bench train --dataset data/<scan> --seconds 120
+```
+
+Referenz vom 18.12.2026 (Linux-Container, x86, 4 Kerne, Release, CPU, 4 Threads), synthetischer Raum, 105 Trainings- und 15 Testansichten, 480 × 360, Start 54 913 Instant-Splats:
+
+| Schritt | Kachel-Batches: Zeit | PSNR | SSIM | Vollbilder: Zeit | PSNR | SSIM |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 s | 24,68 dB | 0,8170 | 0 s | 24,68 dB | 0,8170 |
+| 250 | 30 s | 30,43 dB | 0,8629 | 101 s | 31,98 dB | 0,8715 |
+| 500 | 61 s | 31,87 dB | 0,8710 | 207 s | 33,14 dB | 0,8775 |
+| 750 | 93 s | 32,51 dB | 0,8749 | 320 s | 33,83 dB | 0,8806 |
+| 1000 | 124 s | 33,03 dB | 0,8774 | 431 s | 34,23 dB | 0,8822 |
+| 1500 | 192 s | 33,57 dB | 0,8799 | 659 s | 34,66 dB | 0,8838 |
+
+Bei gleicher Zeit liegen die Kachel-Batches vorn (E38). Flachheits-Gewicht 0, 1, 10, 100: PSNR gleich, Gewicht 100 macht die Scheiben dünner (E39).
+
+Für die M4-Abnahme auf dem Mac: msplat mit 7000 Schritten auf demselben Datensatz laufen lassen (PSNR, Zeit), dann den Metal-Trainer (`MetalSplatTrainer`) mit derselben Aufteilung. Die macOS-Tests `MetalTrainerTests` müssen vorher grün sein.

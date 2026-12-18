@@ -37,6 +37,22 @@ import Testing
         #expect(worst < 1e-3, "max deviation \(worst)")
     }
 
+    /// Stage by stage against the CPU, so a failure names the first kernel that differs.
+    @Test(.enabled(if: device != nil)) func stagesMatchCPU() throws {
+        let (cloud, views) = scene()
+        let gpu = try MetalSplatTrainer(cloud: cloud, views: views, device: Self.device)
+        gpu.captureStages = true
+        let patch = DifferentiableRasterizer.Patch(x0: 5, y0: 9, x1: 70, y1: 47)
+        let image = try gpu.render(view: 1, patch: patch)
+        let st = gpu.stages
+        let stages = RenderStages(records: st.records, counts: st.counts, offsets: st.offsets, splats: st.splats,
+                                  tileKeys: st.tileKeys, ranges: st.ranges, finalT: st.finalT, image: image)
+        var normalized = cloud
+        SplatTrainer.normalizeRotations(&normalized)
+        let issues = RenderStages.compare(stages, cloud: normalized, camera: views[1].camera, patch: patch)
+        #expect(issues.isEmpty, "\(issues.joined(separator: "\n"))")
+    }
+
     @Test(.enabled(if: device != nil)) func gradientsMatchCPU() throws {
         let (cloud, views) = scene()
         var p = SplatTrainer.Parameters()

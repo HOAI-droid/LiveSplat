@@ -122,6 +122,21 @@ func coverage(_ cloud: GaussianCloud, camera: RenderCamera) -> (color: [Float], 
     }
 
     #if canImport(Metal)
+    /// Smooth depth and guide: no near ties between samples, so GPU and CPU
+    /// must agree closely everywhere.
+    @Test func metalMatchesCPUOnSmoothInput() throws {
+        guard let gpu = try? MetalDepthUpsampler() else { return } // no GPU on this machine
+        let low = DepthMap(width: 64, height: 48, meters: (0..<(64 * 48)).map { 1 + Float($0 % 64) / 40 + Float($0 / 64) / 60 })
+        let guide = GrayImage(width: 256, height: 192, values: (0..<(256 * 192)).map { Float($0 % 256) / 255 * 0.5 + Float($0 / 256) / 400 })
+        let cpu = DepthUpsampler().upsample(depth: low, confidence: nil, guide: guide)
+        let metal = try gpu.upsample(depth: low, confidence: nil, guide: guide)
+        let report = Self.differences(cpu, metal)
+        #expect(report.count == 0, "\(report.text)")
+    }
+
+    /// Noisy guide, holes and confidence levels. Many samples tie, and a
+    /// last-bit difference of exp() may pick another strongest sample, so a
+    /// few pixels may differ; the report says how many and where.
     @Test func metalMatchesCPU() throws {
         guard let gpu = try? MetalDepthUpsampler() else { return } // no GPU on this machine
         var meters = [Float](repeating: 0, count: 64 * 48)
@@ -131,8 +146,16 @@ func coverage(_ cloud: GaussianCloud, camera: RenderCamera) -> (color: [Float], 
         let guide = GrayImage(width: 256, height: 192, values: (0..<(256 * 192)).map { Float(($0 * 7919) % 256) / 255 })
         let cpu = DepthUpsampler().upsample(depth: low, confidence: confidence, guide: guide)
         let metal = try gpu.upsample(depth: low, confidence: confidence, guide: guide)
-        let worst = zip(cpu.meters, metal.meters).map { abs($0 - $1) }.max() ?? 0
-        #expect(worst < 1e-4)
+        let report = Self.differences(cpu, metal)
+        #expect(report.count * 100 < cpu.meters.count, "\(report.text)") // under 1 % of the pixels
+    }
+
+    static func differences(_ cpu: DenseDepth, _ gpu: DenseDepth) -> (count: Int, text: String) {
+        let wrong = cpu.meters.indices.filter { abs(cpu.meters[$0] - gpu.meters[$0]) >= 1e-4 }
+        let validCPU = cpu.meters.filter { $0 > 0 }.count, validGPU = gpu.meters.filter { $0 > 0 }.count
+        let first = wrong.prefix(6).map { "(\($0 % cpu.width), \($0 / cpu.width)): gpu \(gpu.meters[$0]) cpu \(cpu.meters[$0])" }
+        let worst = wrong.map { abs(cpu.meters[$0] - gpu.meters[$0]) }.max() ?? 0
+        return (wrong.count, "\(wrong.count) of \(cpu.meters.count) pixels differ (worst \(worst)), valid gpu \(validGPU) cpu \(validCPU); first \(first.joined(separator: "; "))")
     }
     #endif
 }

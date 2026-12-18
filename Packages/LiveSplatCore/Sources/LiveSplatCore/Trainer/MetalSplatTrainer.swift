@@ -44,6 +44,20 @@ public final class MetalSplatTrainer {
     private let weights: MTLBuffer
     private static let strides = [3, 3, 4, 1, 3]
 
+    /// Intermediate buffers of the last render, kept when `captureStages` is
+    /// set (tests compare each stage with the CPU reference).
+    struct Stages {
+        var records: [Float] = []
+        var counts: [UInt32] = []
+        var offsets: [UInt32] = []
+        var splats: [UInt32] = []
+        var tileKeys: [UInt32] = []
+        var ranges: [UInt32] = []
+        var finalT: [Float] = []
+    }
+    var captureStages = false
+    private(set) var stages = Stages()
+
     struct Uniforms {
         var view: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
         var intrinsics: SIMD4<Float>
@@ -344,6 +358,14 @@ public final class MetalSplatTrainer {
             dispatch2D(enc, "train_forward", pw, ph)
         }
         let rendered = read(image, count: pixels * 3)
+        if captureStages {
+            func words(_ b: MTLBuffer, _ c: Int) -> [UInt32] {
+                Array(UnsafeBufferPointer(start: b.contents().assumingMemoryBound(to: UInt32.self), count: c))
+            }
+            stages = Stages(records: read(records, count: n * 16), counts: words(counts, n), offsets: words(offsets, n),
+                            splats: words(splats[0], pairs), tileKeys: words(tileKeys[0], pairs),
+                            ranges: words(ranges, tileCount * 2), finalT: read(finalT, count: pixels))
+        }
         guard backward else { return rendered }
 
         let planes = try zeros(15 * pixels * 4), tmp = try zeros(15 * pixels * 4), moments = try zeros(15 * pixels * 4)

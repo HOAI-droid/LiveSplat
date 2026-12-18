@@ -32,7 +32,11 @@ public final class MetalDepthUpsampler {
         guard let url = Bundle.module.url(forResource: "DepthUpsample", withExtension: "metal") else {
             throw MetalRendererError.shaderMissing
         }
-        let library = try device.makeLibrary(source: String(contentsOf: url, encoding: .utf8), options: nil)
+        // Same math mode as the CPU reference: fast math changes exp() enough to
+        // flip the choice between nearly equal samples.
+        let options = MTLCompileOptions()
+        options.mathMode = .safe
+        let library = try device.makeLibrary(source: String(contentsOf: url, encoding: .utf8), options: options)
         guard let function = library.makeFunction(name: "depth_upsample") else {
             throw MetalRendererError.functionMissing("depth_upsample")
         }

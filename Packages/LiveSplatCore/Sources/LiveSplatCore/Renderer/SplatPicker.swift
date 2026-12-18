@@ -144,11 +144,7 @@ public struct MeasurementSet: Codable, Equatable, Sendable {
     }
 
     public static func sidecar(for file: URL) -> URL {
-        let folder = file.deletingLastPathComponent()
-        if FileManager.default.fileExists(atPath: folder.appendingPathComponent("transforms.json").path) {
-            return folder.appendingPathComponent("measurements.json")
-        }
-        return file.deletingPathExtension().appendingPathExtension("measure.json")
+        Sidecar.url(for: file, scanFile: "measurements.json", suffix: "measure.json")
     }
 
     public static func load(for file: URL) -> MeasurementSet {

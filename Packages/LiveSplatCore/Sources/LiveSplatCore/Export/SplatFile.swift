@@ -29,7 +29,7 @@ public enum SplatFile {
 
 /// Orbit camera around a target for the viewer: yaw about +Y, pitch above
 /// the horizon, distance in meters.
-public struct OrbitCamera: Equatable, Sendable {
+public struct OrbitCamera: Equatable, Sendable, Codable {
     public var target: SIMD3<Float>
     public var distance: Float
     public var yaw: Float

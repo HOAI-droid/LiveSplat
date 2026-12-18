@@ -6,6 +6,8 @@ import SwiftUI
 struct ExportView: View {
     let cloud: GaussianCloud
     let title: String
+    /// Extra line under the splat count, e.g. that only the clip box is exported.
+    var note: String? = nil
 
     @AppStorage("export.format") private var format: SplatExportFormat = .spz
     @AppStorage("export.plyAxes") private var plyAxes: AxisConvention = .rdf
@@ -48,7 +50,10 @@ struct ExportView: View {
                     }
                     .disabled(cloud.count <= SplatExportOptions.questBudget)
                 } footer: {
-                    Text("\(cloud.count.formatted()) Splats, in Metern. Das Preset behält die Splats mit dem größten Anteil am Bild.")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(cloud.count.formatted()) Splats, in Metern. Das Preset behält die Splats mit dem größten Anteil am Bild.")
+                        if let note { Text(note) }
+                    }
                 }
 
                 if let result {

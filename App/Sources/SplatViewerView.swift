@@ -29,6 +29,12 @@ struct SplatViewerView: View {
     @State private var picking = false
     @State private var calibrating: MeasurementSet.Segment?
     @State private var measureMessage: String?
+    @State private var notes = ViewerNotes()
+    @State private var cutting = false
+    /// Slider ranges for the clip box: the central 98 % of the scene.
+    @State private var sceneBox = ClipBox(min: .zero, max: .zero)
+    /// What the renderer shows: the cloud, or its part inside the clip box.
+    @State private var shown: GaussianCloud?
 
     var body: some View {
         ZStack {
@@ -51,13 +57,21 @@ struct SplatViewerView: View {
                 VStack(spacing: 10) {
                     Spacer()
                     if measuring { measurePanel }
+                    if cutting { cutPanel }
                     HStack {
                         FrameTimeBadge(timer: renderer.timer, splats: renderer.splatCount)
                         Spacer()
                         GlassIconButton(symbol: "ruler", label: "Messen", isOn: measuring) {
                             withAnimation(.snappy) {
                                 measuring.toggle()
+                                if measuring { cutting = false }
                                 pendingPoint = nil
+                            }
+                        }
+                        GlassIconButton(symbol: "scissors", label: "Schnitt", isOn: cutting || notes.clip != nil) {
+                            withAnimation(.snappy) {
+                                cutting.toggle()
+                                if cutting { measuring = false }
                             }
                         }
                         GlassIconButton(symbol: "scope", label: "Ansicht zurücksetzen") {
@@ -80,6 +94,9 @@ struct SplatViewerView: View {
         .environment(\.colorScheme, .dark)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                if cloud != nil { viewsMenu }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 if cloud != nil {
                     Button("Exportieren", systemImage: "square.and.arrow.up") { exporting = true }
                 }
@@ -92,12 +109,16 @@ struct SplatViewerView: View {
         .onChange(of: measurements) { saveMeasurements() }
         .sheet(isPresented: $exporting) {
             if let cloud {
-                // The scale correction of the Kontrollmaß applies to every export.
-                ExportView(cloud: cloud.scaled(by: measurements.scale), title: source.title)
+                // The scale correction of the Kontrollmaß applies to every export,
+                // the clip box while it is on.
+                ExportView(cloud: (notes.clip == nil ? cloud : shown ?? cloud).scaled(by: measurements.scale), title: source.title,
+                           note: notes.clip == nil ? nil : "Nur der Ausschnitt der Schnittbox wird exportiert.")
                     .environment(\.colorScheme, .dark)
             }
         }
         .task(id: source) { await load() }
+        .task(id: notes.clip) { await applyClip() }
+        .onChange(of: notes) { saveNotes() }
     }
 
     private var orbitGesture: some Gesture {
@@ -142,7 +163,12 @@ struct SplatViewerView: View {
             self.initialOrbit = framing
             self.orbit = framing
             self.cloud = loaded
-            if !source.securityScoped { measurements = MeasurementSet.load(for: source.url) }
+            self.shown = loaded
+            self.sceneBox = ClipBox.around(loaded)
+            if !source.securityScoped {
+                measurements = MeasurementSet.load(for: source.url)
+                notes = ViewerNotes.load(for: source.url)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -195,7 +221,7 @@ extension SplatViewerView {
 
     /// Finds the surface under a tap (off the main thread) and adds a point.
     private func pick(at location: CGPoint, size: CGSize) {
-        guard let cloud, !picking else { return }
+        guard let cloud = shown ?? cloud, !picking else { return }
         let camera = orbit.renderCamera(width: max(1, Int(size.width)), height: max(1, Int(size.height)))
         let pixel = SIMD2(Float(location.x), Float(location.y))
         picking = true
@@ -229,6 +255,129 @@ extension SplatViewerView {
         let exists = FileManager.default.fileExists(atPath: MeasurementSet.sidecar(for: source.url).path)
         guard exists || measurements != MeasurementSet() else { return }
         try? measurements.save(for: source.url)
+    }
+}
+
+// MARK: Clip box and saved views
+
+extension SplatViewerView {
+    private var cutPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Toggle("Schnittbox", isOn: Binding(
+                    get: { notes.clip != nil },
+                    set: { notes.clip = $0 ? sceneBox : nil }
+                ))
+                .fixedSize()
+                Spacer(minLength: 0)
+                Button("Grundriss") { floorPlan() }
+                    .buttonStyle(.bordered)
+            }
+            if notes.clip != nil {
+                axisSliders("Höhe", axis: 1)
+                DisclosureGroup("Breite und Tiefe") {
+                    axisSliders("Breite", axis: 0)
+                    axisSliders("Tiefe", axis: 2)
+                }
+                .font(.subheadline)
+                if let shown {
+                    Text("\(shown.count.formatted()) von \(cloud?.count.formatted() ?? "–") Splats sichtbar")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(14)
+        .glassEffect(.regular, in: .rect(cornerRadius: Theme.cardRadius))
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    /// Lower and upper bound of one axis of the clip box.
+    private func axisSliders(_ title: LocalizedStringKey, axis: Int) -> some View {
+        let lo = sceneBox.min[axis], hi = max(sceneBox.max[axis], sceneBox.min[axis] + 0.01)
+        func bound(_ upper: Bool) -> Binding<Float> {
+            Binding(
+                get: { upper ? (notes.clip?.max[axis] ?? hi) : (notes.clip?.min[axis] ?? lo) },
+                set: { value in
+                    guard var box = notes.clip else { return }
+                    if upper { box.max[axis] = max(value, box.min[axis]) } else { box.min[axis] = min(value, box.max[axis]) }
+                    notes.clip = box
+                }
+            )
+        }
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Slider(value: bound(false), in: (lo - 0.05)...(hi + 0.05))
+                Slider(value: bound(true), in: (lo - 0.05)...(hi + 0.05))
+            }
+        }
+    }
+
+    /// Cut 1.2 m above the floor and look straight down.
+    private func floorPlan() {
+        guard let cloud else { return }
+        Task {
+            let box = await Task.detached(priority: .userInitiated) { ClipBox.floorPlan(cloud) }.value
+            notes.clip = box
+            withAnimation(.snappy) {
+                orbit.pitch = 1.5
+                orbit.target = (box.min + box.max) / 2
+            }
+        }
+    }
+
+    /// Filters the cloud by the clip box (off the main thread, after a short
+    /// pause so dragging a slider does not refilter on every step).
+    private func applyClip() async {
+        guard let cloud, let renderer else { return }
+        guard let box = notes.clip else {
+            if shown?.count != cloud.count {
+                try? renderer.load(cloud)
+                shown = cloud
+            }
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(120))
+        guard !Task.isCancelled else { return }
+        let clipped = await Task.detached(priority: .userInitiated) { cloud.clipped(to: box) }.value
+        guard !Task.isCancelled else { return }
+        try? renderer.load(clipped)
+        shown = clipped
+    }
+
+    private var viewsMenu: some View {
+        Menu {
+            Button("Ansicht speichern", systemImage: "plus") {
+                notes.views.append(SavedView(name: notes.nextName(prefix: String(localized: "Ansicht")), orbit: orbit, clip: notes.clip))
+            }
+            if !notes.views.isEmpty {
+                Section {
+                    ForEach(notes.views) { view in
+                        Menu(view.name) {
+                            Button("Anzeigen", systemImage: "eye") { show(view) }
+                            Button("Löschen", systemImage: "trash", role: .destructive) {
+                                notes.views.removeAll { $0.id == view.id }
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label("Ansichten", systemImage: "bookmark")
+        }
+    }
+
+    private func show(_ view: SavedView) {
+        notes.clip = view.clip
+        withAnimation(.snappy) { orbit = view.orbit }
+    }
+
+    private func saveNotes() {
+        guard !source.securityScoped else { return }
+        let exists = FileManager.default.fileExists(atPath: ViewerNotes.sidecar(for: source.url).path)
+        guard exists || notes != ViewerNotes() else { return }
+        try? notes.save(for: source.url)
     }
 }
 

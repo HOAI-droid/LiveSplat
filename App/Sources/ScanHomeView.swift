@@ -17,6 +17,7 @@ struct ScanHomeView: View {
     @State private var lastRecorded: ScanRequest?
     /// Viewer to open once the refinement sheet is gone.
     @State private var pendingView: SplatSource?
+    @State private var sharing: ScanSummary?
 
     var body: some View {
         ScrollView {
@@ -55,6 +56,10 @@ struct ScanHomeView: View {
         .onAppear(perform: reload)
         .fullScreenCover(item: $activeScan, onDismiss: scanClosed) { request in
             ScanView(request: request)
+        }
+        .sheet(item: $sharing) { scan in
+            DatasetShareView(scan: scan)
+                .presentationDetents([.medium])
         }
         .sheet(item: $refining, onDismiss: refineClosed) { request in
             RefineView(scan: request.scan, title: request.title) { result in
@@ -157,6 +162,7 @@ struct ScanHomeView: View {
                                 refining = RefineRequest(scan: scan.url, title: scan.displayTitle)
                             }
                         }
+                        Button("Datensatz teilen (.zip)", systemImage: "doc.zipper") { sharing = scan }
                         if scan.isRefined {
                             Button("Ohne Feinschliff ansehen", systemImage: "eye") {
                                 viewing = SplatSource(url: scan.instantSplats, title: scan.displayTitle)

@@ -3,6 +3,12 @@
 // processed are skipped (at most one waits), so the camera preview and ARKit
 // tracking never wait for splats (CLAUDE.md: live operation).
 //
+// With `training` set, the same queue also trains the splats between
+// keyframes (M6 live loop): before each keyframe the splatter takes over the
+// trained cloud, afterwards the trainer takes over removals and new splats.
+// Training runs in slices whose share of wall time follows
+// LiveTrainingBudget (thermal state, late camera frames).
+//
 // Platform independent; the capture session feeds it on iOS, the tests on
 // Linux.
 
@@ -33,6 +39,33 @@ public final class LiveInstantSplats: @unchecked Sendable {
         public var skipped: Int
         /// Upsampling plus splatting of the last keyframe.
         public var lastMilliseconds: Double
+        /// Live training steps so far and the loss of the last one.
+        public var trainingSteps = 0
+        public var trainingLoss: Float = 0
+    }
+
+    /// Live training settings; the defaults keep each slice short (a few
+    /// small patches, two threads) so ARKit keeps the CPU it needs.
+    public struct Training: Sendable {
+        public var parameters: SplatTrainer.Parameters
+        public var budget = LiveTrainingBudget.Parameters()
+        /// Views kept for training, newest first; older keyframes drop out.
+        public var maxViews = 60
+        public var thermal: @Sendable () -> ThermalLevel = { ThermalLevel.current }
+        /// Seconds between snapshots that only report training progress.
+        public var snapshotInterval: Double = 1
+
+        public init() {
+            var p = SplatTrainer.Parameters()
+            p.patchesPerStep = 4
+            p.patchSize = 64
+            p.errorSampling = 0
+            p.recentViews = 8
+            p.recentShare = 0.7
+            p.pruneEvery = 0
+            p.threads = 2
+            parameters = p
+        }
     }
 
     /// Working width (1920 x 1440 keyframes are box filtered by 4).
@@ -49,10 +82,21 @@ public final class LiveInstantSplats: @unchecked Sendable {
     private var upsampler: DepthUpsampler
     private var splatter: InstantSplatter
     private var keyframes = 0
+    private let training: Training?
+    private var trainer: SplatTrainer?
+    private var trainingScheduled = false
+    private var stopped = false
+    private var lastReport = InstantSplatter.Report()
+    private var lastMilliseconds = 0.0
+    private var lastSnapshot = ContinuousClock.now
+    private var trainingLoss: Float = 0
+    // Guarded by `lock`.
+    private var budget: LiveTrainingBudget
 
     /// - Parameter onUpdate: called on a background queue after each keyframe.
     public init(maxDepth: Float = .infinity, maxSplats: Int = 2_000_000,
                 parameters: InstantSplatter.Parameters = .init(),
+                training: Training? = nil,
                 onUpdate: @escaping @Sendable (Snapshot) -> Void) {
         var upsampler = DepthUpsampler()
         upsampler.parameters.maxDepth = maxDepth
@@ -60,7 +104,27 @@ public final class LiveInstantSplats: @unchecked Sendable {
         parameters.maxSplats = maxSplats
         self.upsampler = upsampler
         self.splatter = InstantSplatter(parameters: parameters)
+        self.training = training
+        self.budget = LiveTrainingBudget(parameters: training?.budget ?? .init())
         self.onUpdate = onUpdate
+    }
+
+    /// Reports the time between two camera frames; late frames slow training down.
+    public func reportFrame(interval: Double, expected: Double) {
+        guard training != nil else { return }
+        lock.lock()
+        budget.frame(interval: interval, expected: expected)
+        lock.unlock()
+    }
+
+    /// Waits until queued keyframes are processed (tests).
+    public func flush() {
+        queue.sync {}
+    }
+
+    /// Live training steps so far.
+    public var trainingSteps: Int {
+        queue.sync { trainer?.step ?? 0 }
     }
 
     /// Queues a keyframe; returns false if it was skipped because the
@@ -84,21 +148,73 @@ public final class LiveInstantSplats: @unchecked Sendable {
         return true
     }
 
-    /// Current cloud, after all queued keyframes.
+    /// Current cloud, after all queued keyframes; stops live training.
     public func finish() -> GaussianCloud {
-        queue.sync { splatter.cloud }
+        queue.sync {
+            stopped = true
+            return trainer?.cloud ?? splatter.cloud
+        }
     }
+
+    private var currentCloud: GaussianCloud { trainer?.cloud ?? splatter.cloud }
 
     private func process(_ input: Input) {
         let start = ContinuousClock.now
+        if let trainer { splatter.replaceCloud(trainer.cloud) }
         let dense = upsampler.upsample(depth: input.depth, confidence: input.confidence, guide: input.color.luma)
         let report = splatter.add(InstantKeyframe(color: input.color, depth: dense, intrinsics: input.intrinsics, cameraToWorld: input.cameraToWorld))
         keyframes += 1
+        if let training, !stopped, splatter.cloud.count > 0 {
+            let view = TrainingView(image: input.color, camera: RenderCamera(pose: input.cameraToWorld, intrinsics: input.intrinsics, near: 0.05))
+            if trainer == nil {
+                trainer = SplatTrainer(cloud: splatter.cloud, views: [view], parameters: training.parameters)
+            } else {
+                trainer!.sync(cloud: splatter.cloud, removed: report.removedIndices, newView: view, maxViews: training.maxViews)
+            }
+            scheduleTraining(after: 0)
+        }
         let d = start.duration(to: .now)
+        lastReport = report
+        lastMilliseconds = Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
+        sendSnapshot()
+    }
+
+    private func sendSnapshot() {
         lock.lock()
         let skippedNow = skipped
         lock.unlock()
-        onUpdate(Snapshot(cloud: splatter.cloud, report: report, keyframes: keyframes, skipped: skippedNow,
-                          lastMilliseconds: Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15))
+        lastSnapshot = .now
+        onUpdate(Snapshot(cloud: currentCloud, report: lastReport, keyframes: keyframes, skipped: skippedNow,
+                          lastMilliseconds: lastMilliseconds, trainingSteps: trainer?.step ?? 0, trainingLoss: trainingLoss))
+    }
+
+    // MARK: Live training
+
+    private func scheduleTraining(after delay: Double) {
+        guard !trainingScheduled, !stopped else { return }
+        trainingScheduled = true
+        queue.asyncAfter(deadline: .now() + delay) { [self] in
+            trainingScheduled = false
+            trainSlice()
+        }
+    }
+
+    /// One training step, then a pause that keeps training to its share.
+    private func trainSlice() {
+        guard let training, !stopped, trainer != nil else { return }
+        let thermal = training.thermal()
+        lock.lock()
+        let budget = self.budget
+        lock.unlock()
+        guard budget.share(thermal: thermal) >= training.budget.minimumShare else {
+            scheduleTraining(after: training.budget.maximumPause)
+            return
+        }
+        let start = ContinuousClock.now
+        trainingLoss = trainer!.trainStep().loss
+        let d = start.duration(to: .now)
+        let work = Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
+        if lastSnapshot.duration(to: .now) >= .seconds(training.snapshotInterval) { sendSnapshot() }
+        scheduleTraining(after: budget.pause(afterWorking: work, thermal: thermal) ?? training.budget.maximumPause)
     }
 }

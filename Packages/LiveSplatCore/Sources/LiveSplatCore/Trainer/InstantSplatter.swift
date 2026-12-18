@@ -92,10 +92,18 @@ public struct InstantSplatter: Sendable {
         /// Share of image cells already covered before adding.
         public var coveredFraction: Float = 0
         public var totalSplats = 0
+        /// Ascending indices (before adding) of the splats removed as floaters.
+        public var removedIndices: [Int] = []
     }
 
     public var parameters: Parameters
     public private(set) var cloud: GaussianCloud
+
+    /// Takes over a cloud that was changed elsewhere (live training), so the
+    /// coverage and free-space checks see the current state.
+    public mutating func replaceCloud(_ newCloud: GaussianCloud) {
+        cloud = newCloud
+    }
 
     public init(parameters: Parameters = Parameters(), cloud: GaussianCloud = GaussianCloud(count: 0, shDegree: 0)) {
         precondition(parameters.maxTile >= parameters.minTile && parameters.minTile >= 1)
@@ -112,6 +120,7 @@ public struct InstantSplatter: Sendable {
         if !remove.isEmpty {
             cloud.remove(remove)
             report.pruned = remove.count
+            report.removedIndices = remove
         }
         report.coveredFraction = coverage.coveredFraction
 

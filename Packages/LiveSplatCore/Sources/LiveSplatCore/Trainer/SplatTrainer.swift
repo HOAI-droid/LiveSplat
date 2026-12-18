@@ -98,6 +98,11 @@ public struct SplatTrainer: Sendable {
         /// fit; earlier their gradients mostly absorb the model's own error.
         public var correctionWarmup = 500
 
+        /// Live training (M6): this share of the uniformly drawn patches comes
+        /// from the `recentViews` newest views, the rest from all (0 = off).
+        public var recentViews = 0
+        public var recentShare: Float = 0.7
+
         /// Only the base color is trained (baseline for the color solver, T3).
         public var colorOnly = false
 
@@ -203,7 +208,7 @@ public struct SplatTrainer: Sendable {
 
         public mutating func next(views: [TrainingView], parameters: Parameters) -> Batch {
             if parameters.patchesPerStep == 0 {
-                let v = Int(rng.next() % UInt64(views.count))
+                let v = pickView(count: views.count, parameters: parameters)
                 return [(v, [.full(views[v].camera.intrinsics)])]
             }
             if parameters.errorSampling > 0 { prepare(views: views, cell: parameters.patchSize) }
@@ -214,13 +219,22 @@ public struct SplatTrainer: Sendable {
                     byView[v, default: []].append(patch)
                     continue
                 }
-                let v = Int(rng.next() % UInt64(views.count))
+                let v = pickView(count: views.count, parameters: parameters)
                 let k = views[v].camera.intrinsics
                 let pw = min(parameters.patchSize, k.width), ph = min(parameters.patchSize, k.height)
                 let x0 = Int(rng.next() % UInt64(k.width - pw + 1)), y0 = Int(rng.next() % UInt64(k.height - ph + 1))
                 byView[v, default: []].append(.init(x0: x0, y0: y0, x1: x0 + pw, y1: y0 + ph))
             }
             return byView.keys.sorted().map { ($0, byView[$0]!) }
+        }
+
+        /// Uniform over all views, or biased to the newest (live training).
+        mutating func pickView(count: Int, parameters: Parameters) -> Int {
+            let recent = min(parameters.recentViews, count)
+            if recent > 0 && recent < count && uniform() < parameters.recentShare {
+                return count - recent + Int(rng.next() % UInt64(recent))
+            }
+            return Int(rng.next() % UInt64(count))
         }
 
         /// A cell with probability proportional to its error; the patch is
@@ -452,6 +466,43 @@ public struct SplatTrainer: Sendable {
         }
     }
 
+    // MARK: Live training
+
+    /// Takes over a cloud changed by the instant splatter: `removed` are the
+    /// ascending indices it dropped from the trainer's cloud, everything past
+    /// the remaining splats is new. Adam moments follow (new splats start at
+    /// zero). A new view is appended; beyond `maxViews` the oldest are dropped
+    /// to bound memory.
+    public mutating func sync(cloud newCloud: GaussianCloud, removed: [Int], newView: TrainingView?, maxViews: Int = .max) {
+        precondition(newCloud.count >= cloud.count - removed.count, "the splatter only removes and appends")
+        if !removed.isEmpty {
+            moment1.remove(removed)
+            moment2.remove(removed)
+        }
+        let added = newCloud.count - moment1.count
+        if added > 0 {
+            moment1.append(zeros: added)
+            moment2.append(zeros: added)
+        }
+        cloud = newCloud
+        Self.normalizeRotations(&cloud)
+        if let newView {
+            views.append(newView)
+            corrections.append(ViewCorrection())
+            viewMoments.append(.init(repeating: 0, count: 24))
+            viewSteps.append(0)
+            if views.count > maxViews {
+                let drop = views.count - maxViews
+                views.removeFirst(drop)
+                corrections.removeFirst(drop)
+                viewMoments.removeFirst(drop)
+                viewSteps.removeFirst(drop)
+            }
+            sampler.errors = [] // new cell grid for error sampling
+            extent = Self.sceneExtent(views)
+        }
+    }
+
     mutating func prune() -> Int {
         let drop = (0..<cloud.count).filter { cloud.opacity($0) < parameters.pruneOpacity }
         guard !drop.isEmpty else { return 0 }
@@ -463,6 +514,14 @@ public struct SplatTrainer: Sendable {
 }
 
 extension CloudGradients {
+    mutating func append(zeros n: Int) {
+        positions += .init(repeating: 0, count: n * 3)
+        logScales += .init(repeating: 0, count: n * 3)
+        rotations += .init(repeating: 0, count: n * 4)
+        logitOpacities += .init(repeating: 0, count: n)
+        shDC += .init(repeating: 0, count: n * 3)
+    }
+
     mutating func remove(_ indices: [Int]) {
         var drop = [Bool](repeating: false, count: count)
         for i in indices { drop[i] = true }

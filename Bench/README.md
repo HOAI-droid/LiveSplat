@@ -226,3 +226,22 @@ Tippt zufällige Pixel der Testansichten an und vergleicht den Abstand des Treff
 | 1 004 913 | 50 | 0 | < 0,1 mm | 0,1 mm | 13,4 ms | 13,9 ms |
 
 Der synthetische Raum hat exakte Tiefe, die Zahlen zeigen nur, dass der Treffer selbst nichts verfälscht. Die Genauigkeit echter Scans hängt an LiDAR und Posen und wird mit dem Kontrollmaß an einer Referenzstrecke gemessen (Abnahme M8: unter 1 %).
+
+## Live-Training (M6)
+
+```bash
+cd Bench && swift run -c release livesplat-bench live --shares 0.2,0.4,1
+```
+
+Simuliert einen Scan: Keyframes des synthetischen Raums kommen in Echtzeit (4 pro Sekunde), das Training läuft in Scheiben dazwischen und nimmt höchstens den angegebenen Anteil der Zeit (`LiveTrainingBudget`). Gemessen wird die PSNR der Testansichten direkt am Scanende.
+
+18.12.2026, Linux-Container (4 Kerne, CPU-Trainer mit 2 Threads, 4 Ausschnitte zu 64 px je Schritt):
+
+| Lauf | Scandauer | Keyframes | übersprungen | Schritte | Splats | PSNR | SSIM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ohne Training | 26,1 s | 105 | 0 | 0 | 54 913 | 24,68 dB | 0,8170 |
+| live, Anteil 20 % | 26,1 s | 105 | 0 | 173 | 51 122 | 27,32 dB | 0,8424 |
+| live, Anteil 40 % | 26,1 s | 105 | 0 | 318 | 49 959 | 28,99 dB | 0,8531 |
+| live, Anteil 100 % | 26,2 s | 105 | 0 | 681 | 48 718 | 30,71 dB | 0,8636 |
+
+Mit Training entfernt die Freiraum-Prüfung mehr Splats, weil trainierte Splats genauer liegen. **Offen:** dieselbe Messung auf dem iPhone während eines echten Scans, dazu Bildrate der Vorschau und Thermik-Status; danach über den Standard und die GPU-Fassung entscheiden.

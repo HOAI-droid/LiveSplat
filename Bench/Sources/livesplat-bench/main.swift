@@ -22,6 +22,7 @@ usage:
                         [--pose-lr 0.0001] [--exposure-lr 0.001] [--correction-warmup 500]
                         [--out <file.ply>]
   livesplat-bench colors [--dataset <scan-dir>] [--passes 5] [--omega 1] [--adam-lr 0.025] [--eval-views <n>]
+  livesplat-bench live [--rate 4] [--shares 0.4] [--threads 2]
   livesplat-bench pick [--picks 200] [--padding <n>]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
@@ -36,6 +37,8 @@ instant   instant splats (M3): time to first splats, time per keyframe, held-out
 train     trainer (M4) from the instant splats: held-out PSNR/SSIM against steps and time;
           --patches 0 trains on one full image per step, --compare full adds that run
 colors    color solver (T3, M5) against Adam on the base color, geometry fixed
+live      live training during a simulated scan (M6): keyframes at --rate per second,
+          training with each share of the time in --shares (comma separated), against none
 pick      measuring tool (M8): surface hits on the synthetic room against the true distance;
           --padding adds n splats behind the walls for timing at scene size
 export    export (M8): alignment, thinning, time and size per format; instant splats of the
@@ -284,6 +287,17 @@ do {
             omega: Float(options["omega"] ?? "") ?? 1, adamLearningRate: Float(options["adam-lr"] ?? "") ?? 0.025,
             evalViews: options["eval-views"].flatMap(Int.init))
         print(TrainBench.colorMarkdown(rows, platform: BenchReport.currentPlatform()))
+
+    case "live":
+        let frames = SyntheticRoom.frames(count: 120)
+        let rate = Double(options["rate"] ?? "") ?? 4
+        let threads = Int(options["threads"] ?? "") ?? 2
+        let shares = (options["shares"] ?? "0.4").split(separator: ",").compactMap { Float($0) }
+        var rows = [LiveBench.run(frames: frames, holdoutEvery: holdoutEvery, rate: rate, share: nil, threads: threads)]
+        for share in shares {
+            rows.append(LiveBench.run(frames: frames, holdoutEvery: holdoutEvery, rate: rate, share: share, threads: threads))
+        }
+        print(LiveBench.markdown(rows, rate: rate, platform: BenchReport.currentPlatform()))
 
     case "pick":
         let frames = SyntheticRoom.frames(count: 120)

@@ -123,6 +123,9 @@ struct ScanView: View {
                 HStack(spacing: 10) {
                     MetricCard(value: "\(controller.status.keyframes)", label: "Keyframes", symbol: "photo.stack")
                     MetricCard(value: controller.status.splats.formatted(.number.notation(.compactName)), label: "Splats", symbol: "circle.hexagongrid")
+                    if request.liveTraining {
+                        MetricCard(value: "\(controller.status.trainingSteps)", label: "Training", symbol: "sparkles")
+                    }
                 }
                 ShutterStopButton { controller.capture.stop() }
                     .disabled(controller.status.phase != .recording)
@@ -174,7 +177,8 @@ struct ScanView: View {
         UIApplication.shared.isIdleTimerDisabled = true
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         do {
-            try controller.capture.start(mode: request.mode, quality: request.quality, directory: request.directory, appVersion: version)
+            try controller.capture.start(mode: request.mode, quality: request.quality, directory: request.directory, appVersion: version,
+                                         liveTraining: request.liveTraining)
         } catch {
             startError = error.localizedDescription
         }

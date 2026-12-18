@@ -61,7 +61,7 @@ import Testing
         p.workingWidth = 48
         p.useGPU = false
         p.maxSteps = 150
-        p.seconds = 60
+        p.seconds = 3600 // only the step limit counts (tests run in parallel)
         p.training.patchesPerStep = 0 // whole (small) images
         p.training.threads = 2
         p.training.shDC = 0.02

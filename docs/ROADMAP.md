@@ -68,7 +68,9 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 
 ### M6 Training während des Scans
 - [ ] Live-Schleife mit Budget pro Bild (siehe KONZEPT, Abschnitt Live-Schleife)
+  - 18.12.2026: Training während des Scans in `LiveInstantSplats` (gleiche Warteschlange wie die Instant-Splats, Abgleich bei jedem Keyframe, neue Ansichten bevorzugt, höchstens 60 Ansichten im Speicher), Schalter in der App, Standard aus (E48). Simulierter Scan: 24,68 → 28,99 dB bei 40 % Anteil. **Offen:** Messung auf dem iPhone, GPU-Fassung, Farb-Löser für neue Splats.
 - [ ] Nur Neues hinzufügen, Freiraum-Prüfung, Thermik-Regler (T11)
+  - 18.12.2026: „Nur Neues“ und Freiraum-Prüfung seit M3. `LiveTrainingBudget`: Anteil 40 %, gekürzt nach Thermik-Status (fair 60 %, serious 25 %, critical aus) und bei verspäteten Kamerabildern (je × 0,7, Erholung 1 % je Bild) (E48). **Offen:** Messung im 5-Minuten-Scan.
 - [ ] Feinschliff nach Scanende in der App
   - 18.12.2026: `Trainer/ScanRefiner.swift` trainiert die Instant-Splats an den Keyframes (Arbeitsbreite 480 px, 30 s, 1 min oder 3 min), GPU nur nach bestandenem Selbsttest gegen die CPU, sonst CPU; Ergebnis `trained_splats.ply` und `refinement.json` im Scan-Ordner (E45). Die App bietet ihn nach jedem Scan an, der Viewer zeigt danach das trainierte Ergebnis. **Offen:** erster Lauf auf dem iPhone, Messung von Zeit, dB und Wärme.
 - [ ] Scan-Hinweise während der Aufnahme

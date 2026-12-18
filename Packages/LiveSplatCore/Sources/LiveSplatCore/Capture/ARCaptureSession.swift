@@ -40,6 +40,8 @@ public struct CaptureStatus: Equatable, Sendable {
     public var instantMilliseconds: Double = 0
     /// Hint for the person scanning (ScanAdvisor), nil when all is well.
     public var hint: ScanHint?
+    /// Live training steps (M6), 0 when live training is off.
+    public var trainingSteps = 0
 
     public init() {}
 }
@@ -63,6 +65,9 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
     private var frameCounter = 0
     private var advisor = ScanAdvisor(maxBlurPixels: 2, maxDepth: 5)
     private var previousSample: FrameSample?
+    private var live: LiveInstantSplats?
+    private var lastFrameTimestamp: Double?
+    private var expectedFrameInterval = 1.0 / 60
 
     // Confined to ioQueue.
     private var writer: NerfstudioDatasetWriter?
@@ -101,7 +106,10 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
     }
 
     /// Starts a new scan into `directory`.
-    public func start(mode: ScanMode, quality: CaptureQuality, directory: URL, appVersion: String, policy: KeyframePolicy = KeyframePolicy()) throws {
+    /// - Parameter liveTraining: trains the instant splats during the scan
+    ///   (M6, experimental): CPU slices limited by LiveTrainingBudget.
+    public func start(mode: ScanMode, quality: CaptureQuality, directory: URL, appVersion: String,
+                      policy: KeyframePolicy = KeyframePolicy(), liveTraining: Bool = false) throws {
         let metadata = CaptureMetadata(
             appVersion: appVersion,
             device: DeviceInfo.modelIdentifier,
@@ -122,12 +130,14 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         configuration.planeDetection = []
 
         let instant = onSplats.map { onSplats in
-            LiveInstantSplats(maxDepth: mode.maxDepthMeters, maxSplats: min(SplatBudget.current().maxSplats, 2_000_000)) { [weak self] snapshot in
+            LiveInstantSplats(maxDepth: mode.maxDepthMeters, maxSplats: min(SplatBudget.current().maxSplats, 2_000_000),
+                              training: liveTraining ? LiveInstantSplats.Training() : nil) { [weak self] snapshot in
                 onSplats(snapshot.cloud)
                 guard let self else { return }
                 frameQueue.async { [self] in
                     status.splats = snapshot.cloud.count
                     status.instantMilliseconds = snapshot.lastMilliseconds
+                    status.trainingSteps = snapshot.trainingSteps
                     publish()
                 }
             }
@@ -147,6 +157,9 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             cachedSceneDepth = nil
             frameCounter = 0
             advisor = ScanAdvisor(maxBlurPixels: policy.maxBlurPixels, maxDepth: mode.maxDepthMeters)
+            live = instant
+            lastFrameTimestamp = nil
+            expectedFrameInterval = 1 / Double(max(1, configuration.videoFormat.framesPerSecond))
             previousSample = nil
             publish()
         }
@@ -207,6 +220,9 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         }
 
         frameCounter += 1
+        // Late camera frames make the live trainer back off.
+        if let last = lastFrameTimestamp { live?.reportFrame(interval: frame.timestamp - last, expected: expectedFrameInterval) }
+        lastFrameTimestamp = frame.timestamp
         if frameCounter % 6 == 1, let depth = frame.sceneDepth?.depthMap {
             cachedSceneDepth = FrameConverter.depthMap(depth).sparseMedian()
         }

@@ -18,6 +18,7 @@ struct ScanHomeView: View {
     /// Viewer to open once the refinement sheet is gone.
     @State private var pendingView: SplatSource?
     @State private var sharing: ScanSummary?
+    @AppStorage("scan.liveTraining") private var liveTraining = false
 
     var body: some View {
         ScrollView {
@@ -125,6 +126,15 @@ struct ScanHomeView: View {
                 }
                 .accessibilityLabel("Videoformat")
             }
+            Toggle(isOn: $liveTraining) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Training während des Scans")
+                        .font(.subheadline)
+                    Text("Experimentell. Kürzerer Feinschliff, das iPhone wird wärmer.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -216,7 +226,7 @@ struct ScanHomeView: View {
                 return
             }
             let directory = try storage.newScanDirectory(mode: mode)
-            activeScan = ScanRequest(mode: mode, quality: quality, directory: directory)
+            activeScan = ScanRequest(mode: mode, quality: quality, directory: directory, liveTraining: liveTraining)
             lastRecorded = activeScan
         } catch {
             errorMessage = error.localizedDescription
@@ -239,6 +249,8 @@ struct ScanRequest: Identifiable {
     var mode: ScanMode
     var quality: CaptureQuality
     var directory: URL
+    /// Train the splats already during the scan (M6, experimental).
+    var liveTraining = false
 }
 
 struct RefineRequest: Identifiable {

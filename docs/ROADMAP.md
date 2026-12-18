@@ -58,9 +58,12 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 - **Abnahme:** mindestens Qualität von msplat mit 7.000 Iterationen in höchstens der halben Zeit.
 
 ### M5 Beschleuniger
-- [ ] Farb-Löser (T3)
+- [x] Farb-Löser (T3)
+  - 18.12.2026: `Trainer/ColorSolver.swift`, konvergiert in 3 Durchgängen (27,32 dB gegen 27,35 dB nach 5) und schlägt Adam auf der Grundfarbe bei gleicher Zeit um 0,6 dB (E40). Kein Gewinn vor dem vollen Training, Einsatz live in M6.
 - [ ] Fehlersteuerung, Einfrieren, Verdichtung an Fehlerpixeln (T4)
+  - 18.12.2026: Kachelwahl nach Fehler gemessen und Standard (E41): gleiche Qualität in rund 31 % weniger Zeit. **Offen:** Einfrieren, Verdichtung an Fehlerpixeln, GPU-Fassung.
 - [ ] Training im Kameraformat YCbCr (T6), Posen und Belichtung mitoptimieren (T7), Auflösungsstufen (T8)
+  - 18.12.2026: T8 eingebaut und gemessen, auf der CPU bei gleicher Zeit neutral, Standard aus (E42). **Offen:** T6, T7, Messung auf der GPU.
 - **Abnahme:** jeder Trick einzeln im A/B-Vergleich gemessen; gesamt höchstens 1 dB unter der Desktop-Referenz in höchstens 90 s.
 
 ### M6 Training während des Scans

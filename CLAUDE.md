@@ -4,7 +4,7 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 
 ## Aktueller Stand
 
-- 18.12.2026: M0 bis M4 in Arbeit. Code für Grundgerüst, Modell-Registry, Benchmark, Aufnahme (ARKit, Keyframes, Nerfstudio-Export), Viewer (.ply/.spz, CPU-Referenz, Metal-Renderer), Instant-Splats (Tiefe verdichten, flache Scheiben T1/T2, Freiraum-Prüfung, Live-Overlay; E33–E35) und Trainer-Kern (CPU-Referenz mit geprüften Gradienten, Kachel-Batches, Metal-Kernels; E36–E39) steht, App-Oberfläche nach Konzept mit Dark Mode als Standard (E31, E32), Tests grün unter Linux. **Offen:** erster Xcode-Build und Test auf dem iPhone (Metal-Renderer, Tiefen- und Trainings-Kernels bisher nie gelaufen), Bundle-ID, Referenzscans, Desktop-Referenzen, Messungen der Abnahmen M1–M4 (Anleitung in `Bench/README.md`), .spz Version 4 (E27).
+- 18.12.2026: M0 bis M5 in Arbeit. Code für Grundgerüst, Modell-Registry, Benchmark, Aufnahme (ARKit, Keyframes, Nerfstudio-Export), Viewer (.ply/.spz, CPU-Referenz, Metal-Renderer), Instant-Splats (Tiefe verdichten, flache Scheiben T1/T2, Freiraum-Prüfung, Live-Overlay; E33–E35) und Trainer-Kern (CPU-Referenz mit geprüften Gradienten, Kachel-Batches, Metal-Kernels; E36–E39), Beschleuniger T3, T4, T8 gemessen (E40–E42) steht, App-Oberfläche nach Konzept mit Dark Mode als Standard (E31, E32), Tests grün unter Linux. **Offen:** erster Xcode-Build und Test auf dem iPhone (Metal-Renderer, Tiefen- und Trainings-Kernels bisher nie gelaufen), Bundle-ID, Referenzscans, Desktop-Referenzen, Messungen der Abnahmen M1–M4 (Anleitung in `Bench/README.md`), .spz Version 4 (E27).
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -53,6 +53,7 @@ cd Bench && swift run -c release livesplat-bench run --data data --renders resul
 cd Bench && swift run -c release livesplat-bench viewer --splats 1000000
 cd Bench && swift run -c release livesplat-bench instant [--dataset <scan>]
 cd Bench && swift run -c release livesplat-bench train [--dataset <scan>] [--compare full]
+cd Bench && swift run -c release livesplat-bench colors [--dataset <scan>]
 cd Bench && swift run -c release livesplat-bench inspect --dataset <scan>
 # Xcode-Projekt nach Änderungen an project.yml neu erzeugen (E16)
 xcodegen

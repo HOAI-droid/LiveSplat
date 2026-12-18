@@ -79,7 +79,7 @@ public struct TrainBench: Sendable {
         let p = parameters
         let batch = p.patchesPerStep == 0 ? "1 Vollbild" : "\(p.patchesPerStep) × \(p.patchSize)² px"
         return Result(label: label,
-                      parameters: "\(batch) je Schritt, Flachheit \(p.flatness), \(p.threads) Threads",
+                      parameters: "\(batch) je Schritt, Fehlerwahl \(p.errorSampling), grob \(p.coarseSteps)×\(p.coarseFactor), Flachheit \(p.flatness), \(p.threads) Threads",
                       checkpoints: checkpoints,
                       stepMs: trained * 1000 / Double(max(1, trainer.step)),
                       peakMemoryBytes: MemoryFootprint.sample()?.peakBytes,
@@ -98,5 +98,60 @@ public struct TrainBench: Sendable {
         }
         text += "CPU-Referenz. Messplatz: \(platform)"
         return text
+    }
+}
+
+// MARK: Color solver (T3)
+
+extension TrainBench {
+    public struct ColorRow: Sendable {
+        public var label: String
+        public var seconds: Double
+        public var psnr: Double
+        public var trainMSE: Double?
+    }
+
+    /// Solver passes against Adam on the base color only (raised learning
+    /// rate), both from the instant splats with the geometry fixed.
+    public static func colorComparison(start: GaussianCloud, views: Views, passes: Int, omega: Float,
+                                       adamLearningRate: Float, evalViews: Int?) -> [ColorRow] {
+        let evalSet = evalViews.map { Array(views.heldOut.prefix($0)) } ?? views.heldOut
+        var rows = [ColorRow(label: "Instant-Splats", seconds: 0, psnr: evaluate(start, on: evalSet).psnr, trainMSE: nil)]
+        var cloud = start
+        var solverSeconds = 0.0
+        var p = ColorSolver.Parameters()
+        p.passes = 1
+        p.damping = omega
+        for k in 1...passes {
+            let begin = ContinuousClock.now
+            let report = ColorSolver.solve(&cloud, views: views.training, parameters: p)
+            solverSeconds += InstantBench.milliseconds(begin.duration(to: .now)) / 1000
+            rows.append(ColorRow(label: "Farb-Löser, \(k) \(k == 1 ? "Durchgang" : "Durchgänge")", seconds: solverSeconds,
+                                 psnr: evaluate(cloud, on: evalSet).psnr, trainMSE: report.first?.mse))
+        }
+        // Adam on the base color for the time of all solver passes.
+        var tp = SplatTrainer.Parameters()
+        tp.colorOnly = true
+        tp.shDC = adamLearningRate
+        tp.pruneEvery = 0
+        var trainer = SplatTrainer(cloud: start, views: views.training, parameters: tp)
+        var adamSeconds = 0.0
+        while adamSeconds < solverSeconds {
+            let begin = ContinuousClock.now
+            trainer.train(steps: 10)
+            adamSeconds += InstantBench.milliseconds(begin.duration(to: .now)) / 1000
+        }
+        rows.append(ColorRow(label: "Adam nur Grundfarbe, lr \(adamLearningRate), \(trainer.step) Schritte", seconds: adamSeconds,
+                             psnr: evaluate(trainer.cloud, on: evalSet).psnr, trainMSE: nil))
+        return rows
+    }
+
+    public static func colorMarkdown(_ rows: [ColorRow], platform: String) -> String {
+        var text = "| Variante | Zeit | PSNR Test | MSE Training vor dem Durchgang |\n| --- | ---: | ---: | ---: |\n"
+        for r in rows {
+            text += "| \(r.label) | " + String(format: "%.1f s | %.2f dB | ", r.seconds, r.psnr)
+                + (r.trainMSE.map { String(format: "%.5f", $0) } ?? "–") + " |\n"
+        }
+        return text + "\nCPU-Referenz. Messplatz: \(platform)"
     }
 }

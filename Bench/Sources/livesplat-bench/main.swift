@@ -17,7 +17,9 @@ usage:
                           [--sigma 0.65] [--opacity 0.95] [--min-tile 2] [--lift 0] [--out <file.ply>] [--preview <file.png>]
   livesplat-bench train [--dataset <scan-dir>] [--frames 120] [--steps 1000] [--seconds <s>] [--eval-every 100]
                         [--eval-views <n>] [--patches 16] [--patch-size 64] [--flatness 0] [--threads <n>]
-                        [--compare full] [--out <file.ply>]
+                        [--compare full] [--color-passes 0] [--error-sampling 0] [--coarse-steps 0] [--coarse-factor 2]
+                        [--out <file.ply>]
+  livesplat-bench colors [--dataset <scan-dir>] [--passes 5] [--omega 1] [--adam-lr 0.025] [--eval-views <n>]
 
 eval      one method on one dataset
 run       every method folder <renders>/<dataset>/<method> for every dataset in <data>
@@ -29,6 +31,7 @@ instant   instant splats (M3): time to first splats, time per keyframe, held-out
           synthetic room without --dataset, a capture app scan with it (macOS)
 train     trainer (M4) from the instant splats: held-out PSNR/SSIM against steps and time;
           --patches 0 trains on one full image per step, --compare full adds that run
+colors    color solver (T3, M5) against Adam on the base color, geometry fixed
 """
 
 func fail(_ message: String) -> Never {
@@ -201,13 +204,25 @@ do {
         } else {
             frames = SyntheticRoom.frames(count: count ?? 120)
         }
-        let (instant, start) = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery)
+        var (instant, start) = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery)
         print(String(format: "Start: %d Instant-Splats, %.2f dB", start.count, instant.psnr ?? 0))
         let views = TrainBench.views(frames: frames, holdoutEvery: holdoutEvery)
+        if let passes = options["color-passes"].flatMap(Int.init), passes > 0 {
+            var p = ColorSolver.Parameters()
+            p.passes = passes
+            let begin = ContinuousClock.now
+            ColorSolver.solve(&start, views: views.training, parameters: p)
+            let seconds = InstantBench.milliseconds(begin.duration(to: .now)) / 1000
+            instant.psnr = TrainBench.evaluate(start, on: views.heldOut).psnr
+            print(String(format: "Farb-Löser: %d Durchgänge, %.1f s, danach %.2f dB", passes, seconds, instant.psnr ?? 0))
+        }
         var parameters = SplatTrainer.Parameters()
         if let v = options["patches"].flatMap(Int.init) { parameters.patchesPerStep = v }
         if let v = options["patch-size"].flatMap(Int.init) { parameters.patchSize = v }
         if let v = options["flatness"].flatMap(Float.init) { parameters.flatness = v }
+        if let v = options["error-sampling"].flatMap(Float.init) { parameters.errorSampling = v }
+        if let v = options["coarse-steps"].flatMap(Int.init) { parameters.coarseSteps = v }
+        if let v = options["coarse-factor"].flatMap(Int.init) { parameters.coarseFactor = v }
         if let v = options["threads"].flatMap(Int.init) { parameters.threads = v }
         let steps = Int(options["steps"] ?? "") ?? 1000
         let seconds = Double(options["seconds"] ?? "") ?? .infinity
@@ -231,6 +246,18 @@ do {
             try GaussianPLY.write(results[0].cloud).write(to: URL(fileURLWithPath: out))
             print("written: \(out)")
         }
+
+    case "colors":
+        let count = Int(options["frames"] ?? "")
+        let frames = try options["dataset"].map { try InstantBench.loadScan(directory($0), limit: count) }
+            ?? SyntheticRoom.frames(count: count ?? 120)
+        let (_, start) = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery)
+        let views = TrainBench.views(frames: frames, holdoutEvery: holdoutEvery)
+        let rows = TrainBench.colorComparison(
+            start: start, views: views, passes: Int(options["passes"] ?? "") ?? 5,
+            omega: Float(options["omega"] ?? "") ?? 1, adamLearningRate: Float(options["adam-lr"] ?? "") ?? 0.025,
+            evalViews: options["eval-views"].flatMap(Int.init))
+        print(TrainBench.colorMarkdown(rows, platform: BenchReport.currentPlatform()))
 
     default:
         fail(usage)

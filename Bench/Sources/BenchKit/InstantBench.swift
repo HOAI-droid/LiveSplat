@@ -138,7 +138,7 @@ public struct InstantBench: Sendable {
         return (result, splatter.cloud)
     }
 
-    static func milliseconds(_ d: Duration) -> Double {
+    public static func milliseconds(_ d: Duration) -> Double {
         Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
     }
 

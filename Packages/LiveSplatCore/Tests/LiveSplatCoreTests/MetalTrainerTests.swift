@@ -41,6 +41,7 @@ import Testing
         let (cloud, views) = scene()
         var p = SplatTrainer.Parameters()
         p.threads = 1
+        p.errorSampling = 0
         let gpu = try MetalSplatTrainer(cloud: cloud, views: views, parameters: p, device: Self.device)
         var normalized = cloud
         SplatTrainer.normalizeRotations(&normalized)
@@ -61,6 +62,7 @@ import Testing
         p.patchesPerStep = 4
         p.patchSize = 32
         p.threads = 1
+        p.errorSampling = 0
         let gpu = try MetalSplatTrainer(cloud: cloud, views: views, parameters: p, device: Self.device)
         var cpu = SplatTrainer(cloud: cloud, views: views, parameters: p)
         try gpu.train(steps: 5)

@@ -2,6 +2,14 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 18.12.2026 – M5 Beschleuniger
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E40 | Farb-Löser (T3) mit Nenner Σ w_ip · W_p (W_p = Gesamtgewicht am Pixel) statt Σ w_ip², Schrittfaktor ω = 1,5 | Mit Σ w² (Konzeptformel, reines Jacobi) schaukelt sich die Lösung auf, sobald sich Splats Pixel teilen (Testszene: Fehler verdoppelt sich je Durchgang). Die Majorante begrenzt die Zeilensummen der Normalgleichung, für ω < 2 konvergiert es sicher; bei einem Splat pro Pixel ist es die Konzeptformel. Synthetischer Raum, Geometrie fest: 24,68 → 26,68 dB nach einem Durchgang, 27,32 dB nach drei (ω 1,5; ω 1: 27,19 dB, fünf Durchgänge 27,35 dB). Adam nur auf der Grundfarbe mit 10-facher Lernrate in derselben Zeit: 26,73 dB. | Vor dem vollen Training bringt der Löser nichts: nach 500 Schritten 31,73 gegen 31,87 dB ohne Löser, dazu 14 s. Er gehört in die Live-Phase (M6): neue Splats sofort richtig einfärben. |
+| E41 | Fehlersteuerung (T4): alle Trainingskacheln werden proportional zum zuletzt gemessenen L1-Fehler ihrer Zelle gezogen (Zellen in Kachelgröße, ein Raster je Keyframe, unbesuchte Zellen zählen als Fehler 1), Standard Anteil 1,0 | Synthetischer Raum, 1000 Schritte: gleichverteilt 33,03 dB (124 s), Anteil 0,5: 33,41 dB, Anteil 1,0: 33,59 dB (132 s). Die Gleichverteilung erreicht 33,57 dB erst nach 1500 Schritten (192 s), also rund 31 % weniger Zeit. Kosten der Auswahl: 6 % je Schritt (lineare Suche über rund 5000 Zellen). | Noch offen aus T4: Einfrieren von Splats mit dauerhaft kleinem Gradienten und neue Splats an Fehlerpixeln (braucht die Tiefe im Trainingsdatensatz). Der Metal-Trainer zieht vorerst gleichverteilt. |
+| E42 | Auflösungsstufen (T8) eingebaut, Standard aus: erste Schritte auf halber Auflösung, gleiche Kachelgröße | 1000 Schritte mit Fehlerwahl: ohne 33,59 dB (132 s), 300 grobe Schritte 33,75 dB (142 s), 600 grobe 33,72 dB (152 s). Bei gleicher Schrittzahl +0,16 dB, bei gleicher Zeit kein Gewinn: auf der CPU sind grobe Schritte teurer, weil jeder Ausschnitt mehr Splats überdeckt. | Auf der GPU neu messen, dort zählt die Pixelzahl mehr als die Projektion. |
+
 ## 18.12.2026 – M4 Trainer-Kern
 
 | Nr. | Entscheidung | Begründung | Folge |

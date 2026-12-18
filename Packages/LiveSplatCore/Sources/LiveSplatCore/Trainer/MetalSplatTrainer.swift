@@ -80,6 +80,9 @@ public final class MetalSplatTrainer {
         self.device = device
         self.queue = queue
         self.parameters = parameters
+        // Not yet on the GPU: error-driven patches (T4), coarse phase (T8).
+        self.parameters.errorSampling = 0
+        self.parameters.coarseSteps = 0
         self.views = views
         extent = SplatTrainer.sceneExtent(views)
         sampler = SplatTrainer.BatchSampler(seed: parameters.seed)

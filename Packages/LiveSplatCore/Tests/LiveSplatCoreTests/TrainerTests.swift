@@ -235,6 +235,24 @@ func linearLoss(_ cloud: GaussianCloud, _ camera: RenderCamera, _ weights: [Floa
         #expect(g2.logScales == [0, 0, 0])
     }
 
+    @Test func colorOnlyKeepsGeometry() {
+        var (trainer, _) = setup(patches: 4)
+        trainer.parameters.colorOnly = true
+        let before = trainer.cloud
+        trainer.train(steps: 3)
+        #expect(trainer.cloud.positions == before.positions && trainer.cloud.logScales == before.logScales)
+        #expect(trainer.cloud.shDC != before.shDC)
+    }
+
+    @Test func coarsePhaseThenFullResolution() {
+        var (trainer, _) = setup(patches: 4)
+        trainer.parameters.coarseSteps = 3
+        // Parameters are read at init for the coarse views: rebuild.
+        trainer = SplatTrainer(cloud: trainer.cloud, views: trainer.views, parameters: trainer.parameters)
+        trainer.train(steps: 6)
+        #expect(trainer.step == 6 && trainer.cloud.isConsistent)
+    }
+
     @Test func positionScheduleDecaysLogLinearly() {
         var (trainer, _) = setup(patches: 0)
         trainer.parameters.scheduleSteps = 4
@@ -242,5 +260,72 @@ func linearLoss(_ cloud: GaussianCloud, _ camera: RenderCamera, _ weights: [Floa
         #expect(abs(first - 0.000_16 * trainer.extent) < 1e-9)
         trainer.train(steps: 2)
         #expect(abs(trainer.positionLearningRate - 0.000_016 * trainer.extent) < 1e-9)
+    }
+}
+
+@Suite struct ColorSolverTests {
+    @Test func recoversColorsWithFixedGeometry() {
+        // Opaque, partly overlapping disks: the colors are exactly solvable.
+        var rng = SplitMix(seed: 31)
+        var truth = GaussianCloud(count: 30, shDegree: 0)
+        for i in 0..<truth.count {
+            truth.positions[i * 3] = rng.uniform(-0.6, 0.6)
+            truth.positions[i * 3 + 1] = rng.uniform(-0.45, 0.45)
+            truth.positions[i * 3 + 2] = rng.uniform(-0.1, 0.1)
+            truth.logScales[i * 3] = log(0.12); truth.logScales[i * 3 + 1] = log(0.12); truth.logScales[i * 3 + 2] = log(0.005)
+            truth.logitOpacities[i] = 2
+            for a in 0..<3 { truth.shDC[i * 3 + a] = (rng.uniform(0.1, 0.9) - 0.5) / GaussianCloud.shC0 }
+        }
+        let k = CameraIntrinsics(fx: 40, fy: 40, cx: 24, cy: 16, width: 48, height: 32)
+        let views = (0..<3).map { v -> TrainingView in
+            let camera = RenderCamera(pose: Pose.lookAt(eye: [Float(v) * 0.2 - 0.2, 0, 2], target: .zero), intrinsics: k, near: 0.05)
+            let image = CPURasterizer.render(truth, camera: camera)
+            return TrainingView(image: ColorImage(width: k.width, height: k.height, rgb: image.pixels), camera: camera)
+        }
+        var cloud = truth
+        for i in cloud.shDC.indices { cloud.shDC[i] = 0 }
+        var p = ColorSolver.Parameters()
+        p.passes = 6
+        p.threads = 2
+        let passes = ColorSolver.solve(&cloud, views: views, parameters: p)
+        #expect(passes.count == 6)
+        #expect(passes[1].mse < 0.3 * passes[0].mse, "\(passes.map(\.mse))")
+        #expect(passes[5].mse < 0.05 * passes[0].mse, "\(passes.map(\.mse))")
+        // Every pass lowers the error (no overshoot with the damping).
+        for k in 1..<passes.count { #expect(passes[k].mse <= passes[k - 1].mse * 1.0001) }
+    }
+}
+
+@Suite struct ErrorSamplingTests {
+    @Test func patchesFollowTheError() {
+        let k = CameraIntrinsics(fx: 40, fy: 40, cx: 64, cy: 32, width: 128, height: 64)
+        let views = (0..<2).map { _ in
+            TrainingView(image: ColorImage(width: 128, height: 64), camera: RenderCamera(pose: .identity, intrinsics: k))
+        }
+        var p = SplatTrainer.Parameters()
+        p.patchSize = 32
+        p.patchesPerStep = 8
+        p.errorSampling = 1
+        var sampler = SplatTrainer.BatchSampler(seed: 3)
+        _ = sampler.next(views: views, parameters: p)
+        // All cells known, one of them with ten times the error of the others.
+        for v in 0..<2 { for c in sampler.errors[v].indices { sampler.errors[v][c] = 0.01 } }
+        sampler.errors[1][5] = 0.1 // cell (1, 1) of view 1
+        var hits = 0, total = 0
+        for _ in 0..<200 {
+            for (view, patches) in sampler.next(views: views, parameters: p) {
+                for patch in patches {
+                    #expect(patch.x0 >= 0 && patch.x1 <= 128 && patch.y0 >= 0 && patch.y1 <= 64)
+                    total += 1
+                    let cx = (patch.x0 + patch.x1) / 2, cy = (patch.y0 + patch.y1) / 2
+                    if view == 1 && (16..<80).contains(cx) && (16..<64).contains(cy) { hits += 1 }
+                }
+            }
+        }
+        // Weight 0.1 of 0.25 in total: about 40 % of the patches.
+        #expect(Double(hits) / Double(total) > 0.3, "\(hits) of \(total)")
+        // Recording overwrites the cell of the patch center.
+        sampler.record([(0, [.init(x0: 0, y0: 0, x1: 32, y1: 32)])], errors: [[0.5]])
+        #expect(sampler.errors[0][0] == 0.5)
     }
 }

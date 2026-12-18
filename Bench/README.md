@@ -154,3 +154,26 @@ Referenz vom 18.12.2026 (Linux-Container, x86, 4 Kerne, Release, CPU, 4 Threads)
 Bei gleicher Zeit liegen die Kachel-Batches vorn (E38). Flachheits-Gewicht 0, 1, 10, 100: PSNR gleich, Gewicht 100 macht die Scheiben dünner (E39).
 
 Für die M4-Abnahme auf dem Mac: msplat mit 7000 Schritten auf demselben Datensatz laufen lassen (PSNR, Zeit), dann den Metal-Trainer (`MetalSplatTrainer`) mit derselben Aufteilung. Die macOS-Tests `MetalTrainerTests` müssen vorher grün sein.
+
+## Beschleuniger (M5)
+
+Alle Messungen synthetischer Raum, CPU, 4 Threads, Start aus den Instant-Splats (24,68 dB), PSNR auf den 15 zurückgehaltenen Ansichten.
+
+```bash
+# Farb-Löser (T3) gegen Adam nur auf der Grundfarbe, Geometrie fest
+swift run -c release livesplat-bench colors --passes 5 --omega 1.5
+# Training mit Farb-Löser vorab, Fehlerwahl (T4), Auflösungsstufen (T8)
+swift run -c release livesplat-bench train --color-passes 2
+swift run -c release livesplat-bench train --error-sampling 0      # gleichverteilt (M4)
+swift run -c release livesplat-bench train --coarse-steps 300 --coarse-factor 2
+```
+
+| Trick | Variante | Ergebnis |
+| --- | --- | --- |
+| T3 Farb-Löser | 1 / 2 / 3 Durchgänge, ω 1,5 | 26,68 / 27,19 / 27,32 dB nach 7 / 14 / 21 s |
+| T3 Vergleich | Adam nur Grundfarbe, lr 0,025, 35 s | 26,73 dB |
+| T3 vor dem Training | 2 Durchgänge, dann 500 Schritte | 31,73 dB (ohne: 31,87 dB) |
+| T4 Fehlerwahl | Anteil 0 / 0,5 / 1,0, 1000 Schritte | 33,03 / 33,41 / 33,59 dB (124 / 133 / 132 s) |
+| T8 Stufen | 0 / 300 / 600 grobe Schritte, 1000 Schritte | 33,59 / 33,75 / 33,72 dB (132 / 142 / 152 s) |
+
+Gleichverteilt erreicht das Training 33,57 dB erst nach 1500 Schritten (192 s): T4 spart rund 31 % Zeit (E41). T3 hilft für Farben ohne Training (Live-Phase), nicht vor dem vollen Training (E40). T8 ist auf der CPU bei gleicher Zeit neutral (E42).

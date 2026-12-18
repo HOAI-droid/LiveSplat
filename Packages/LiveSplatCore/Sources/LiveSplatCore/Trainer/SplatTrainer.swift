@@ -44,10 +44,23 @@ public struct SplatTrainer: Sendable {
         /// `patchesPerStep == 0` trains on one full image per step (3DGS).
         public var patchesPerStep = 16
         public var patchSize = 64
+        /// T4: share of the patches drawn in proportion to the last L1 error
+        /// of their cell (cells of `patchSize`, one grid per view); the rest
+        /// is drawn uniformly. Unvisited cells count as error 1, so every
+        /// cell is seen early. CPU trainer only for now.
+        public var errorSampling: Float = 1
 
         /// Splats below this opacity are removed every `pruneEvery` steps (0 = never).
         public var pruneEvery = 500
         public var pruneOpacity: Float = 0.005
+
+        /// T8: the first `coarseSteps` steps train on views downsampled by
+        /// `coarseFactor` (same patch size, so each patch covers more scene).
+        public var coarseSteps = 0
+        public var coarseFactor = 2
+
+        /// Only the base color is trained (baseline for the color solver, T3).
+        public var colorOnly = false
 
         public var background: SIMD3<Float> = .zero
         public var seed: UInt64 = 1
@@ -69,6 +82,8 @@ public struct SplatTrainer: Sendable {
     public var parameters: Parameters
     public internal(set) var cloud: GaussianCloud
     public private(set) var views: [TrainingView]
+    /// Downsampled views for the coarse phase (T8), empty without it.
+    private var coarseViews: [TrainingView] = []
     public private(set) var step = 0
     /// Scene extent for the position learning rate (3DGS: 1.1 x the largest
     /// camera distance from the camera centroid).
@@ -88,6 +103,14 @@ public struct SplatTrainer: Sendable {
         moment2 = CloudGradients(count: cloud.count)
         sampler = BatchSampler(seed: parameters.seed)
         Self.normalizeRotations(&self.cloud)
+        if parameters.coarseSteps > 0 && parameters.coarseFactor > 1 {
+            coarseViews = views.map { v in
+                let image = v.image.downsampled(by: parameters.coarseFactor)
+                var camera = v.camera
+                camera.intrinsics = v.camera.intrinsics.scaled(toWidth: image.width, height: image.height)
+                return TrainingView(image: image, camera: camera)
+            }
+        }
     }
 
     public var positionLearningRate: Float {
@@ -102,15 +125,48 @@ public struct SplatTrainer: Sendable {
     /// so both see the same batches for the same seed.
     public struct BatchSampler: Sendable {
         var rng: SplitMix64
+        /// Last L1 error per cell, per view (T4); empty until first used.
+        var errors: [[Float]] = []
+        var cellsX: [Int] = []
+        var cellSize = 0
         public init(seed: UInt64) { rng = SplitMix64(seed: seed) }
+
+        mutating func uniform() -> Float { Float(rng.next() >> 40) / Float(1 << 24) }
+
+        mutating func prepare(views: [TrainingView], cell: Int) {
+            guard errors.isEmpty || cellSize != cell else { return }
+            cellSize = cell
+            cellsX = views.map { ($0.camera.intrinsics.width + cell - 1) / cell }
+            errors = views.map { v in
+                let k = v.camera.intrinsics
+                return [Float](repeating: 1, count: ((k.width + cell - 1) / cell) * ((k.height + cell - 1) / cell))
+            }
+        }
+
+        /// Stores the L1 error of each patch in the cell of its center.
+        public mutating func record(_ batch: Batch, errors patchErrors: [[Float]]) {
+            guard !errors.isEmpty else { return }
+            for (entry, list) in zip(batch, patchErrors) {
+                for (patch, e) in zip(entry.patches, list) {
+                    let cx = ((patch.x0 + patch.x1) / 2) / cellSize, cy = ((patch.y0 + patch.y1) / 2) / cellSize
+                    errors[entry.view][cy * cellsX[entry.view] + cx] = e
+                }
+            }
+        }
 
         public mutating func next(views: [TrainingView], parameters: Parameters) -> Batch {
             if parameters.patchesPerStep == 0 {
                 let v = Int(rng.next() % UInt64(views.count))
                 return [(v, [.full(views[v].camera.intrinsics)])]
             }
+            if parameters.errorSampling > 0 { prepare(views: views, cell: parameters.patchSize) }
             var byView: [Int: [DifferentiableRasterizer.Patch]] = [:]
             for _ in 0..<parameters.patchesPerStep {
+                if parameters.errorSampling > 0 && uniform() < parameters.errorSampling {
+                    let (v, patch) = drawByError(views: views, size: parameters.patchSize)
+                    byView[v, default: []].append(patch)
+                    continue
+                }
                 let v = Int(rng.next() % UInt64(views.count))
                 let k = views[v].camera.intrinsics
                 let pw = min(parameters.patchSize, k.width), ph = min(parameters.patchSize, k.height)
@@ -118,6 +174,26 @@ public struct SplatTrainer: Sendable {
                 byView[v, default: []].append(.init(x0: x0, y0: y0, x1: x0 + pw, y1: y0 + ph))
             }
             return byView.keys.sorted().map { ($0, byView[$0]!) }
+        }
+
+        /// A cell with probability proportional to its error; the patch is
+        /// centered on a random point of the cell, kept inside the image.
+        mutating func drawByError(views: [TrainingView], size: Int) -> (Int, DifferentiableRasterizer.Patch) {
+            let total = errors.reduce(Float(0)) { $0 + $1.reduce(0, +) }
+            var target = uniform() * total
+            var view = errors.count - 1, cell = errors[view].count - 1
+            search: for (v, list) in errors.enumerated() {
+                for (c, e) in list.enumerated() {
+                    target -= e
+                    if target < 0 { view = v; cell = c; break search }
+                }
+            }
+            let k = views[view].camera.intrinsics
+            let pw = min(size, k.width), ph = min(size, k.height)
+            let cx = (cell % cellsX[view]) * cellSize + Int(rng.next() % UInt64(cellSize))
+            let cy = (cell / cellsX[view]) * cellSize + Int(rng.next() % UInt64(cellSize))
+            let x0 = min(max(cx - pw / 2, 0), k.width - pw), y0 = min(max(cy - ph / 2, 0), k.height - ph)
+            return (view, .init(x0: x0, y0: y0, x1: x0 + pw, y1: y0 + ph))
         }
     }
 
@@ -140,18 +216,19 @@ public struct SplatTrainer: Sendable {
     /// Loss and gradient of one batch (no update). Public for tests.
     public static func gradients(cloud: GaussianCloud, views: [TrainingView],
                                  batch: Batch,
-                                 parameters: Parameters) -> (loss: Float, l1: Float, ssim: Float, gradients: CloudGradients, seen: [Bool]) {
+                                 parameters: Parameters) -> (loss: Float, l1: Float, ssim: Float, gradients: CloudGradients, seen: [Bool], patchErrors: [[Float]]) {
         let totalPatches = batch.reduce(0) { $0 + $1.patches.count }
         let scale = 1 / Float(max(1, totalPatches))
         // One result slot per view group, computed in parallel.
         let groups = batch.count
-        let slots = Slots<(Float, Float, Float, CloudGradients, [Bool])>(count: groups)
+        let slots = Slots<(Float, Float, Float, CloudGradients, [Bool], [Float])>(count: groups)
         let work: @Sendable (Int) -> Void = { g in
             let entry = batch[g]
             let view = views[entry.view]
             let projected = DifferentiableRasterizer.project(cloud, camera: view.camera)
             var screen = DifferentiableRasterizer.ScreenGradients(count: cloud.count)
             var loss: Float = 0, l1: Float = 0, ssim: Float = 0
+            var errors: [Float] = []
             for patch in entry.patches {
                 let f = DifferentiableRasterizer.forward(projected, camera: view.camera, patch: patch,
                                                          background: parameters.background)
@@ -159,6 +236,7 @@ public struct SplatTrainer: Sendable {
                 let r = PhotometricLoss.evaluate(rendered: f.image, target: target, width: patch.width,
                                                  height: patch.height, ssimWeight: parameters.ssimWeight, scale: scale)
                 loss += r.loss; l1 += r.l1 * scale; ssim += r.ssim * scale
+                errors.append(r.l1)
                 DifferentiableRasterizer.backwardPixels(projected, forward: f, dLdImage: r.gradient, into: &screen)
             }
             var grads = CloudGradients(count: cloud.count)
@@ -166,7 +244,7 @@ public struct SplatTrainer: Sendable {
                                                         screen: screen, into: &grads)
             var seen = [Bool](repeating: false, count: cloud.count)
             for i in 0..<cloud.count where screen.opacity[i] != 0 || screen.color[i] != .zero { seen[i] = true }
-            slots[g] = (loss, l1, ssim, grads, seen)
+            slots[g] = (loss, l1, ssim, grads, seen, errors)
         }
         if groups > 1 && parameters.threads > 1 {
             DispatchQueue.concurrentPerform(iterations: groups, execute: work)
@@ -176,13 +254,15 @@ public struct SplatTrainer: Sendable {
         var total = CloudGradients(count: cloud.count)
         var seen = [Bool](repeating: false, count: cloud.count)
         var loss: Float = 0, l1: Float = 0, ssim: Float = 0
+        var patchErrors: [[Float]] = []
         for r in slots.values {
             guard let r else { continue }
+            patchErrors.append(r.5)
             loss += r.0; l1 += r.1; ssim += r.2
             total.add(r.3)
             for i in seen.indices where r.4[i] { seen[i] = true }
         }
-        return (loss, l1, ssim, total, seen)
+        return (loss, l1, ssim, total, seen, patchErrors)
     }
 
     static func crop(_ image: ColorImage, _ p: DifferentiableRasterizer.Patch) -> [Float] {
@@ -221,8 +301,12 @@ public struct SplatTrainer: Sendable {
     }
 
     public mutating func trainStep() -> StepReport {
-        let batch = sampler.next(views: views, parameters: parameters)
-        var (loss, l1, ssim, g, seen) = Self.gradients(cloud: cloud, views: views, batch: batch, parameters: parameters)
+        let coarse = step < parameters.coarseSteps && !coarseViews.isEmpty
+        if step == parameters.coarseSteps && !coarseViews.isEmpty { sampler.errors = [] } // new cell grid
+        let active = coarse ? coarseViews : views
+        let batch = sampler.next(views: active, parameters: parameters)
+        var (loss, l1, ssim, g, seen, patchErrors) = Self.gradients(cloud: cloud, views: active, batch: batch, parameters: parameters)
+        if parameters.errorSampling > 0 { sampler.record(batch, errors: patchErrors) }
         loss += Self.addFlatness(cloud: cloud, seen: seen, weight: parameters.flatness,
                                  floor: parameters.flatnessFloor, into: &g)
         step += 1
@@ -247,10 +331,12 @@ public struct SplatTrainer: Sendable {
                 values[i] -= stepSize * m[i] / (v[i].squareRoot() / root + p.epsilon)
             }
         }
-        update(&cloud.positions, &moment1.positions, &moment2.positions, g.positions, positionLearningRate)
-        update(&cloud.logScales, &moment1.logScales, &moment2.logScales, g.logScales, p.logScale)
-        update(&cloud.rotations, &moment1.rotations, &moment2.rotations, g.rotations, p.rotation)
-        update(&cloud.logitOpacities, &moment1.logitOpacities, &moment2.logitOpacities, g.logitOpacities, p.logitOpacity)
+        if !p.colorOnly {
+            update(&cloud.positions, &moment1.positions, &moment2.positions, g.positions, positionLearningRate)
+            update(&cloud.logScales, &moment1.logScales, &moment2.logScales, g.logScales, p.logScale)
+            update(&cloud.rotations, &moment1.rotations, &moment2.rotations, g.rotations, p.rotation)
+            update(&cloud.logitOpacities, &moment1.logitOpacities, &moment2.logitOpacities, g.logitOpacities, p.logitOpacity)
+        }
         update(&cloud.shDC, &moment1.shDC, &moment2.shDC, g.shDC, p.shDC)
     }
 

@@ -79,6 +79,8 @@ public struct ViewerNotes: Codable, Equatable, Sendable {
     public var views: [SavedView] = []
     /// Current clip box; nil when clipping is off.
     public var clip: ClipBox?
+    /// Horizontal normal of the wall chosen as axis for exports (nil = automatic).
+    public var wallNormal: SIMD3<Float>?
 
     public init() {}
 

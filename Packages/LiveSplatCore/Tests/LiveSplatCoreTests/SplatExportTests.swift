@@ -172,6 +172,21 @@ import Testing
         #expect(abs(b.min.x + b.max.x) < 0.2 && abs(b.min.z + b.max.z) < 0.2)
     }
 
+    @Test func tappedWallOverridesTheAutomatic() throws {
+        let yaw: Float = 20 * .pi / 180
+        let room = Self.syntheticRoom(yaw: yaw, floor: -1.4)
+        // A wall splat of the room (the generator alternates X and Z walls after floor, ceiling, table, noise).
+        let wallIndex = 1500 + 800 + 200 + 30
+        let n = try #require(SceneAlignment.wallNormal(room, splat: wallIndex))
+        #expect(abs(n.y) < 1e-6)
+        #expect(SceneAlignment.wallNormal(room, splat: 0) == nil) // floor splat
+        let alignment = SceneAlignment.estimate(room, wallNormal: n)
+        #expect(abs(remainder(alignment.yaw + yaw, Float.pi / 2)) < 1e-4)
+        // A different wall direction wins over the automatic one.
+        let turned = SceneAlignment.estimate(room, wallNormal: [cos(0.3), 0, sin(0.3)])
+        #expect(abs(turned.yaw - 0.3) < 1e-5)
+    }
+
     @Test func noFlatSplatsMeansNoTurn() {
         var cloud = randomCloud(200, degree: 0, seed: 4)
         for k in cloud.logScales.indices { cloud.logScales[k] = log(0.01) } // round blobs

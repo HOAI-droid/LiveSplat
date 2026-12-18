@@ -35,6 +35,8 @@ struct SplatViewerView: View {
     @State private var sceneBox = ClipBox(min: .zero, max: .zero)
     /// What the renderer shows: the cloud, or its part inside the clip box.
     @State private var shown: GaussianCloud?
+    /// The next tap chooses the wall that exports align to.
+    @State private var pickingWall = false
 
     var body: some View {
         ZStack {
@@ -112,7 +114,8 @@ struct SplatViewerView: View {
                 // The scale correction of the Kontrollmaß applies to every export,
                 // the clip box while it is on.
                 ExportView(cloud: (notes.clip == nil ? cloud : shown ?? cloud).scaled(by: measurements.scale), title: source.title,
-                           note: notes.clip == nil ? nil : "Nur der Ausschnitt der Schnittbox wird exportiert.")
+                           note: notes.clip == nil ? nil : "Nur der Ausschnitt der Schnittbox wird exportiert.",
+                           wallNormal: notes.wallNormal)
                     .environment(\.colorScheme, .dark)
             }
         }
@@ -184,7 +187,7 @@ extension SplatViewerView {
                 if picking {
                     ProgressView().controlSize(.small)
                 }
-                Text(measureMessage ?? (pendingPoint == nil ? "Ersten Punkt antippen" : "Zweiten Punkt antippen"))
+                Text(measureMessage ?? (pickingWall ? "Wand antippen" : pendingPoint == nil ? "Ersten Punkt antippen" : "Zweiten Punkt antippen"))
                     .font(.subheadline)
                 Spacer(minLength: 0)
                 if measurements.scale != 1 {
@@ -193,6 +196,19 @@ extension SplatViewerView {
                         .foregroundStyle(.secondary)
                 }
             }
+            HStack(spacing: 8) {
+                Button(notes.wallNormal == nil ? "Wand als Achse" : "Andere Wand", systemImage: "square.split.2x1") {
+                    pickingWall.toggle()
+                    pendingPoint = nil
+                }
+                .buttonStyle(.bordered)
+                .tint(pickingWall ? Theme.measure : nil)
+                if notes.wallNormal != nil {
+                    Button("Automatisch") { notes.wallNormal = nil }
+                        .buttonStyle(.bordered)
+                }
+            }
+            .font(.footnote)
             if let last = measurements.segments.last {
                 HStack(spacing: 8) {
                     Text(MeasureOverlay.format(measurements.length(last)))
@@ -237,6 +253,18 @@ extension SplatViewerView {
                 return
             }
             measureMessage = nil
+            if pickingWall {
+                pickingWall = false
+                if let normal = SceneAlignment.wallNormal(cloud, splat: hit.splat) {
+                    notes.wallNormal = normal
+                    measureMessage = "Wand als Achse für Exporte gesetzt"
+                } else {
+                    measureMessage = "Keine Wand getroffen"
+                }
+                try? await Task.sleep(for: .seconds(1.5))
+                measureMessage = nil
+                return
+            }
             if let first = pendingPoint {
                 withAnimation(.snappy) {
                     measurements.segments.append(MeasurementSet.Segment(a: first, b: hit.point, weakest: hit.coverage))

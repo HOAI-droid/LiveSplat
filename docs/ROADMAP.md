@@ -84,11 +84,11 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 
 ### M8 Export und Werkzeuge
 - [ ] .ply (Y oben oder COLMAP), .spz, glTF mit `KHR_gaussian_splatting`, Nerfstudio-Datensatz, Quest-Preset
-  - 18.12.2026: `Export/SplatExporter.swift`, `SPZ.write` (Version 3, eigener gzip-Kompressor), `GLTFSplat` (.glb nach der ratifizierten Erweiterung), Quest-Preset mit 500 000 Splats nach Anteil am Bild; Exportfenster im Viewer mit Teilen (E46). Messung in `Bench/README.md`. **Offen:** Öffnen in SuperSplat und auf der Quest 3 prüfen, Nerfstudio-Datensatz als Datei teilen (liegt bisher nur in der Dateien-App).
+  - 18.12.2026: `Export/SplatExporter.swift`, `SPZ.write` (Version 3, eigener gzip-Kompressor), `GLTFSplat` (.glb nach der ratifizierten Erweiterung), Quest-Preset mit 500 000 Splats nach Anteil am Bild; Exportfenster im Viewer mit Teilen (E46). Messung in `Bench/README.md`. Datensatz als .zip aus der Scanliste teilen (`ZipWriter`, geprüft mit Python `zipfile`). **Offen:** Öffnen in SuperSplat und auf der Quest 3 prüfen.
 - [ ] Boden auf Y = 0, Achsausrichtung am Grundriss, Kontrollmaß
-  - 18.12.2026: Boden und Wandrichtung aus den flachen Splats geschätzt, Drehung samt SH-Koeffizienten (E46). **Offen:** ARKit-Ebenen als zweite Quelle, Wand antippen, Kontrollmaß.
+  - 18.12.2026: Boden und Wandrichtung aus den flachen Splats geschätzt, Drehung samt SH-Koeffizienten (E46). Kontrollmaß im Viewer (E47); Wand antippen im Messmodus legt die Achse für Exporte fest. **Offen:** ARKit-Ebenen als zweite Quelle.
 - [ ] Messen, Schnittbox, gespeicherte Ansichten
-  - 18.12.2026: Messen von Punkt zu Punkt und Kontrollmaß im Viewer (`Renderer/SplatPicker.swift`, E47): Treffer bei halber aufsummierter Deckkraft, Maße und Maßstab je Scan in `measurements.json`, Exporte übernehmen den korrigierten Maßstab. **Offen:** Messung an einer Referenzstrecke auf dem iPhone, Schnittbox, gespeicherte Ansichten.
+  - 18.12.2026: Messen von Punkt zu Punkt und Kontrollmaß im Viewer (`Renderer/SplatPicker.swift`, E47): Treffer bei halber aufsummierter Deckkraft, Maße und Maßstab je Scan in `measurements.json`, Exporte übernehmen den korrigierten Maßstab. Schnittbox mit Grundriss-Voreinstellung und gespeicherte Ansichten samt Schnitt in `views.json`. **Offen:** Messung an einer Referenzstrecke auf dem iPhone.
 - **Abnahme:** Dateien öffnen fehlerfrei in SuperSplat und auf der Quest 3; Messung auf der Referenzstrecke unter 1 % Abweichung.
 
 ### M9 Veröffentlichung im App Store

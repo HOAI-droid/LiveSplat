@@ -35,7 +35,8 @@ public struct SceneAlignment: Equatable, Sendable, Codable {
 
     /// Estimates the alignment from the splats themselves: flat splats give
     /// normals (axis of the smallest scale), weighted by opacity times area.
-    public static func estimate(_ cloud: GaussianCloud) -> SceneAlignment {
+    /// A `wallNormal` (from a tapped wall) replaces the automatic wall direction.
+    public static func estimate(_ cloud: GaussianCloud, wallNormal: SIMD3<Float>? = nil) -> SceneAlignment {
         guard cloud.count > 0 else { return .identity }
         var horizontal: [(y: Float, w: Float)] = []
         var c4: Double = 0, s4: Double = 0, verticalWeight: Double = 0
@@ -59,8 +60,13 @@ public struct SceneAlignment: Equatable, Sendable, Codable {
                 verticalWeight += Double(w)
             }
         }
-        let confidence = verticalWeight > 0 ? Float((c4 * c4 + s4 * s4).squareRoot() / verticalWeight) : 0
-        let yaw = confidence >= 0.2 ? Float(atan2(s4, c4) / 4) : 0
+        var confidence = verticalWeight > 0 ? Float((c4 * c4 + s4 * s4).squareRoot() / verticalWeight) : 0
+        var yaw = confidence >= 0.2 ? Float(atan2(s4, c4) / 4) : 0
+        if let n = wallNormal, abs(n.x) + abs(n.z) > 1e-6 {
+            // Turn the tapped wall's normal onto the nearest of +-X, +-Z.
+            yaw = remainder(atan2(n.z, n.x), Float.pi / 2)
+            confidence = 1
+        }
         let floor = floorHeight(horizontal)
         let groundY = floor ?? percentile(ys, 0.02)
 
@@ -77,6 +83,16 @@ public struct SceneAlignment: Equatable, Sendable, Codable {
         let center = SIMD3((percentile(xs, 0.02) + percentile(xs, 0.98)) / 2, groundY,
                            (percentile(zs, 0.02) + percentile(zs, 0.98)) / 2)
         return SceneAlignment(yaw: yaw, translation: -center, floorHeight: floor, wallConfidence: confidence)
+    }
+
+    /// Normal of a tapped wall: the splat must be flat and roughly vertical.
+    public static func wallNormal(_ cloud: GaussianCloud, splat i: Int) -> SIMD3<Float>? {
+        let s = cloud.scale(i)
+        guard s.min() < 0.5 * (s.sum() - s.min() - s.max()) else { return nil }
+        let (n, _) = normalAndArea(cloud, i)
+        guard abs(n.y) < 0.3 else { return nil }
+        let horizontal = SIMD3<Float>(n.x, 0, n.z)
+        return horizontal / (horizontal * horizontal).sum().squareRoot()
     }
 
     /// Unit normal (axis of the smallest scale) and area of the two larger axes.
@@ -298,6 +314,8 @@ public struct SplatExportOptions: Equatable, Sendable {
     public var align = true
     /// Splat budget; nil keeps all.
     public var maxSplats: Int?
+    /// Normal of a wall tapped in the viewer; replaces the automatic direction.
+    public var wallNormal: SIMD3<Float>?
 
     public init(format: SplatExportFormat = .spz, plyAxes: AxisConvention = .rdf, align: Bool = true, maxSplats: Int? = nil) {
         self.format = format
@@ -324,7 +342,7 @@ public enum SplatExporter {
         if let budget = options.maxSplats { cloud = cloud.thinned(to: budget) }
         var alignment = SceneAlignment.identity
         if options.align {
-            alignment = SceneAlignment.estimate(cloud)
+            alignment = SceneAlignment.estimate(cloud, wallNormal: options.wallNormal)
             cloud = cloud.aligned(alignment)
         }
         let data: Data = switch options.format {

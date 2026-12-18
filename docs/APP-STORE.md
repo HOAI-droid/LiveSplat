@@ -4,7 +4,9 @@ LiveSplat wird kostenlos und nicht kommerziell veröffentlicht. Die Punkte gehö
 
 Stand 18.12.2026 (M0): Die Punkte im Code sind angelegt und abgehakt, Konto, Bundle-ID und Store-Angaben fehlen noch. Fundorte: `App/Resources/Info.plist`, `App/Resources/PrivacyInfo.xcprivacy`, `App/Sources/InfoView.swift` (Lizenzseite), `Packages/LiveSplatCore/Sources/LiveSplatCore/Capture/DeviceSupport.swift` (LiDAR), `.../SplatModel/SplatBudget.swift` (Speicher), `Scripts/check-model-registry.sh` (Registry).
 
-Das Privacy Manifest nennt schon die geplanten Gründe für UserDefaults (CA92.1), freien Speicherplatz (E174.1), Dateizeitstempel (C617.1) und Zeitmessung (35F9.1). Vor der Einreichung mit dem tatsächlich genutzten Code abgleichen.
+Das Privacy Manifest nennt Gründe für UserDefaults (CA92.1), freien Speicherplatz (E174.1), Dateizeitstempel (C617.1) und Zeitmessung (35F9.1). Seit M1 genutzt: freier Speicherplatz vor dem Scan und Erstelldatum der Scans (`ScanStorage`). UserDefaults und Zeitmessung noch nicht. Vor der Einreichung mit dem tatsächlich genutzten Code abgleichen.
+
+Seit M1 ist der Dokumente-Ordner in der Dateien-App sichtbar (`UIFileSharingEnabled`, `LSSupportsOpeningDocumentsInPlace`), damit Scans auf Mac oder PC kopiert werden können.
 
 ## Konto und Rahmen
 - [ ] Mitgliedschaft im Apple Developer Program (99 € pro Jahr). Als Einzelperson erscheint der eigene Name als Verkäufer im App Store.

@@ -2,6 +2,16 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 18.12.2026 – M1 Capture-App
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E21 | Datensatz im Nerfstudio-Format: Bilder in Sensororientierung (Querformat), `transform_matrix` = ARKit-`camera.transform` unverändert, `PINHOLE` ohne Verzeichnung, Intrinsik pro Bild, Tiefe als 16-bit-PNG in Millimetern, Konfidenz als Zusatzfeld `confidence_file_path`, Startpunkte in `sparse_pc.ply` | ARKit-Kamerakoordinaten sind die OpenGL-Konvention, die Nerfstudio erwartet: keine Achsumrechnung, keine Fehlerquelle. Intrinsik pro Bild, weil sie sich mit dem Fokus leicht ändert. Splatfacto und Brush lesen das Format direkt. | Am PC die Normalisierung abschalten (siehe `Bench/README.md`), sonst gehen Maßstab und Lage verloren. Verzeichnung der Linse wird nicht korrigiert, M1 misst, ob das reicht. |
+| E22 | Fokus wird zusammen mit Belichtung und Weißabgleich nach einer Sekunde fixiert (Ergänzung zum Konzept) | Mit dem Fokus ändert sich die Brennweite (Focus Breathing). Eine feste Intrinsik ist für Training und Maßhaltigkeit wichtiger als Nachfokussieren. | Beim Bauteil-Modus aus der späteren Arbeitsdistanz starten. Falls Nahaufnahmen unscharf werden, kommt eine Fokus-Option. |
+| E23 | Keyframe-Fenster hält nur das bisher beste Bild; Unschärfe aus der Posen-Differenz zweier Bilder (Drehung und Verschiebung) mal Belichtungszeit, Grenze 2 px; Kantenmaß auf der CPU (Laplace-Varianz auf jedem 8. Pixel) | Höchstens ein ARKit-Frame im Selektor, so läuft der Kamerapuffer nie leer. Gemessen: 0,17 ms pro Bild für Kantenmaß und Auswahl bei 1920 × 1440 (Linux, x86), also kein GPU-Kernel nötig. Das Konzept sah die GPU vor. | Ohne Vorgänger-Pose kann ein Bild nie Keyframe werden. Die App zeigt „langsamer bewegen", wenn ein Fenster ganz unscharf war. Grenzwerte werden auf dem Gerät nachgemessen. |
+| E24 | Scans liegen unter Dokumente/Scans und sind in der Dateien-App sichtbar | Einfachster Weg, Datensätze auf Mac und PC zu bringen, ohne eigenen Export-Dialog. | Teilen-Funktion und Export kommen mit M8. |
+| E25 | Tiefe und Konfidenz als PNG ohne Kompression, eigener Kodierer | Keine Abhängigkeit, auf allen Plattformen testbar, jedes Werkzeug liest es. Bei 256 × 192 sind es rund 100 kB pro Karte. | Bei Speichermangel später komprimieren (Apple: ImageIO). |
+
 ## 18.12.2026 – M0 Grundgerüst
 
 | Nr. | Entscheidung | Begründung | Folge |

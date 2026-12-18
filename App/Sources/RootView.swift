@@ -10,7 +10,7 @@ struct RootView: View {
             Group {
                 switch support {
                 case .supported:
-                    ScanPlaceholderView()
+                    ScanHomeView()
                 case .noLiDAR, .noWorldTracking, .unsupportedPlatform:
                     UnsupportedDeviceView(status: support)
                 }
@@ -24,17 +24,6 @@ struct RootView: View {
             .sheet(isPresented: $showingInfo) {
                 InfoView()
             }
-        }
-    }
-}
-
-/// Stand-in until the capture flow of M1 exists.
-struct ScanPlaceholderView: View {
-    var body: some View {
-        ContentUnavailableView {
-            Label("Bereit zum Scannen", systemImage: "camera.metering.matrix")
-        } description: {
-            Text("Dieses Gerät hat einen LiDAR-Sensor. Die Scan-Funktion folgt in einer der nächsten Versionen.")
         }
     }
 }

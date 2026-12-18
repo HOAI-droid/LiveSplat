@@ -10,10 +10,14 @@ usage:
   livesplat-bench eval --dataset <dir> --renders <method-dir> [--holdout-every 8] [--out <dir>]
   livesplat-bench run [--data Bench/data] [--renders Bench/results/raw] [--holdout-every 8] [--out <dir>]
   livesplat-bench selftest
+  livesplat-bench inspect --dataset <scan-dir>
+  livesplat-bench overlay --dataset <scan-dir> --frame <n> --out <file.png>
 
 eval      one method on one dataset
 run       every method folder <renders>/<dataset>/<method> for every dataset in <data>
 selftest  synthetic dataset, checks the pipeline end to end
+inspect   checks a scan from the capture app (completeness, spacing, blur)
+overlay   LiDAR depth over the color image of one keyframe (registration check)
 """
 
 func fail(_ message: String) -> Never {
@@ -109,6 +113,25 @@ do {
             fail("self test failed")
         }
         print("self test passed (offset PSNR \(String(format: "%.2f", offset.meanPSNR)) dB, expected \(String(format: "%.2f", expectedOffsetPSNR)) dB)")
+
+    case "inspect":
+        guard let path = options["dataset"] else { fail(usage) }
+        let report = try CaptureInspection.inspect(directory(path))
+        print(report.text())
+        if !report.problems.isEmpty { exit(2) }
+
+    case "overlay":
+        guard let path = options["dataset"], let frameText = options["frame"], let index = Int(frameText),
+              let out = options["out"] else { fail(usage) }
+        let root = directory(path)
+        let name = String(format: "frame_%05d", index)
+        let images = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("images").path)
+        guard let imageFile = images.first(where: { $0.hasPrefix(name + ".") }) else { fail("no image \(name) in \(root.path)/images") }
+        let image = try RGBImage.load(contentsOf: root.appendingPathComponent("images/\(imageFile)"))
+        let depth = try StoredPNGReader.gray16(Data(contentsOf: root.appendingPathComponent("depth/\(name).png")))
+        let pixels = DepthOverlay.render(image: image, depthMillimeters: depth)
+        try PNGEncoder.rgb8(width: image.width, height: image.height, pixels: pixels).write(to: URL(fileURLWithPath: out))
+        print("written: \(out)")
 
     default:
         fail(usage)

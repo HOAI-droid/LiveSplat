@@ -4,7 +4,7 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 
 ## Aktueller Stand
 
-- 18.12.2026: M0 in Arbeit. Grundgerüst, Modell-Registry und Benchmark stehen (Tests grün unter Linux). **Offen in M0:** erster Xcode-Build auf dem Mac, Bundle-ID, drei Referenzscans, Desktop-Referenzen. Danach M1, siehe [`docs/ROADMAP.md`](docs/ROADMAP.md).
+- 18.12.2026: M0 und M1 in Arbeit. Code für Grundgerüst, Modell-Registry, Benchmark und Aufnahme (ARKit, Keyframes, Nerfstudio-Export) steht, Tests grün unter Linux. **Offen:** erster Xcode-Build und Test auf dem iPhone, Bundle-ID, Referenzscans, Desktop-Referenzen, Messungen der M1-Abnahme (Anleitung in `Bench/README.md`). Danach M2, siehe [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -50,6 +50,7 @@ cd Bench && swift test
 # Benchmark
 cd Bench && swift run -c release livesplat-bench selftest
 cd Bench && swift run -c release livesplat-bench run --data data --renders results/raw --out results
+cd Bench && swift run -c release livesplat-bench inspect --dataset <scan>
 # Xcode-Projekt nach Änderungen an project.yml neu erzeugen (E16)
 xcodegen
 # Registry-Prüfung von Hand (läuft sonst als Build-Phase)
@@ -79,7 +80,7 @@ Research/            Paper-Entwurf, Abbildungen, Ergebnistabellen
 docs/                Konzept, Roadmap, Entscheidungen, App Store
 ```
 
-Ordner wie `Capture/`, `Depth/`, `Trainer/` entstehen mit dem ersten Code des jeweiligen Meilensteins.
+Plattformunabhängige Logik (Keyframes, Export, Mathematik) bleibt frei von ARKit und `simd`, damit sie unter Linux testbar ist; ARKit-Code steht in `#if os(iOS) && canImport(ARKit)`. Ordner wie `Depth/`, `Trainer/` entstehen mit dem ersten Code des jeweiligen Meilensteins.
 
 ## Neue Code-Abhängigkeit oder neues Modell
 

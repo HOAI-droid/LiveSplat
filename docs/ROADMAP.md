@@ -2,7 +2,7 @@
 
 Laufende Checkliste. Erledigte Punkte werden abgehakt, Messergebnisse kommen mit Datum in die Spalte oder unter den Punkt. Hintergrund zu jedem Schritt steht in [`KONZEPT.md`](KONZEPT.md).
 
-Stand: 18.12.2026 – M0 in Arbeit: Grundgerüst, Registry und Benchmark stehen; Mac-Build, Referenzscans und Desktop-Referenzen fehlen.
+Stand: 18.12.2026 – M0 und M1 in Arbeit. Code für Grundgerüst, Registry, Benchmark und Aufnahme steht; offen sind alle Schritte auf Mac, iPhone und RTX-PC.
 
 ## Phase 1: Live-Scans mit LiDAR (iPhone 16 Pro)
 
@@ -21,9 +21,13 @@ Stand: 18.12.2026 – M0 in Arbeit: Grundgerüst, Registry und Benchmark stehen;
 
 ### M1 Capture-App
 - [ ] ARKit-Session mit `sceneDepth` und Konfidenz, Belichtung und Weißabgleich fixieren
+  - 18.12.2026: `ARCaptureSession` und Scan-Oberfläche geschrieben, fixiert auch den Fokus (E22). **Offen:** Build und Test auf dem iPhone.
 - [ ] Keyframe-Auswahl (5 cm / 5°, schärfstes von 8 Bildern, Unschärfe aus Drehrate)
+  - 18.12.2026: `KeyframeSelector` mit Unschärfeschätzung und Kantenmaß, in Simulation getestet. 0,17 ms pro Bild (E23). **Offen:** Grenzwerte auf dem Gerät prüfen.
 - [ ] Export als Nerfstudio-Datensatz (transforms.json, Bilder, Tiefe, Konfidenz, Startpunkte)
+  - 18.12.2026: `NerfstudioDatasetWriter` und Startpunkte (E21, E25); PNG und PLY gegen unabhängige Decoder geprüft. `livesplat-bench inspect` und `overlay` zur Kontrolle. **Offen:** Training am PC mit einem echten Scan.
 - [ ] Vergleich 1440p gegen 4K-Format
+  - Videoformat in der App wählbar. **Offen:** Messung mit `livesplat-bench`.
 - **Abnahme:** Datensatz trainiert am PC fehlerfrei; Tiefe und Bild unter 1 Pixel Versatz; Maßband-Test unter 1 % auf 5 m.
 
 ### M2 Viewer

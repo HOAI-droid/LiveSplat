@@ -1,0 +1,400 @@
+// ARKit capture for phase 1 (M1): runs world tracking with LiDAR scene depth,
+// fixes exposure, white balance and focus after one second of automatic
+// adjustment, picks keyframes and writes them as a Nerfstudio dataset.
+//
+// Threads: ARKit delivers frames on `frameQueue`, where the keyframe decision
+// runs (budget below 1 ms). Encoding and file writes run on `ioQueue`. At most
+// one frame is held by the selector and at most `maxPendingWrites` by the
+// writer, so ARKit's frame pool is never exhausted.
+
+#if os(iOS) && canImport(ARKit)
+import ARKit
+import AVFoundation
+import CoreImage
+import Foundation
+import ImageIO
+
+public enum TrackingQuality: Equatable, Sendable {
+    case normal
+    case initializing
+    case excessiveMotion
+    case insufficientFeatures
+    case relocalizing
+    case notAvailable
+}
+
+public struct CaptureStatus: Equatable, Sendable {
+    public enum Phase: Equatable, Sendable {
+        case idle
+        /// Automatic exposure is settling (first second).
+        case warmingUp
+        case recording
+        case finishing
+        case finished(URL)
+        case failed(String)
+    }
+
+    public var phase: Phase = .idle
+    public var tracking: TrackingQuality = .initializing
+    public var keyframes = 0
+    public var exposureLocked = false
+    /// Windows in which every frame was too blurred ("slower" hint).
+    public var blurryWindows = 0
+    /// Keyframes skipped because writing fell behind.
+    public var droppedKeyframes = 0
+    public var startPoints = 0
+
+    public init() {}
+}
+
+public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sendable {
+    public let session = ARSession()
+    public static let maxPendingWrites = 2
+    public static let warmUpSeconds: Double = 1
+
+    private let frameQueue = DispatchQueue(label: "livesplat.capture.frames", qos: .userInteractive)
+    private let ioQueue = DispatchQueue(label: "livesplat.capture.io", qos: .userInitiated)
+    private let onStatus: @Sendable (CaptureStatus) -> Void
+
+    // Confined to frameQueue.
+    private var status = CaptureStatus()
+    private var selector = KeyframeSelector<FrameBox>()
+    private var firstTimestamp: Double?
+    private var pendingWrites = 0
+    private var cachedSceneDepth: Float?
+    private var frameCounter = 0
+
+    // Confined to ioQueue.
+    private var writer: NerfstudioDatasetWriter?
+    private var startPoints = StartPointCloud()
+    private var mode: ScanMode = .room
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
+
+    /// - Parameter onStatus: called on a background queue whenever the status changes.
+    public init(onStatus: @escaping @Sendable (CaptureStatus) -> Void) {
+        self.onStatus = onStatus
+        super.init()
+        session.delegate = self
+        session.delegateQueue = frameQueue
+    }
+
+    public static var isSupported: Bool {
+        ARWorldTrackingConfiguration.isSupported
+            && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
+    }
+
+    public static func videoFormat(for quality: CaptureQuality) -> ARConfiguration.VideoFormat? {
+        switch quality {
+        case .detail4K:
+            return ARWorldTrackingConfiguration.recommendedVideoFormatFor4KResolution
+        case .standard1440p:
+            return ARWorldTrackingConfiguration.supportedVideoFormats
+                .filter { $0.imageResolution.width == 1920 && $0.imageResolution.height == 1440 }
+                .max { $0.framesPerSecond < $1.framesPerSecond }
+        }
+    }
+
+    /// Starts a new scan into `directory`.
+    public func start(mode: ScanMode, quality: CaptureQuality, directory: URL, appVersion: String, policy: KeyframePolicy = KeyframePolicy()) throws {
+        let metadata = CaptureMetadata(
+            appVersion: appVersion,
+            device: DeviceInfo.modelIdentifier,
+            mode: mode,
+            quality: quality,
+            startedAt: Date(),
+            policy: policy
+        )
+        let writer = try NerfstudioDatasetWriter(directory: directory, metadata: metadata)
+
+        let configuration = ARWorldTrackingConfiguration()
+        configuration.frameSemantics = [.sceneDepth]
+        if let format = Self.videoFormat(for: quality) {
+            configuration.videoFormat = format
+        }
+        configuration.isAutoFocusEnabled = true // locked after the warm-up
+        configuration.environmentTexturing = .none
+        configuration.planeDetection = []
+
+        ioQueue.sync {
+            self.writer = writer
+            self.startPoints = StartPointCloud()
+            self.mode = mode
+        }
+        frameQueue.sync {
+            status = CaptureStatus()
+            status.phase = .warmingUp
+            selector = KeyframeSelector(policy: policy)
+            firstTimestamp = nil
+            pendingWrites = 0
+            cachedSceneDepth = nil
+            frameCounter = 0
+            publish()
+        }
+        session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+    }
+
+    /// Ends the scan; the status turns `.finished` once all files are written.
+    public func stop() {
+        frameQueue.async { [self] in
+            guard status.phase == .recording || status.phase == .warmingUp else { return }
+            if let last = selector.flush() {
+                enqueue(last)
+            }
+            status.phase = .finishing
+            publish()
+            session.pause()
+            ioQueue.async { [self] in
+                let result: CaptureStatus.Phase
+                do {
+                    guard let writer else { throw NerfstudioDatasetWriter.WriterError.noFrames }
+                    let url = try writer.finish(startPoints: startPoints.points)
+                    result = .finished(url.deletingLastPathComponent())
+                } catch {
+                    result = .failed(String(describing: error))
+                }
+                writer = nil
+                frameQueue.async { [self] in
+                    status.phase = result
+                    publish()
+                }
+            }
+        }
+    }
+
+    // MARK: ARSessionDelegate (frameQueue)
+
+    public func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        let tracking = Self.quality(frame.camera.trackingState)
+        if tracking != status.tracking {
+            status.tracking = tracking
+            publish()
+        }
+        switch status.phase {
+        case .warmingUp:
+            let first = firstTimestamp ?? frame.timestamp
+            firstTimestamp = first
+            if frame.timestamp - first >= Self.warmUpSeconds, tracking == .normal {
+                lockCamera()
+                status.phase = .recording
+                publish()
+            }
+            return
+        case .recording:
+            break
+        default:
+            return
+        }
+
+        frameCounter += 1
+        if frameCounter % 6 == 1, let depth = frame.sceneDepth?.depthMap {
+            cachedSceneDepth = FrameConverter.depthMap(depth).sparseMedian()
+        }
+        let camera = frame.camera
+        let sample = FrameSample(
+            timestamp: frame.timestamp,
+            pose: Pose(camera.transform),
+            focalLengthPixels: camera.intrinsics.columns.0.x,
+            exposureDuration: camera.exposureDuration,
+            sceneDepth: cachedSceneDepth,
+            sharpness: FrameConverter.sharpness(frame.capturedImage),
+            trackingNormal: tracking == .normal
+        )
+        let blurryBefore = selector.blurryWindows
+        if let keyframe = selector.process(sample, payload: FrameBox(frame)) {
+            enqueue(keyframe)
+        }
+        if selector.blurryWindows != blurryBefore {
+            status.blurryWindows = selector.blurryWindows
+            publish()
+        }
+    }
+
+    public func session(_ session: ARSession, didFailWithError error: any Error) {
+        status.phase = .failed(error.localizedDescription)
+        publish()
+    }
+
+    // MARK: Private
+
+    private func enqueue(_ keyframe: SelectedKeyframe<FrameBox>) {
+        guard pendingWrites < Self.maxPendingWrites else {
+            status.droppedKeyframes += 1
+            publish()
+            return
+        }
+        pendingWrites += 1
+        status.keyframes += 1
+        publish()
+        ioQueue.async { [self] in
+            let added = write(keyframe)
+            frameQueue.async { [self] in
+                pendingWrites -= 1
+                status.startPoints += added
+                publish()
+            }
+        }
+    }
+
+    /// Converts and writes one keyframe (ioQueue). Returns the number of new start points.
+    private func write(_ keyframe: SelectedKeyframe<FrameBox>) -> Int {
+        guard let writer else { return 0 }
+        let frame = keyframe.payload.frame
+        let image = frame.capturedImage
+        let intrinsics = CameraIntrinsics(
+            frame.camera.intrinsics,
+            width: CVPixelBufferGetWidth(image),
+            height: CVPixelBufferGetHeight(image)
+        )
+        guard let jpeg = FrameConverter.jpeg(image, context: ciContext) else { return 0 }
+        let depth = frame.sceneDepth.map { FrameConverter.depthMap($0.depthMap) }
+        let confidence = frame.sceneDepth?.confidenceMap.map { FrameConverter.confidenceMap($0) }
+        let record = KeyframeRecord(
+            index: keyframe.index,
+            timestamp: frame.timestamp,
+            cameraToWorld: keyframe.sample.pose,
+            intrinsics: intrinsics,
+            image: jpeg,
+            depth: depth,
+            confidence: confidence,
+            blurPixels: keyframe.blurPixels,
+            sharpness: keyframe.sample.sharpness
+        )
+        do {
+            try writer.add(record)
+        } catch {
+            return 0
+        }
+        guard var depth else { return 0 }
+        let maxDepth = mode.maxDepthMeters
+        depth.meters = depth.meters.map { $0 <= maxDepth ? $0 : 0 }
+        return FrameConverter.withColorSampler(image) { sample in
+            startPoints.add(depth: depth, confidence: confidence, intrinsics: intrinsics, cameraToWorld: keyframe.sample.pose, color: sample)
+        } ?? 0
+    }
+
+    /// Fixes exposure, white balance and focus at their current values.
+    private func lockCamera() {
+        guard let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else { return }
+        do {
+            try device.lockForConfiguration()
+        } catch {
+            return
+        }
+        if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
+        if device.isWhiteBalanceModeSupported(.locked) { device.whiteBalanceMode = .locked }
+        if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
+        let exposure = device.exposureDuration.seconds
+        let iso = device.iso
+        let raw = device.deviceWhiteBalanceGains
+        let gains = [raw.redGain, raw.greenGain, raw.blueGain]
+        device.unlockForConfiguration()
+
+        status.exposureLocked = true
+        ioQueue.async { [self] in
+            writer?.metadata.exposureDurationSeconds = exposure
+            writer?.metadata.iso = iso
+            writer?.metadata.whiteBalanceGains = gains
+        }
+    }
+
+    private func publish() {
+        onStatus(status)
+    }
+
+    private static func quality(_ state: ARCamera.TrackingState) -> TrackingQuality {
+        switch state {
+        case .normal: return .normal
+        case .notAvailable: return .notAvailable
+        case .limited(let reason):
+            switch reason {
+            case .initializing: return .initializing
+            case .excessiveMotion: return .excessiveMotion
+            case .insufficientFeatures: return .insufficientFeatures
+            case .relocalizing: return .relocalizing
+            @unknown default: return .insufficientFeatures
+            }
+        }
+    }
+}
+
+/// ARFrame is not Sendable; it is only ever touched by one queue at a time.
+struct FrameBox: @unchecked Sendable {
+    let frame: ARFrame
+    init(_ frame: ARFrame) { self.frame = frame }
+}
+
+/// Copies and converts ARKit pixel buffers.
+enum FrameConverter {
+    static func jpeg(_ buffer: CVPixelBuffer, context: CIContext, quality: Double = 0.95) -> Data? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let key = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        return context.jpegRepresentation(of: CIImage(cvPixelBuffer: buffer), colorSpace: space, options: [key: quality])
+    }
+
+    static func depthMap(_ buffer: CVPixelBuffer) -> DepthMap {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        var meters = [Float](repeating: 0, count: width * height)
+        if let base = CVPixelBufferGetBaseAddress(buffer) {
+            for y in 0..<height {
+                let row = base.advanced(by: y * bytesPerRow).assumingMemoryBound(to: Float32.self)
+                for x in 0..<width { meters[y * width + x] = row[x] }
+            }
+        }
+        return DepthMap(width: width, height: height, meters: meters)
+    }
+
+    static func confidenceMap(_ buffer: CVPixelBuffer) -> ConfidenceMap {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        var values = [UInt8](repeating: 0, count: width * height)
+        if let base = CVPixelBufferGetBaseAddress(buffer) {
+            for y in 0..<height {
+                let row = base.advanced(by: y * bytesPerRow).assumingMemoryBound(to: UInt8.self)
+                for x in 0..<width { values[y * width + x] = row[x] }
+            }
+        }
+        return ConfidenceMap(width: width, height: height, values: values)
+    }
+
+    /// Edge score of the luma plane, about 240 samples per row.
+    static func sharpness(_ buffer: CVPixelBuffer) -> Float? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard CVPixelBufferGetPlaneCount(buffer) >= 2,
+              let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return nil }
+        let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
+        let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        let luma = UnsafeBufferPointer(start: base.assumingMemoryBound(to: UInt8.self), count: bytesPerRow * height)
+        return Sharpness.laplacianVariance(luma: luma, width: width, height: height, bytesPerRow: bytesPerRow, step: max(4, width / 240))
+    }
+
+    /// Calls `body` with an RGB lookup into the bi-planar YCbCr image.
+    static func withColorSampler<R>(_ buffer: CVPixelBuffer, _ body: ((Float, Float) -> SIMD3<UInt8>) -> R) -> R? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard CVPixelBufferGetPlaneCount(buffer) >= 2,
+              let yBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
+              let cBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) else { return nil }
+        let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
+        let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        let yRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        let cRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+        let yPlane = yBase.assumingMemoryBound(to: UInt8.self)
+        let cPlane = cBase.assumingMemoryBound(to: UInt8.self)
+        return body { u, v in
+            let x = min(max(Int(u), 0), width - 1)
+            let y = min(max(Int(v), 0), height - 1)
+            let c = (y / 2) * cRow + (x / 2) * 2
+            return YCbCr.toRGB(y: yPlane[y * yRow + x], cb: cPlane[c], cr: cPlane[c + 1])
+        }
+    }
+}
+#endif

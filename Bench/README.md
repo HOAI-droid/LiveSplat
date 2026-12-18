@@ -11,6 +11,13 @@ swift run -c release livesplat-bench run --data data --renders results/raw --out
 swift run -c release livesplat-bench eval --dataset data/raum --renders results/raw/raum/gsplat-30k
 ```
 
+Für Scans aus der App:
+
+```bash
+swift run -c release livesplat-bench inspect --dataset ~/Scans/2026-12-20_14-03-11_room
+swift run -c release livesplat-bench overlay --dataset ~/Scans/2026-12-20_14-03-11_room --frame 12 --out overlay.png
+```
+
 `run` wertet jede Methode unter `results/raw/<datensatz>/<methode>/` für jeden Datensatz in `data/` aus und gibt eine Markdown-Tabelle aus (für PR-Beschreibungen). Mit `--out` landen Tabelle und JSON mit Datum im Ordner.
 
 ## Ablage
@@ -48,3 +55,20 @@ Bench/results/<datum>.md|.json     Ergebnistabellen (im Git)
 - **LPIPS** fehlt noch. Es braucht ein Netz und kommt mit dem ersten Paper-Vergleich (F6).
 
 Bildformate: PNG, JPEG, HEIC und TIFF auf macOS und iOS, binäres PPM überall (Linux nur PPM, für die Tests).
+
+## Scans der App
+
+Ein Scan ist ein Nerfstudio-Datensatz (Aufbau in `Packages/LiveSplatCore/Sources/LiveSplatCore/Export/NerfstudioDatasetWriter.swift`, Entscheidung E21). Die Werte sind metrisch, Y zeigt nach oben. Damit das so bleibt, beim Training mit Nerfstudio die Normalisierung abschalten:
+
+```bash
+ns-train splatfacto --data <scan> nerfstudio-data \
+  --auto-scale-poses False --center-method none --orientation-method none --load-3D-points True
+```
+
+### Prüfschritte für die M1-Abnahme
+
+1. **Vollständigkeit:** `inspect` meldet „in Ordnung" (alle Dateien da, jede Aufnahme mit Tiefe, Belichtung fixiert, Startpunkte vorhanden). Abstand und Unschärfe der Keyframes stehen in der Ausgabe.
+2. **Training am PC:** Der Datensatz trainiert in splatfacto oder Brush ohne Fehler. Dabei die Testbilder auslassen (jedes 8. Bild), Renderings unter `results/raw/<scan>/<methode>/` ablegen, dann `run`.
+3. **Deckung Tiefe/Bild:** `overlay` legt die LiDAR-Tiefe über das Farbbild. Farbsäume an Kanten zeigen einen Versatz. Das reicht für grobe Fehler; für das Kriterium „unter 1 Pixel" fehlt noch eine automatische Kantenmessung.
+4. **Maßband-Test:** Eine bekannte Strecke von etwa 5 m scannen, `sparse_pc.ply` in CloudCompare oder Blender öffnen und die Strecke zwischen zwei Punkten messen. Ziel: unter 1 % Abweichung.
+5. **1440p gegen 4K:** Denselben Bauteil-Scan in beiden Formaten aufnehmen, gleich trainieren, mit `run` vergleichen.

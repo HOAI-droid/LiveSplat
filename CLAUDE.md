@@ -15,6 +15,7 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Meilensteine M0–M9 und F1–F8 mit Abnahmekriterien, wird abgehakt |
 | [`docs/ENTSCHEIDUNGEN.md`](docs/ENTSCHEIDUNGEN.md) | Entscheidungen mit Begründung, neue oben anfügen |
 | [`docs/APP-STORE.md`](docs/APP-STORE.md) | Anforderungen für die Veröffentlichung |
+| [`docs/STORE-TEXTE.md`](docs/STORE-TEXTE.md) | Texte und Fragebögen für App Store Connect, dazu `datenschutz.md` und `support.md` für GitHub Pages |
 | [`THIRD_PARTY.md`](THIRD_PARTY.md) | alle Abhängigkeiten, Modelle, Datensätze mit Lizenz und Build-Freigabe |
 
 ## Hardware

@@ -20,10 +20,10 @@ Seit M1 ist der Dokumente-Ordner in der Dateien-App sichtbar (`UIFileSharingEnab
 
 ## Datenschutz
 - [x] `NSCameraUsageDescription` im Info.plist (ARKit nutzt die Kamera).
-- [ ] Falls Exporte in die Fotomediathek gehen: `NSPhotoLibraryAddUsageDescription`.
+- [x] Exporte gehen über das Teilen-Menü, nicht direkt in die Fotomediathek. `NSPhotoLibraryAddUsageDescription` wird deshalb nicht gebraucht.
 - [x] Privacy Manifest `PrivacyInfo.xcprivacy` mit den Gründen für genutzte „Required Reason APIs" (z. B. freier Speicherplatz, Dateizeitstempel, UserDefaults).
 - [ ] App-Datenschutzangaben in App Store Connect: alles läuft lokal, ohne Analyse-Tools → „Keine Daten erfasst".
-- [ ] Datenschutzerklärung als URL (z. B. GitHub Pages).
+- [ ] Datenschutzerklärung als URL: Text steht in [`datenschutz.md`](datenschutz.md), Hilfe in [`support.md`](support.md). Offen: Name und Kontaktadresse eintragen, GitHub Pages einschalten (Settings › Pages › Branch `main`, Ordner `/docs`).
 
 ## Lizenzen
 - [ ] Nur Bausteine mit Freigabe „App Store" aus [`THIRD_PARTY.md`](../THIRD_PARTY.md) im Release-Build.
@@ -32,7 +32,7 @@ Seit M1 ist der Dokumente-Ordner in der Dateien-App sichtbar (`UIFileSharingEnab
 
 ## Einreichung
 - [x] Exportkonformität: `ITSAppUsesNonExemptEncryption = NO`, solange keine eigene Verschlüsselung genutzt wird.
-- [ ] Altersfreigabe-Fragebogen, Kategorie (z. B. Foto und Video oder Produktivität).
-- [ ] Screenshots, Beschreibung, Support-URL.
+- [ ] Altersfreigabe-Fragebogen (Vorschlag 4+), Kategorie Foto und Video. Antworten in [`STORE-TEXTE.md`](STORE-TEXTE.md).
+- [ ] Screenshots, Beschreibung, Support-URL. Texte auf Deutsch und Englisch in [`STORE-TEXTE.md`](STORE-TEXTE.md), Screenshots fehlen noch.
 - [ ] Größe des App-Pakets prüfen; größere Modelle bei Bedarf über Background Assets nachladen.
 - [ ] TestFlight-Betatest vor der Einreichung.

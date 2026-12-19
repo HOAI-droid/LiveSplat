@@ -172,16 +172,31 @@ do {
             frames = try InstantBench.loadScan(directory(path), limit: count)
             source = directory(path).lastPathComponent
         } else {
-            frames = SyntheticRoom.frames(count: count ?? 120)
-            source = "synthetischer Raum (\(frames.count) Bilder)"
+            let mixed = options["edges"] == "mixed"
+            // Mixed LiDAR edges need silhouettes: the room gets a cabinet.
+            let exact = SyntheticRoom.frames(count: count ?? 120, cabinet: mixed || options["cabinet"] == "1")
+            frames = mixed ? SyntheticRoom.mixEdges(exact) : exact
+            source = "synthetischer Raum (\(frames.count) Bilder\(mixed ? ", Schrank, LiDAR-Kanten gemischt" : options["cabinet"] == "1" ? ", Schrank" : ""))"
         }
+        // Edge filter on by default, as in the app (E59); --edge-filter 0 turns it off.
+        var edgeParameters = DepthEdgeFilter.Parameters()
+        if let v = options["edge-share"].flatMap(Float.init) { edgeParameters.flyingShare = v }
+        if let v = options["edge-confidence"].flatMap(UInt8.init) { edgeParameters.minEdgeConfidence = v }
+        if let v = options["edge-jump"].flatMap(Float.init) { edgeParameters.jumpRelative = v }
+        let edgeFilter: DepthEdgeFilter? = options["edge-filter"] == "0" ? nil : DepthEdgeFilter(parameters: edgeParameters)
         var parameters = InstantSplatter.Parameters()
         if let v = options["sigma"].flatMap(Float.init) { parameters.sigmaFactor = v }
         if let v = options["opacity"].flatMap(Float.init) { parameters.initialOpacity = v }
         if let v = options["min-tile"].flatMap(Int.init) { parameters.minTile = v }
         if let v = options["lift"].flatMap(Float.init) { parameters.detailLift = v }
-        let (result, cloud) = InstantBench.run(frames: frames, source: source, holdoutEvery: holdoutEvery, parameters: parameters)
+        let (result, cloud) = InstantBench.run(frames: frames, source: source, holdoutEvery: holdoutEvery, parameters: parameters,
+                                               edgeFilter: edgeFilter)
         print(result.markdown(platform: BenchReport.currentPlatform()))
+        if options["dataset"] == nil {
+            let cabinet = options["edges"] == "mixed" || options["cabinet"] == "1"
+            print("Splats mehr als 3 cm neben einer Fläche: \(SyntheticRoom.offSurface(cloud, cabinet: cabinet))")
+        }
+        print("Kantenfilter: \(edgeFilter == nil ? "aus" : "an")")
         print(String(format: "Parameter: sigma %.2f, Deckkraft %.2f, kleinste Kachel %d px, Anhebung %.4f",
                      parameters.sigmaFactor, parameters.initialOpacity, parameters.minTile, parameters.detailLift))
         if let out = options["out"] {

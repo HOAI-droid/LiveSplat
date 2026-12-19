@@ -83,6 +83,7 @@ public final class LiveInstantSplats: @unchecked Sendable {
     private var skipped = 0
     // Confined to `queue`.
     private let depthBackend: DepthBackend
+    private let edgeFilter: DepthEdgeFilter?
     private var splatter: InstantSplatter
     private var keyframes = 0
     private let training: Training?
@@ -100,11 +101,13 @@ public final class LiveInstantSplats: @unchecked Sendable {
     public init(maxDepth: Float = .infinity, maxSplats: Int = 2_000_000,
                 parameters: InstantSplatter.Parameters = .init(),
                 training: Training? = nil, colorPasses: Int = 0, depth: DepthBackend? = nil,
+                edgeFilter: DepthEdgeFilter? = DepthEdgeFilter(),
                 onUpdate: @escaping @Sendable (Snapshot) -> Void) {
         let depthParameters = Self.depthParameters(maxDepth: maxDepth)
         var parameters = parameters
         parameters.maxSplats = maxSplats
         self.depthBackend = depth ?? .cpu(parameters: depthParameters)
+        self.edgeFilter = edgeFilter
         self.splatter = InstantSplatter(parameters: parameters)
         self.training = training
         self.colorPasses = colorPasses
@@ -174,7 +177,9 @@ public final class LiveInstantSplats: @unchecked Sendable {
     private func process(_ input: Input) {
         let start = ContinuousClock.now
         if let trainer { splatter.replaceCloud(trainer.cloud) }
-        let dense = depthBackend.upsample(input.depth, input.confidence, input.color.luma)
+        // Flying pixels at silhouettes would become floating disks (E59).
+        let raw = edgeFilter?.apply(input.depth, confidence: input.confidence).0 ?? input.depth
+        let dense = depthBackend.upsample(raw, input.confidence, input.color.luma)
         let report = splatter.add(InstantKeyframe(color: input.color, depth: dense, intrinsics: input.intrinsics, cameraToWorld: input.cameraToWorld))
         keyframes += 1
         let view = TrainingView(image: input.color, camera: RenderCamera(pose: input.cameraToWorld, intrinsics: input.intrinsics, near: 0.05))

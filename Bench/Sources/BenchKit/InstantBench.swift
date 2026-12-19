@@ -32,6 +32,7 @@ public struct InstantBench: Sendable {
         public var splatsAfterFirst: Int
         public var carved: Int
         public var pruned: Int
+        public var edgeRemoved: Int = 0
         public var psnr: Double?
         public var coverage: Double?
         public var peakMemoryBytes: UInt64?
@@ -47,6 +48,7 @@ public struct InstantBench: Sendable {
                 ("Splats setzen pro Keyframe (Median / Max)", String(format: "%.1f / %.1f ms", median(splatMs), splatMs.max() ?? 0)),
                 ("Splats am Ende", "\(splats)"),
                 ("Freiraum: gesenkt / entfernt", "\(carved) / \(pruned)"),
+                ("Kantenfilter: entfernte Tiefenwerte", "\(edgeRemoved)"),
                 ("PSNR zurückgehaltene Ansichten", psnr.map { String(format: "%.2f dB", $0) } ?? "–"),
                 ("Abdeckung zurückgehaltene Ansichten", coverage.map { String(format: "%.1f %%", $0 * 100) } ?? "–"),
                 ("Spitzenspeicher", peakMemoryBytes.map { String(format: "%.0f MB", Double($0) / 1_048_576) } ?? "–"),
@@ -61,7 +63,8 @@ public struct InstantBench: Sendable {
     // MARK: Running
 
     public static func run(frames: [Frame], source: String, holdoutEvery: Int = 8, workingWidth: Int = 480,
-                           parameters: InstantSplatter.Parameters = .init(), maxDepth: Float = .infinity) -> (Result, GaussianCloud) {
+                           parameters: InstantSplatter.Parameters = .init(), maxDepth: Float = .infinity,
+                           edgeFilter: DepthEdgeFilter? = nil) -> (Result, GaussianCloud) {
         precondition(!frames.isEmpty)
         var upsampler = DepthUpsampler()
         upsampler.parameters.maxDepth = maxDepth
@@ -69,7 +72,7 @@ public struct InstantBench: Sendable {
         var upsampleMs: [Double] = [], splatMs: [Double] = []
         var first: Double?
         var afterFirst = 0
-        var carved = 0, pruned = 0
+        var carved = 0, pruned = 0, edgeRemoved = 0
         var heldOut: [(Frame, ColorImage, CameraIntrinsics)] = []
         var working = (0, 0)
 
@@ -83,7 +86,13 @@ public struct InstantBench: Sendable {
                 heldOut.append((frame, color, k))
                 continue
             }
-            let dense = upsampler.upsample(depth: frame.depth, confidence: frame.confidence, guide: color.luma)
+            var raw = frame.depth
+            if let edgeFilter {
+                let (filtered, r) = edgeFilter.apply(frame.depth, confidence: frame.confidence)
+                raw = filtered
+                edgeRemoved += r.removed
+            }
+            let dense = upsampler.upsample(depth: raw, confidence: frame.confidence, guide: color.luma)
             let mid = ContinuousClock.now
             let report = splatter.add(InstantKeyframe(color: color, depth: dense, intrinsics: k, cameraToWorld: frame.pose))
             let end = ContinuousClock.now
@@ -135,7 +144,9 @@ public struct InstantBench: Sendable {
             coverage: heldOut.isEmpty ? nil : coverageSum / Double(heldOut.count),
             peakMemoryBytes: MemoryFootprint.sample()?.peakBytes
         )
-        return (result, splatter.cloud)
+        var withEdges = result
+        withEdges.edgeRemoved = edgeRemoved
+        return (withEdges, splatter.cloud)
     }
 
     public static func milliseconds(_ d: Duration) -> Double {
@@ -205,11 +216,13 @@ public enum SyntheticRoom {
 
     static let room = Box(lo: [-2.5, 0, -2], hi: [2.5, 2.6, 2], inside: true)
     static let table = Box(lo: [-0.6, 0, -0.4], hi: [0.6, 0.75, 0.4], inside: false)
+    /// Optional cabinet in front of a wall: silhouettes with depth jumps (edge filter, E59).
+    static let cabinet = Box(lo: [1.7, 0, -0.3], hi: [2.1, 1.2, 0.3], inside: false)
 
     /// Distance along the ray to the nearest surface and the point there.
-    static func hit(origin: SIMD3<Float>, direction: SIMD3<Float>) -> (Float, SIMD3<Float>)? {
+    static func hit(origin: SIMD3<Float>, direction: SIMD3<Float>, cabinet withCabinet: Bool = false) -> (Float, SIMD3<Float>)? {
         var best: Float = .infinity
-        for box in [room, table] {
+        for box in withCabinet ? [room, table, cabinet] : [room, table] {
             var tNear: Float = -.infinity, tFar: Float = .infinity
             for a in 0..<3 {
                 let inv = 1 / direction[a]
@@ -227,7 +240,11 @@ public enum SyntheticRoom {
 
     /// Surface color: plaster with a soft gradient, a tiled floor, a wooden
     /// table, striped posters with sharp edges, fine grain everywhere.
-    static func color(_ p: SIMD3<Float>) -> SIMD3<Float> {
+    static func color(_ p: SIMD3<Float>, cabinet withCabinet: Bool = false) -> SIMD3<Float> {
+        if withCabinet, p.x > 1.699, p.x < 2.101, p.y < 1.201, abs(p.z) < 0.301 {
+            let panel = abs(p.z) < 0.01 || abs(p.y - 0.6) < 0.01
+            return panel ? [0.2, 0.2, 0.22] : [0.3, 0.45, 0.4]
+        }
         func hash(_ x: Int, _ y: Int) -> Float {
             var h = UInt32(truncatingIfNeeded: x &* 73_856_093 ^ y &* 19_349_663)
             h = (h ^ (h >> 13)) &* 0x5bd1_e995
@@ -259,7 +276,7 @@ public enum SyntheticRoom {
     /// Camera walk: a loop of radius 1.2 m at eye height, looking outward
     /// and slightly down, 4 to 5 cm between keyframes.
     public static func frames(count: Int = 120, colorWidth: Int = 480, colorHeight: Int = 360,
-                              depthWidth: Int = 256, depthHeight: Int = 192) -> [InstantBench.Frame] {
+                              depthWidth: Int = 256, depthHeight: Int = 192, cabinet: Bool = false) -> [InstantBench.Frame] {
         // iPhone 16 Pro main camera at 1920 x 1440: fx about 1440.
         let full = CameraIntrinsics(fx: 1440, fy: 1440, cx: 960, cy: 720, width: 1920, height: 1440)
         let k = full.scaled(toWidth: colorWidth, height: colorHeight)
@@ -270,21 +287,74 @@ public enum SyntheticRoom {
             let look = SIMD3<Float>(cos(a + 0.9) * 3, 1.1, sin(a + 0.9) * 3)
             let pose = Pose.lookAt(eye: eye, target: look)
             var color = ColorImage(width: colorWidth, height: colorHeight)
-            cast(pose: pose, k: k) { x, y, t, p in color[x, y] = Self.color(p); _ = t }
+            cast(pose: pose, k: k, cabinet: cabinet) { x, y, t, p in color[x, y] = Self.color(p, cabinet: cabinet); _ = t }
             var meters = [Float](repeating: 0, count: depthWidth * depthHeight)
-            cast(pose: pose, k: kd) { x, y, t, _ in meters[y * depthWidth + x] = t }
+            cast(pose: pose, k: kd, cabinet: cabinet) { x, y, t, _ in meters[y * depthWidth + x] = t }
             return InstantBench.Frame(color: color, depth: DepthMap(width: depthWidth, height: depthHeight, meters: meters),
                                       confidence: nil, intrinsics: k, pose: pose)
         }
     }
 
-    static func cast(pose: Pose, k: CameraIntrinsics, _ body: (Int, Int, Float, SIMD3<Float>) -> Void) {
+    /// Splats whose center lies more than `tolerance` from every surface of
+    /// the room (floaters, e.g. disks from flying pixels at edges).
+    public static func offSurface(_ cloud: GaussianCloud, tolerance: Float = 0.03, cabinet withCabinet: Bool = false) -> Int {
+        func distance(_ p: SIMD3<Float>, _ b: Box) -> Float {
+            if b.inside {
+                return min(p.x - b.lo.x, b.hi.x - p.x, p.y - b.lo.y, b.hi.y - p.y, p.z - b.lo.z, b.hi.z - p.z)
+            }
+            let q = SIMD3<Float>(max(b.lo.x - p.x, 0, p.x - b.hi.x), max(b.lo.y - p.y, 0, p.y - b.hi.y), max(b.lo.z - p.z, 0, p.z - b.hi.z))
+            let outside = (q * q).sum().squareRoot()
+            if outside > 0 { return outside }
+            return min(p.x - b.lo.x, b.hi.x - p.x, p.y - b.lo.y, b.hi.y - p.y, p.z - b.lo.z, b.hi.z - p.z)
+        }
+        var count = 0
+        for i in 0..<cloud.count {
+            let p = cloud.position(i)
+            var d = min(abs(distance(p, room)), abs(distance(p, table)))
+            if withCabinet { d = min(d, abs(distance(p, cabinet))) }
+            if d > tolerance { count += 1 }
+        }
+        return count
+    }
+
+    /// LiDAR-like edges: depth averaged over the 3 x 3 sensor footprint
+    /// where it jumps (flying pixels between foreground and background), and
+    /// medium confidence there, high elsewhere, as ARKit reports it.
+    public static func mixEdges(_ frames: [InstantBench.Frame], jump: Float = 0.05) -> [InstantBench.Frame] {
+        frames.map { frame in
+            let d = frame.depth, w = d.width, h = d.height
+            var meters = d.meters
+            var confidence = [UInt8](repeating: 2, count: w * h)
+            for y in 0..<h {
+                for x in 0..<w {
+                    var lo = Float.infinity, hi: Float = 0, sum: Float = 0, n: Float = 0
+                    for ny in max(0, y - 1)...min(h - 1, y + 1) {
+                        for nx in max(0, x - 1)...min(w - 1, x + 1) {
+                            let v = d.meters[ny * w + nx]
+                            guard v > 0 else { continue }
+                            lo = min(lo, v); hi = max(hi, v); sum += v; n += 1
+                        }
+                    }
+                    if n > 0, hi - lo > jump * lo {
+                        meters[y * w + x] = sum / n
+                        confidence[y * w + x] = 1
+                    }
+                }
+            }
+            var mixed = frame
+            mixed.depth = DepthMap(width: w, height: h, meters: meters)
+            mixed.confidence = ConfidenceMap(width: w, height: h, values: confidence)
+            return mixed
+        }
+    }
+
+    static func cast(pose: Pose, k: CameraIntrinsics, cabinet: Bool = false, _ body: (Int, Int, Float, SIMD3<Float>) -> Void) {
         let origin = pose.translation
         for y in 0..<k.height {
             for x in 0..<k.width {
                 let camera = k.unproject(u: Float(x) + 0.5, v: Float(y) + 0.5, depth: 1)
                 let world = pose.transform(camera) - origin
-                guard let (t, p) = hit(origin: origin, direction: world) else { continue }
+                guard let (t, p) = hit(origin: origin, direction: world, cabinet: cabinet) else { continue }
                 body(x, y, t, p) // camera ray has view depth 1, so t is the view depth
             }
         }

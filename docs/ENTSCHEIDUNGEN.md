@@ -2,6 +2,12 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 19.12.2026 – Kantenfilter für die LiDAR-Tiefe
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E59 | Kantenfilter vor dem Verdichten der Tiefe (`DepthEdgeFilter`, live und im Bench an): ein LiDAR-Wert wird verworfen, wenn seine 3 × 3-Umgebung einen Sprung über 5 % + 3 cm enthält und er mehr als 10 % des Sprungs von beiden Enden entfernt liegt („fliegendes Pixel“). Eine zweite Regel (an Sprüngen nur hohe Konfidenz) ist eingebaut, aber aus | Der erste Badezimmer-Scan zeigte weiße und dunkle Flocken an der Wannenkante: Scheiben aus Tiefenwerten zwischen Vorder- und Hintergrund. Synthetischer Raum mit Schrank und gemischten LiDAR-Kanten (3 × 3-Mittel, mittlere Konfidenz am Sprung): Splats mehr als 3 cm neben einer Fläche 1902 ohne Filter, 236 mit Filter (Anteil 0,2: 308); PSNR 24,13 → 24,03 dB, Zeit je Keyframe +1 ms. Die Konfidenz-Regel entfernte in der Simulation mehr Tiefe ohne weniger Floater. Ohne Mischkanten (exakte Tiefe) entfernt der Filter nichts, 24,68 dB unverändert. | Mit echten Scans prüfen (Floater zählen, Lücken an Kanten); die Simulation bildet ARKits Glättung nur grob nach. Konfidenz-Regel danach neu bewerten. |
+
 ## 19.12.2026 – Kurze Belichtung beim Fixieren
 
 | Nr. | Entscheidung | Begründung | Folge |

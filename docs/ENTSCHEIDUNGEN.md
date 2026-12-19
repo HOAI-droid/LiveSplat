@@ -2,6 +2,12 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 19.12.2026 – Posen-Korrektur mit Schleifenschlüssen
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E61 | Vor dem Feinschliff korrigiert `PoseRefiner` die Keyframe-Posen: Paare, die dieselbe Stelle mit mindestens 15 Keyframes Abstand zeigen, werden per Punkt-zu-Ebene-ICP auf der LiDAR-Tiefe ausgerichtet (grob bis fein, 30 cm bis 2 cm). Schwache, einseitige (nur eine Ebene) oder unplausible Treffer fallen weg. Dann folgt ein Posen-Graph aus ARKits Nachbar-Posen und diesen Schleifen (Gauss-Newton, erster Keyframe fest, Ausreißer nach dem ersten Lösen entfernt). Die korrigierten Posen gehen nach `transforms.json`, ARKits Werte bleiben als `arkit_transform_matrix`. Ab 1 cm Verschiebung werden die Splats aus den neuen Posen neu gesetzt. Live bleibt bei ARKits Posen | Zweiter echter Scan (3 m Weg): Nachbarn passen (Median 0,8 cm), Wiederbesuche weichen im Median 6,9 cm und bis 23,7 cm ab; PSNR 14,5 dB gegen 21,9 dB beim kurzen Scan, zehnmal mehr Freiraum-Konflikte. ARKit korrigiert seine Drift später, die schon gespeicherten Keyframes behalten aber die alte Pose. Synthetisch mit Drift: 19,73 → 23,03 dB, Freiraum-Konflikte 18 327 → 477, Posen bei 300 Keyframes 16,5 → 2,9 cm in 3 s. Nur Rechnung auf der CPU, keine neue Abhängigkeit | Am echten Scan messen (`--refine-poses 1`). Live-Korrektur (neue Keyframes an den korrigierten Graphen hängen) und Posen im Metal-Trainer bleiben offen. Über 600 Keyframes keine Korrektur (Speicher des dichten Lösers). |
+
 ## 19.12.2026 – Feinschliff in höherer Auflösung
 
 | Nr. | Entscheidung | Begründung | Folge |

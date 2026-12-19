@@ -166,7 +166,7 @@ do {
 
     case "instant":
         let count = Int(options["frames"] ?? "")
-        let frames: [InstantBench.Frame]
+        var frames: [InstantBench.Frame]
         let source: String
         if let path = options["dataset"] {
             frames = try InstantBench.loadScan(directory(path), limit: count, maxWidth: 480)
@@ -177,6 +177,30 @@ do {
             let exact = SyntheticRoom.frames(count: count ?? 120, cabinet: mixed || options["cabinet"] == "1")
             frames = mixed ? SyntheticRoom.mixEdges(exact) : exact
             source = "synthetischer Raum (\(frames.count) Bilder\(mixed ? ", Schrank, LiDAR-Kanten gemischt" : options["cabinet"] == "1" ? ", Schrank" : ""))"
+        }
+        // --drift <mm>: ARKit-like drift per keyframe on the synthetic room (plus 0.05° yaw per mm).
+        let truthPoses = frames.map(\.pose)
+        if let mm = options["drift"].flatMap(Float.init), mm > 0 {
+            var drift = Pose.identity
+            for i in frames.indices.dropFirst() {
+                drift = Pose(axis: [0, 1, 0], angle: 0.05 * mm * .pi / 180, translation: [mm * 0.001, 0, mm * 0.0005]) * drift
+                frames[i].pose = drift * frames[i].pose
+            }
+        }
+        // --refine-poses 1: loop closure on the LiDAR depth before setting splats (E61).
+        if options["refine-poses"] == "1" {
+            let refined = PoseRefiner().refine(frames.map {
+                PoseRefiner.Input(depth: $0.depth, confidence: $0.confidence, intrinsics: $0.intrinsics, cameraToWorld: $0.pose)
+            })
+            func meanError(_ poses: [Pose]) -> Float { zip(poses, truthPoses).map { $0.distance(to: $1) }.reduce(0, +) / Float(poses.count) }
+            let before = meanError(frames.map(\.pose))
+            for i in frames.indices { frames[i].pose = refined.poses[i] }
+            print(String(format: "Posen-Korrektur: %d von %d Schleifen angenommen, %d verworfen, Kamera verschoben max %.1f cm / Median %.1f cm, %.1f s",
+                         refined.loops.count, refined.candidates, refined.rejected, refined.maxShift * 100, refined.medianShift * 100, refined.seconds))
+            if options["dataset"] == nil {
+                print(String(format: "Posenfehler gegen Wahrheit: vorher %.2f cm, nachher %.2f cm", before * 100, meanError(frames.map(\.pose)) * 100))
+            }
+            print("")
         }
         // Edge filter on by default, as in the app (E59); --edge-filter 0 turns it off.
         var edgeParameters = DepthEdgeFilter.Parameters()

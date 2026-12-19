@@ -187,7 +187,9 @@ import Testing
         }
         #expect(summary.rebuilt == true)
         #expect(summary.splatsBefore > 1000)
-        #expect(phases == ["rebuilding", "training"])
+        #expect(phases == ["aligning", "rebuilding", "training"])
+        // A flat wall gives no usable loops (one plane): poses stay as ARKit's.
+        #expect(summary.poseShift == 0)
         // CPU fallback trains at its own width.
         #expect(summary.workingWidth == 480)
         // Rebuilt splats lie on the wall.

@@ -65,6 +65,24 @@ public enum ScanDatasetReader {
     }
 
     /// Scan mode recorded by the capture app, if any.
+    /// Writes corrected camera-to-world poses into transforms.json (matched
+    /// by file_path); the first correction keeps ARKit's pose as
+    /// arkit_transform_matrix.
+    public static func writePoses(root: URL, frames: [ScanFrameInfo]) throws {
+        let url = root.appendingPathComponent("transforms.json")
+        guard var object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+              var raw = object["frames"] as? [[String: Any]] else { throw ReadError.malformed("transforms.json without frames") }
+        let byPath = Dictionary(frames.map { ($0.imagePath, $0.cameraToWorld) }, uniquingKeysWith: { a, _ in a })
+        for i in raw.indices {
+            guard let path = raw[i]["file_path"] as? String, let pose = byPath[path] else { continue }
+            if raw[i]["arkit_transform_matrix"] == nil { raw[i]["arkit_transform_matrix"] = raw[i]["transform_matrix"] }
+            raw[i]["transform_matrix"] = pose.rows.map { $0.map(Double.init) }
+        }
+        object["frames"] = raw
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: url, options: .atomic)
+    }
+
     public static func mode(root: URL) -> ScanMode? {
         guard let data = try? Data(contentsOf: root.appendingPathComponent("transforms.json")),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -79,6 +97,8 @@ public final class ScanRefiner: @unchecked Sendable {
     }
 
     public enum Phase: String, Codable, Sendable {
+        /// Correcting the keyframe poses with loop closures (E61).
+        case aligning
         /// Setting instant splats again at the working width.
         case rebuilding
         case training
@@ -101,6 +121,14 @@ public final class ScanRefiner: @unchecked Sendable {
         /// keyframes and depth before training, when it is wider than the
         /// live pipeline (more and finer splats); needs depth in the dataset.
         public var rebuildSplats = true
+        /// Correct ARKit's drift with loop closures on the stored depth
+        /// before rebuilding and training (E61); the corrected poses are
+        /// written to transforms.json (ARKit's kept as arkit_transform_matrix).
+        public var refinePoses = true
+        public var poseRefiner = PoseRefiner.Parameters()
+        /// Camera shift above which the splats are set again from the
+        /// corrected poses, even at the live working width.
+        public var rebuildAboveShift: Float = 0.01
         /// Depth upsampling for the rebuild (the app passes the GPU backend).
         public var depth: DepthBackend?
         /// Prefer the GPU (after the self-check).
@@ -171,6 +199,9 @@ public final class ScanRefiner: @unchecked Sendable {
         public var workingWidth: Int?
         public var rebuilt: Bool?
         public var rebuildSeconds: Double?
+        /// Pose correction: accepted loops and largest camera shift (m).
+        public var poseLoops: Int?
+        public var poseShift: Float?
     }
 
     public enum RefineError: Error, CustomStringConvertible {
@@ -233,10 +264,32 @@ public final class ScanRefiner: @unchecked Sendable {
         let startURL = scan.appendingPathComponent(NerfstudioDatasetWriter.instantSplatsFile)
         guard FileManager.default.fileExists(atPath: startURL.path) else { throw RefineError.noInstantSplats }
         let instant = try GaussianPLY.read(contentsOf: startURL)
-        let frames = try ScanDatasetReader.frames(root: scan)
+        var frames = try ScanDatasetReader.frames(root: scan)
         guard !frames.isEmpty else { throw RefineError.noFrames }
         let p = parameters
         let clock = ContinuousClock()
+
+        // Loop closure on the stored depth (E61).
+        var poseLoops: Int?, poseShift: Float?
+        if p.refinePoses, frames.allSatisfy({ $0.depthPath != nil }) {
+            guard progress(Progress(step: 0, seconds: 0, fraction: 0, loss: 0, backend: .cpu, phase: .aligning)) else {
+                return try finish(cloud: instant, trainer: nil, steps: 0, seconds: 0, loss: 0, keyframes: frames.count,
+                                  splatsBefore: instant.count, width: LiveInstantSplats.workingWidth, rebuilt: false,
+                                  rebuildSeconds: nil, cancelled: true)
+            }
+            let inputs = try frames.map { f -> PoseRefiner.Input in
+                let (depth, confidence) = try loadDepth(f, maxDepth: .infinity)
+                return PoseRefiner.Input(depth: depth, confidence: confidence, intrinsics: f.intrinsics, cameraToWorld: f.cameraToWorld)
+            }
+            let result = PoseRefiner(parameters: p.poseRefiner).refine(inputs)
+            poseLoops = result.loops.count
+            poseShift = result.maxShift
+            if result.maxShift > 0 {
+                for i in frames.indices { frames[i].cameraToWorld = result.poses[i] }
+                try ScanDatasetReader.writePoses(root: scan, frames: frames)
+            }
+        }
+        let posesMoved = (poseShift ?? 0) > p.rebuildAboveShift
 
         // Working width: target by mode, reduced until the images fit (E60).
         let budget = p.imageBudgetBytes ?? Self.defaultImageBudget()
@@ -247,7 +300,7 @@ public final class ScanRefiner: @unchecked Sendable {
         // Finer instant splats at the working width, if the dataset has depth.
         var start = instant
         var rebuilt = false, rebuildSeconds = 0.0
-        if p.rebuildSplats, gpuWidth > LiveInstantSplats.workingWidth, frames.allSatisfy({ $0.depthPath != nil }) {
+        if p.rebuildSplats, gpuWidth > LiveInstantSplats.workingWidth || posesMoved, frames.allSatisfy({ $0.depthPath != nil }) {
             let began = clock.now
             var stopped = false
             let cloud = try rebuild(frames: frames, width: gpuWidth) { done in
@@ -261,7 +314,8 @@ public final class ScanRefiner: @unchecked Sendable {
             if stopped {
                 // Cancelled while setting splats: keep the instant splats, train nothing.
                 return try finish(cloud: instant, trainer: nil, steps: 0, seconds: 0, loss: 0, keyframes: frames.count,
-                                  splatsBefore: instant.count, width: gpuWidth, rebuilt: false, rebuildSeconds: rebuildSeconds, cancelled: true)
+                                  splatsBefore: instant.count, width: gpuWidth, rebuilt: false, rebuildSeconds: rebuildSeconds, cancelled: true,
+                                  poseLoops: poseLoops, poseShift: poseShift)
             }
             if cloud.count > 0 {
                 start = cloud
@@ -288,16 +342,19 @@ public final class ScanRefiner: @unchecked Sendable {
         }
         return try finish(cloud: try trainer.cloud(), trainer: trainer, steps: trainer.step, seconds: seconds, loss: loss,
                           keyframes: frames.count, splatsBefore: start.count, width: trainer.width, rebuilt: rebuilt,
-                          rebuildSeconds: rebuilt ? rebuildSeconds : nil, cancelled: cancelled)
+                          rebuildSeconds: rebuilt ? rebuildSeconds : nil, cancelled: cancelled,
+                          poseLoops: poseLoops, poseShift: poseShift)
     }
 
     private func finish(cloud: GaussianCloud, trainer: Trainer?, steps: Int, seconds: Double, loss: Float, keyframes: Int,
-                        splatsBefore: Int, width: Int, rebuilt: Bool, rebuildSeconds: Double?, cancelled: Bool) throws -> Summary {
+                        splatsBefore: Int, width: Int, rebuilt: Bool, rebuildSeconds: Double?, cancelled: Bool,
+                        poseLoops: Int? = nil, poseShift: Float? = nil) throws -> Summary {
         try GaussianPLY.write(cloud).write(to: scan.appendingPathComponent(Self.resultFile), options: .atomic)
         let summary = Summary(steps: steps, seconds: seconds, backend: trainer?.backend ?? .cpu, keyframes: keyframes,
                               splatsBefore: splatsBefore, splatsAfter: cloud.count, finalLoss: loss,
                               gpuNote: trainer?.gpuNote, cancelled: cancelled,
-                              workingWidth: width, rebuilt: rebuilt, rebuildSeconds: rebuildSeconds)
+                              workingWidth: width, rebuilt: rebuilt, rebuildSeconds: rebuildSeconds,
+                              poseLoops: poseLoops, poseShift: poseShift)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(summary).write(to: scan.appendingPathComponent(Self.summaryFile), options: .atomic)
@@ -315,25 +372,31 @@ public final class ScanRefiner: @unchecked Sendable {
         var splatter = InstantSplatter(parameters: instant)
         let filter = DepthEdgeFilter()
         for (i, frame) in frames.enumerated() {
-            guard let depthPath = frame.depthPath else { continue }
+            guard frame.depthPath != nil else { continue }
             let image = try loadImage(scan.appendingPathComponent(frame.imagePath), width)
             let k = frame.intrinsics.scaled(toWidth: image.width, height: image.height)
-            let stored = try StoredPNGReader.gray16(Data(contentsOf: scan.appendingPathComponent(depthPath)))
-            let scale = Float(NerfstudioDatasetWriter.depthUnitScaleFactor)
-            var meters = stored.values.map { Float($0) * scale }
-            for j in meters.indices where meters[j] > mode.maxDepthMeters { meters[j] = 0 }
-            let depth = DepthMap(width: stored.width, height: stored.height, meters: meters)
-            var confidence: ConfidenceMap?
-            if let path = frame.confidencePath {
-                let c = try StoredPNGReader.gray8(Data(contentsOf: scan.appendingPathComponent(path)))
-                confidence = ConfidenceMap(width: c.width, height: c.height, values: c.values)
-            }
+            let (depth, confidence) = try loadDepth(frame, maxDepth: mode.maxDepthMeters)
             let raw = filter.apply(depth, confidence: confidence).0
             let dense = backend.upsample(raw, confidence, image.luma)
             splatter.add(InstantKeyframe(color: image, depth: dense, intrinsics: k, cameraToWorld: frame.cameraToWorld))
             if !progress(i + 1) { break }
         }
         return splatter.cloud
+    }
+
+    /// Stored LiDAR depth (meters, 0 beyond `maxDepth`) and confidence of a keyframe.
+    func loadDepth(_ frame: ScanFrameInfo, maxDepth: Float) throws -> (DepthMap, ConfidenceMap?) {
+        guard let depthPath = frame.depthPath else { throw RefineError.noFrames }
+        let stored = try StoredPNGReader.gray16(Data(contentsOf: scan.appendingPathComponent(depthPath)))
+        let scale = Float(NerfstudioDatasetWriter.depthUnitScaleFactor)
+        var meters = stored.values.map { Float($0) * scale }
+        for j in meters.indices where meters[j] > maxDepth { meters[j] = 0 }
+        var confidence: ConfidenceMap?
+        if let path = frame.confidencePath {
+            let c = try StoredPNGReader.gray8(Data(contentsOf: scan.appendingPathComponent(path)))
+            confidence = ConfidenceMap(width: c.width, height: c.height, values: c.values)
+        }
+        return (DepthMap(width: stored.width, height: stored.height, meters: meters), confidence)
     }
 
     static func seconds(_ d: Duration) -> Double {

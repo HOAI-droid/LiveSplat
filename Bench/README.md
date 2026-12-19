@@ -170,6 +170,37 @@ Die PSNR reagiert kaum auf Floater, weil sie nur wenige Pixel betreffen; die Zä
 
 Hinweis: Nach Änderungen an Standardwerten in `LiveSplatCore` kann der Release-Build des Bench alte Werte behalten (über Modulgrenzen eingebettet). Dann `touch Sources/livesplat-bench/main.swift` und neu bauen.
 
+### Echte Scans und Posen-Korrektur (E61)
+
+```bash
+swift run -c release livesplat-bench instant --dataset ~/Downloads/<scan>                    # mit Posen-Prüfung
+swift run -c release livesplat-bench instant --dataset ~/Downloads/<scan> --refine-poses 1   # mit Korrektur
+swift run -c release livesplat-bench instant --drift 3 --refine-poses 1                      # synthetisch, 3 mm Drift je Keyframe
+```
+
+Bei echten Scans druckt `instant` zusätzlich die PSNR jeder zurückgehaltenen Ansicht und die Posen-Prüfung: Die LiDAR-Tiefe eines Keyframes wird mit beiden Posen in einen anderen Keyframe gerechnet und mit der dort gemessenen Tiefe verglichen (Median des Abstands). Nachbarn zeigen Sprünge, Wiederbesuche (mindestens 15 Keyframes Abstand, Kameras unter 0,5 m und 25° auseinander) zeigen Drift. Scans werden beim Laden auf die Arbeitsbreite verkleinert (vorher 3,9 GB Spitze bei 115 Keyframes, jetzt 415 MB).
+
+19.12.2026, MacBook Air M4, erste echte Scans (iPhone 16 Pro, Raum, Kantenfilter an):
+
+| Scan | Keyframes | Weg | PSNR | Freiraum gesenkt | Nachbarn Median / Max | Wiederbesuche Median / Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2026-12-19_09-01 | 52 | 0,57 m | 21,86 dB | 51 725 | 0,3 / 1,2 cm | 2,7 / 3,2 cm |
+| 2026-12-19_10-43 | 115 | 2,94 m | 14,52 dB | 499 182 | 0,8 / 4,4 cm | 6,9 / 23,7 cm |
+
+Kantenfilter aus beim ersten Scan: 21,86 dB, gleich. Beim zweiten Scan sind die schlechtesten Ansichten genau die, deren Wiederbesuche am weitesten abweichen (Keyframe 71 gegen 39: 23,7 cm, PSNR 11,6 dB).
+
+Synthetischer Raum, Linux-Container (Drift: je Keyframe 3 mm seitlich, 1,5 mm vor, 0,15° Gier):
+
+| Lauf | Posenfehler | PSNR | Freiraum gesenkt / entfernt | Zeit Korrektur |
+| --- | ---: | ---: | ---: | ---: |
+| exakte Posen | 0 | 24,68 dB | 0 / 0 | – |
+| exakt, Korrektur an | 0,01 cm | 24,68 dB | 0 / 0 | 0,4 s |
+| Drift 3 mm | 19,67 cm | 19,73 dB | 18 327 / 2789 | – |
+| Drift 3 mm, Korrektur an (2 Schleifen) | 11,48 cm | 23,03 dB | 477 / 63 | 0,2 s |
+| 300 Keyframes, Drift 1 mm, Korrektur an (141 Schleifen) | 16,48 → 2,91 cm | 24,80 dB | | 3,0 s |
+
+Bei einem Kreis mit nur einem Schleifenschluss bleibt ein Teil der Drift unsichtbar (sie dreht sich mit der Kamera und hebt sich über den Kreis teilweise auf); die Szene wird trotzdem in sich stimmig, das zeigen PSNR und Freiraum. Dichter Gleichungslöser vorher 16,3 s für 300 Keyframes, mit Hüllen-Cholesky 3,0 s.
+
 ## Trainer (M4)
 
 `livesplat-bench train` startet von den Instant-Splats (gleiche Aufteilung wie `instant`, jedes 8. Bild zurückgehalten) und trainiert mit der CPU-Referenz. Alle `--eval-every` Schritte werden PSNR und SSIM auf den zurückgehaltenen Ansichten gemessen; die Zeit dafür zählt nicht zur Trainingszeit.

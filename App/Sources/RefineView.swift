@@ -153,7 +153,9 @@ struct RefineView: View {
                     StatTile(value: progress.map { $0.backend == .metal ? "GPU" : "CPU" } ?? "…", label: "Rechner")
                 }
                 Group {
-                    if let progress, progress.phase == .rebuilding {
+                    if let progress, progress.phase == .aligning {
+                        Text("Kamerapositionen abgleichen …")
+                    } else if let progress, progress.phase == .rebuilding {
                         Text("Splats in höherer Auflösung setzen … \(Int(progress.fraction * 100)) %")
                     } else if let progress {
                         Text("Fehler \(progress.loss, format: .number.precision(.fractionLength(4)))")
@@ -177,6 +179,10 @@ struct RefineView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                if let loops = summary.poseLoops, let shift = summary.poseShift, loops > 0 {
+                    Text("Kamerapositionen korrigiert: \(loops) Überschneidungen, bis \(Int((shift * 100).rounded())) cm")
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
                 if let note = summary.gpuNote {
                     Text(note).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }

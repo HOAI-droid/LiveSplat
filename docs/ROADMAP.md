@@ -66,7 +66,7 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 - [ ] Fehlersteuerung, Einfrieren, Verdichtung an Fehlerpixeln (T4)
   - 18.12.2026: Kachelwahl nach Fehler gemessen und Standard (E41): gleiche Qualität in rund 31 % weniger Zeit. 19.12.2026: Einfrieren und Verdichtung an Fehlerpixeln eingebaut und gemessen, auf dem synthetischen Raum neutral, Standard aus (E53). **Offen:** Messung mit echten Scans, GPU-Fassung.
 - [ ] Training im Kameraformat YCbCr (T6), Posen und Belichtung mitoptimieren (T7), Auflösungsstufen (T8)
-  - 18.12.2026: T8 eingebaut und gemessen, auf der CPU bei gleicher Zeit neutral, Standard aus (E42). T7 eingebaut: bei gestörten Posen +2,3 dB, bei exakten −0,13 dB, Standard aus bis zur Messung mit echten Scans (E43). 19.12.2026: T6 als YCbCr-Verlust (E56), Belichtung aus T7 im Metal-Trainer (E57). **Offen:** Keyframes in 4:2:0 speichern, Posen im Metal-Trainer, Messung auf der GPU.
+  - 18.12.2026: T8 eingebaut und gemessen, auf der CPU bei gleicher Zeit neutral, Standard aus (E42). T7 eingebaut: bei gestörten Posen +2,3 dB, bei exakten −0,13 dB, Standard aus bis zur Messung mit echten Scans (E43). 19.12.2026: T6 als YCbCr-Verlust (E56), Belichtung aus T7 im Metal-Trainer (E57). **Offen:** Keyframes in 4:2:0 speichern, Posen im Metal-Trainer, Messung auf der GPU. 19.12.2026: Posen-Korrektur mit Schleifenschlüssen auf der LiDAR-Tiefe vor dem Feinschliff (E61), synthetisch 19,7 → 23,0 dB bei Drift; Messung am echten Scan offen.
 - **Abnahme:** jeder Trick einzeln im A/B-Vergleich gemessen; gesamt höchstens 1 dB unter der Desktop-Referenz in höchstens 90 s.
 
 ### M6 Training während des Scans

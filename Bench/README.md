@@ -144,6 +144,32 @@ Gewählte Parameter (E33), PSNR auf den zurückgehaltenen Ansichten, damals noch
 
 Die Tiefe ist im synthetischen Raum exakt; echte LiDAR-Daten haben Rauschen und Lücken. Für die M3-Abnahme auf dem iPhone: In der Aufnahme zeigt die Kennzahl „Splats“ den Fortschritt, die Zeit je Keyframe steht in `CaptureStatus.instantMilliseconds`. Danach den Scan auf den Mac kopieren und `instant --dataset` laufen lassen, Ergebnis gegen die Desktop-Referenz (splatfacto oder Brush mit 30 000 Schritten) in `results/` ablegen.
 
+### Kantenfilter (E59)
+
+```bash
+swift run -c release livesplat-bench instant --edges mixed                  # Filter an (Standard)
+swift run -c release livesplat-bench instant --edges mixed --edge-filter 0  # Filter aus
+swift run -c release livesplat-bench instant --edges mixed --edge-share 0.2 --edge-confidence 2
+```
+
+`--edges mixed` stellt einen Schrank in den synthetischen Raum (Silhouetten mit Tiefensprung) und mischt die LiDAR-Tiefe an Sprüngen über 3 × 3 Pixel, mit mittlerer Konfidenz dort. Gezählt werden Splats, deren Mitte mehr als 3 cm neben jeder Fläche liegt.
+
+19.12.2026, Linux-Container:
+
+| Lauf | entfernte Tiefenwerte | Splats neben einer Fläche | PSNR |
+| --- | ---: | ---: | ---: |
+| Schrank, exakte Tiefe | 0 | 0 | 24,05 dB |
+| gemischte Kanten, Filter aus | 0 | 1902 | 24,13 dB |
+| Filter Anteil 0,2, Konfidenz-Regel an | 11 011 | 308 | 24,03 dB |
+| Filter Anteil 0,2, Konfidenz-Regel aus | 10 388 | 280 | 24,08 dB |
+| Filter Anteil 0,1, Konfidenz-Regel an | 12 443 | 239 | 24,01 dB |
+| **Filter Anteil 0,1, Konfidenz-Regel aus (Standard)** | 12 396 | 236 | 24,03 dB |
+| Filter Sprung 2 % | 27 595 | 265 | 24,04 dB |
+
+Die PSNR reagiert kaum auf Floater, weil sie nur wenige Pixel betreffen; die Zählung ist das Maß. Ohne gemischte Kanten entfernt der Filter nichts (24,68 dB wie zuvor).
+
+Hinweis: Nach Änderungen an Standardwerten in `LiveSplatCore` kann der Release-Build des Bench alte Werte behalten (über Modulgrenzen eingebettet). Dann `touch Sources/livesplat-bench/main.swift` und neu bauen.
+
 ## Trainer (M4)
 
 `livesplat-bench train` startet von den Instant-Splats (gleiche Aufteilung wie `instant`, jedes 8. Bild zurückgehalten) und trainiert mit der CPU-Referenz. Alle `--eval-every` Schritte werden PSNR und SSIM auf den zurückgehaltenen Ansichten gemessen; die Zeit dafür zählt nicht zur Trainingszeit.

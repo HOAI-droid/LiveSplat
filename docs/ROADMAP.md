@@ -43,6 +43,7 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 ### M3 Instant-Splats
 - [ ] Tiefe verdichten mit GPU-Bilateralfilter
   - 18.12.2026: Joint-Bilateral mit Konfidenz, Kantenauswahl und linearer Anpassung als CPU-Referenz (`Depth/DepthUpsampler.swift`), getestet: konstante Tiefe exakt, Tiefenkanten ohne Zwischenwerte, geneigte Ebene 0,07 % Fehler (E35). Metal-Kernel geschrieben, macOS-Test gegen CPU vorhanden. 19.12.2026: Live-Pfad nutzt die GPU nach bestandenem Selbsttest, sonst CPU mit Hinweis (E50). **Offen:** Kernel auf Mac und iPhone laufen lassen.
+  - 19.12.2026: Kantenfilter gegen fliegende LiDAR-Pixel vor dem Verdichten, Floater an simulierten Kanten 1902 → 236 (E59). **Offen:** Prüfung an echten Scans.
 - [x] Flache Scheiben-Initialisierung (T1), detailabhängige Dichte (T2)
   - 18.12.2026: `Trainer/InstantSplatter.swift`, Quadtree 16 bis 2 px, Parameter gemessen (E33). Synthetischer Raum: 24,68 dB auf zurückgehaltenen Ansichten, T2 +2,8 dB.
 - [ ] Live-Anzeige im Kamerabild, Freiraum-Prüfung gegen Floater

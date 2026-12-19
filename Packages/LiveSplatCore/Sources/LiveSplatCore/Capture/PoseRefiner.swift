@@ -58,6 +58,10 @@ public struct PoseRefiner: Sendable {
         public var maxFrames = 600
         /// Loop edges with a normalized error above this after solving are dropped.
         public var outlierGate: Float = 3
+        /// Cauchy scale (normalized error) for loop edges in the first solve:
+        /// loops that disagree with the others lose weight instead of
+        /// bending the graph; nil = plain least squares.
+        public var robustScale: Float? = 2
         public init() {}
     }
 
@@ -102,11 +106,11 @@ public struct PoseRefiner: Sendable {
         for (i, j) in candidates {
             if let loop = match(prepared, i, j) { loops.append(loop) }
         }
-        var poses = solve(original, start: original, loops: loops)
+        var poses = solve(original, start: original, loops: loops, robust: parameters.robustScale)
         // Drop loops that disagree with the solution, then solve again.
         let kept = loops.filter { normalizedError($0, poses) <= parameters.outlierGate }
         let rejected = loops.count - kept.count
-        if rejected > 0 { poses = solve(original, start: poses, loops: kept) }
+        if rejected > 0 || parameters.robustScale != nil { poses = solve(original, start: poses, loops: kept) }
         let shifts = zip(original, poses).map { $0.distance(to: $1) }.sorted()
         return Result(poses: poses, candidates: candidates.count, loops: kept, rejected: rejected,
                       maxShift: shifts.last ?? 0, medianShift: shifts[shifts.count / 2],
@@ -273,7 +277,7 @@ public struct PoseRefiner: Sendable {
     /// the first fixed. Edge error: rotation vector and translation of
     /// measured⁻¹ · Ti⁻¹ · Tj, scaled by the edge's sigmas.
     /// `initial`: ARKit's poses (odometry edges), `start`: where to begin.
-    func solve(_ initial: [Pose], start: [Pose], loops: [Loop]) -> [Pose] {
+    func solve(_ initial: [Pose], start: [Pose], loops: [Loop], robust: Float? = nil) -> [Pose] {
         guard !loops.isEmpty else { return start }
         var edges: [Edge] = []
         for i in initial.indices.dropLast() {
@@ -288,8 +292,14 @@ public struct PoseRefiner: Sendable {
         for _ in 0..<parameters.iterations {
             var h = [Double](repeating: 0, count: size * size)
             var g = [Double](repeating: 0, count: size)
-            for e in edges {
-                let r = Self.error(e, poses[e.i], poses[e.j])
+            for (index, e) in edges.enumerated() {
+                var r = Self.error(e, poses[e.i], poses[e.j])
+                // Cauchy weight for loop edges (iteratively reweighted).
+                var scale: Float = 1
+                if let c = robust, index >= n - 1 {
+                    let e2 = r.map { $0 * $0 }.reduce(0, +) / 6
+                    scale = (1 / (1 + e2 / (c * c))).squareRoot()
+                }
                 // Numerical Jacobian for the 12 parameters of the two poses.
                 var jac = [[Double]](repeating: [Double](repeating: 0, count: 6), count: 12)
                 let eps: Float = 1e-4
@@ -300,8 +310,9 @@ public struct PoseRefiner: Sendable {
                     let ri = k < 6 ? step * poses[e.i] : poses[e.i]
                     let rj = k < 6 ? poses[e.j] : step * poses[e.j]
                     let rp = Self.error(e, ri, rj)
-                    for m in 0..<6 { jac[k][m] = Double(rp[m] - r[m]) / Double(eps) }
+                    for m in 0..<6 { jac[k][m] = Double(scale * (rp[m] - r[m])) / Double(eps) }
                 }
+                r = r.map { $0 * scale }
                 let blocks = [e.i, e.j]
                 for (bi, ni) in blocks.enumerated() {
                     for a in 0..<6 {

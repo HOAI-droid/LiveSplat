@@ -188,10 +188,42 @@ do {
             }
         }
         // --refine-poses 1: loop closure on the LiDAR depth before setting splats (E61).
+        var poseParameters = PoseRefiner.Parameters()
+        if let v = options["odo-cm"].flatMap(Float.init) { poseParameters.odometrySigma.meters = v / 100 }
+        if let v = options["odo-deg"].flatMap(Float.init) { poseParameters.odometrySigma.radians = v * .pi / 180 }
+        if let v = options["loop-gate"].flatMap(Float.init) { poseParameters.outlierGate = v }
+        if let v = options["robust"].flatMap(Float.init) { poseParameters.robustScale = v > 0 ? v : nil }
+        let poseInputs = frames.map {
+            PoseRefiner.Input(depth: $0.depth, confidence: $0.confidence, intrinsics: $0.intrinsics, cameraToWorld: $0.pose)
+        }
+        if options["pose-sweep"] == "1" {
+            // Settings side by side, judged by the pose check (depth agreement of revisits and neighbors).
+            print("| Nachbar σ | Gate | robust | Schleifen | verworfen | Nachbarn Median / Max | Wiederbesuche Median / Max | über 3 cm |")
+            print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+            for (cm, deg) in [(Float(0.5), Float(0.17)), (1, 0.5), (2, 1)] {
+                for gate in [Float(3), 5, 10] {
+                    for robust in [Float(0), 2] {
+                        var q = poseParameters
+                        q.odometrySigma = (cm / 100, deg * .pi / 180)
+                        q.outlierGate = gate
+                        q.robustScale = robust > 0 ? robust : nil
+                        let r = PoseRefiner(parameters: q).refine(poseInputs)
+                        var moved = frames
+                        for i in moved.indices { moved[i].pose = r.poses[i] }
+                        let check = PoseConsistency.check(moved)
+                        func med(_ a: [Float]) -> Float { a.isEmpty ? 0 : a.sorted()[a.count / 2] }
+                        let c = check.consecutive.map(\.median), v = check.revisits.map(\.median)
+                        print(String(format: "| %.1f cm / %.2f° | %.0f | %@ | %d | %d | %.1f / %.1f cm | %.1f / %.1f cm | %d von %d |",
+                                     cm, deg, gate, robust > 0 ? "an" : "aus", r.loops.count, r.rejected,
+                                     med(c) * 100, (c.max() ?? 0) * 100, med(v) * 100, (v.max() ?? 0) * 100,
+                                     v.filter { $0 > 0.03 }.count, v.count))
+                    }
+                }
+            }
+            print("")
+        }
         if options["refine-poses"] == "1" {
-            let refined = PoseRefiner().refine(frames.map {
-                PoseRefiner.Input(depth: $0.depth, confidence: $0.confidence, intrinsics: $0.intrinsics, cameraToWorld: $0.pose)
-            })
+            let refined = PoseRefiner(parameters: poseParameters).refine(poseInputs)
             func meanError(_ poses: [Pose]) -> Float { zip(poses, truthPoses).map { $0.distance(to: $1) }.reduce(0, +) / Float(poses.count) }
             let before = meanError(frames.map(\.pose))
             for i in frames.indices { frames[i].pose = refined.poses[i] }

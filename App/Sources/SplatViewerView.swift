@@ -24,6 +24,7 @@ struct SplatViewerView: View {
     @State private var renderer: MetalSplatRenderer?
     /// Bumped after every upload, so the paused view draws once more (R5).
     @State private var renderVersion = 0
+    @AppStorage("viewer.upscale") private var upscale = false
     @State private var exporting = false
     @State private var measuring = false
     @State private var measurements = MeasurementSet()
@@ -45,7 +46,7 @@ struct SplatViewerView: View {
             Color.black.ignoresSafeArea()
             if let renderer, cloud != nil {
                 GeometryReader { geometry in
-                    MetalSplatView(renderer: renderer, orbit: orbit, version: renderVersion)
+                    MetalSplatView(renderer: renderer, orbit: orbit, version: renderVersion, upscale: upscale)
                         .gesture(orbitGesture.simultaneously(with: zoomGesture))
                         .onTapGesture(count: 2) { withAnimation { orbit = initialOrbit } }
                         .onTapGesture { location in
@@ -396,6 +397,10 @@ extension SplatViewerView {
                     }
                 }
             }
+            Section("Darstellung") {
+                // R4, off by default until measured on the device.
+                Toggle("Hochskalieren (MetalFX)", systemImage: "arrow.up.left.and.arrow.down.right", isOn: $upscale)
+            }
         } label: {
             Label("Ansichten", systemImage: "bookmark")
         }
@@ -439,6 +444,8 @@ struct MetalSplatView: UIViewRepresentable {
     let renderer: MetalSplatRenderer
     let orbit: OrbitCamera
     var version = 0
+    /// R4: render at two thirds of the resolution and upscale with MetalFX.
+    var upscale = false
 
     func makeCoordinator() -> Coordinator { Coordinator(renderer: renderer) }
 
@@ -449,17 +456,20 @@ struct MetalSplatView: UIViewRepresentable {
         view.preferredFramesPerSecond = 120
         view.enableSetNeedsDisplay = true
         view.isPaused = true
+        view.framebufferOnly = false // MetalFX output is copied into the drawable
         view.delegate = context.coordinator
         context.coordinator.orbit = orbit
         context.coordinator.version = version
+        context.coordinator.upscale = upscale
         return view
     }
 
     func updateUIView(_ view: MTKView, context: Context) {
         let coordinator = context.coordinator
-        guard coordinator.orbit != orbit || coordinator.version != version else { return }
+        guard coordinator.orbit != orbit || coordinator.version != version || coordinator.upscale != upscale else { return }
         coordinator.orbit = orbit
         coordinator.version = version
+        coordinator.upscale = upscale
         view.setNeedsDisplay()
     }
 
@@ -469,6 +479,8 @@ struct MetalSplatView: UIViewRepresentable {
         let queue: (any MTLCommandQueue)?
         var orbit = OrbitCamera(target: .zero, distance: 2)
         var version = 0
+        var upscale = false
+        private var upscaler: MetalFXUpscaler?
 
         init(renderer: MetalSplatRenderer) {
             self.renderer = renderer
@@ -483,8 +495,21 @@ struct MetalSplatView: UIViewRepresentable {
             guard let queue, let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
                   let commandBuffer = queue.makeCommandBuffer() else { return }
             let size = view.drawableSize
-            let camera = orbit.renderCamera(width: Int(size.width), height: Int(size.height))
-            renderer.encode(into: commandBuffer, pass: pass, camera: camera)
+            let width = Int(size.width), height = Int(size.height)
+            if upscale {
+                if upscaler?.outputSize.width != width || upscaler?.outputSize.height != height {
+                    upscaler = MetalFXUpscaler(device: renderer.device, output: (width, height))
+                }
+            } else {
+                upscaler = nil
+            }
+            if let upscaler {
+                upscaler.encode(into: commandBuffer, renderer: renderer, orbit: orbit, clearColor: view.clearColor, target: drawable.texture)
+            } else {
+                // Without MetalFX (or when it is unavailable) render at full size.
+                let camera = orbit.renderCamera(width: width, height: height)
+                renderer.encode(into: commandBuffer, pass: pass, camera: camera)
+            }
             commandBuffer.present(drawable)
             commandBuffer.commit()
         }

@@ -18,12 +18,22 @@ final class CaptureController {
     @ObservationIgnored private(set) var capture: ARCaptureSession!
     /// Draws the instant splats over the camera image; nil without Metal.
     @ObservationIgnored let splatRenderer = try? MetalSplatRenderer()
+    /// Newest splat update; older ones still being prepared are dropped.
+    @ObservationIgnored private var splatGeneration = 0
 
     init() {
         capture = ARCaptureSession(onStatus: { [weak self] status in
             Task { @MainActor [weak self] in self?.status = status }
         }, onSplats: { [weak self] cloud in
-            Task { @MainActor [weak self] in try? self?.splatRenderer?.load(cloud) }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                splatGeneration += 1
+                let generation = splatGeneration
+                // Chunking and packing take milliseconds per 100k splats: not on the main thread.
+                let prepared = await Task.detached(priority: .utility) { PreparedSplats(cloud) }.value
+                guard generation == splatGeneration else { return }
+                try? splatRenderer?.load(prepared)
+            }
         })
     }
 }

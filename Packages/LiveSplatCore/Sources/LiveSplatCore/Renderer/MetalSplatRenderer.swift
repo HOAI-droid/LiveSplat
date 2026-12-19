@@ -51,7 +51,10 @@ public final class MetalSplatRenderer {
     private let scatter: any MTLComputePipelineState
     private let draw: any MTLRenderPipelineState
 
-    private var input: [any MTLBuffer] = []   // positions, logScales, rotations, opacities, dc, rest
+    private var core: (any MTLBuffer)?   // PackedSplats.core, 32 bytes per splat (R2)
+    private var rest: (any MTLBuffer)?   // fp16 SH rest coefficients
+    /// GPU bytes of the splat data (R2), for the memory display.
+    public private(set) var splatBytes = 0
     private var records: (any MTLBuffer)?
     private var keys: [any MTLBuffer] = []
     private var values: [any MTLBuffer] = []
@@ -104,12 +107,16 @@ public final class MetalSplatRenderer {
         draw = try device.makeRenderPipelineState(descriptor: descriptor)
     }
 
-    /// Uploads a cloud (fp32, shared storage), reordered by chunk (R3).
-    /// Replaces the previous one.
-    public func load(_ input: GaussianCloud) throws {
-        let (cloud, chunks) = SplatChunks.build(input)
-        self.chunks = chunks
-        func buffer(_ a: [Float]) throws -> any MTLBuffer {
+    /// Chunks and packs the cloud, then uploads it (convenience; prepare
+    /// large clouds off the main thread with `PreparedSplats`).
+    public func load(_ cloud: GaussianCloud) throws {
+        try load(PreparedSplats(cloud))
+    }
+
+    /// Uploads prepared splats (shared storage). Replaces the previous ones.
+    public func load(_ prepared: PreparedSplats) throws {
+        chunks = prepared.chunks
+        func buffer<T>(_ a: [T]) throws -> any MTLBuffer {
             let b = a.isEmpty
                 ? device.makeBuffer(length: 16, options: .storageModeShared)
                 : a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
@@ -122,14 +129,17 @@ public final class MetalSplatRenderer {
             }
             return b
         }
-        input = try [cloud.positions, cloud.logScales, cloud.rotations, cloud.logitOpacities, cloud.shDC, cloud.shRest].map(buffer)
-        let n = cloud.count
+        let packed = prepared.packed
+        core = try buffer(packed.core)
+        rest = try buffer(packed.rest)
+        splatBytes = packed.bytes
+        let n = packed.count
         records = try empty(n * 48)
         keys = try [empty(n * 4), empty(n * 4)]
         values = try [empty(n * 4), empty(n * 4)]
         let blocks = (n + RadixSort.blockSize - 1) / RadixSort.blockSize
         counters = try empty(RadixSort.buckets * blocks * 4)
-        shDegree = cloud.shDegree
+        shDegree = packed.shDegree
         splatCount = n
     }
 
@@ -170,7 +180,8 @@ public final class MetalSplatRenderer {
 
         if let enc = commandBuffer.makeComputeCommandEncoder() {
             enc.setComputePipelineState(preprocess)
-            for (i, b) in input.enumerated() { enc.setBuffer(b, offset: 0, index: i) }
+            enc.setBuffer(core, offset: 0, index: 0)
+            enc.setBuffer(rest, offset: 0, index: 5)
             enc.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 6)
             enc.setBuffer(records, offset: 0, index: 7)
             enc.setBuffer(keys[0], offset: 0, index: 8)

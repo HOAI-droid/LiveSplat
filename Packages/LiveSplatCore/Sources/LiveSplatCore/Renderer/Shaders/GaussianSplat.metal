@@ -1,7 +1,8 @@
 // Gaussian splat renderer, baseline for M2 (UNTESTED on hardware so far).
 //
 // Pipeline per frame:
-//   1. splat_preprocess: project every Gaussian (EWA, same math as
+//   1. splat_preprocess: decode the packed splat (R2, fp16 storage, fp32 math),
+//      project every Gaussian (EWA, same math as
 //      Renderer/Projection.swift), evaluate SH, write a 48-byte record and a
 //      back-to-front sort key.
 //   2. radix_histogram / radix_scan / radix_scatter: global LSD radix sort,
@@ -39,41 +40,56 @@ constant float SH_C1 = 0.48860251f;
 constant float SH_C2[5] = { 1.0925484f, -1.0925484f, 0.31539157f, -1.0925484f, 0.5462742f };
 constant float SH_C3[7] = { -0.5900436f, 2.8906114f, -0.4570458f, 0.37317633f, -0.4570458f, 1.4453057f, -0.5900436f };
 
-static float3 load3(device const float* p, uint i) {
-    return float3(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
+static float3 load3h(device const half* p, uint i) {
+    return float3(float(p[i * 3]), float(p[i * 3 + 1]), float(p[i * 3 + 2]));
 }
 
-static float3 shColor(device const float* dc, device const float* rest, uint i, uint degree, uint restCount, float3 dir) {
-    float3 result = SH_C0 * load3(dc, i) + 0.5f;
+// R2 packing (PackedSplats.swift): smallest three in 10 bits each, the
+// largest component's index in the top two bits.
+static float4 unpackSmallestThree(uint comp) {
+    uint largest = comp >> 30;
+    float4 q = float4(0.0f);
+    float sumSquares = 0.0f;
+    for (int i = 3; i >= 0; --i) {
+        if (uint(i) == largest) continue;
+        uint magnitude = comp & 511u;
+        bool negative = ((comp >> 9) & 1u) == 1u;
+        comp >>= 10;
+        float v = 0.70710678f * float(magnitude) / 511.0f;
+        q[i] = negative ? -v : v;
+        sumSquares += v * v;
+    }
+    q[largest] = sqrt(max(0.0f, 1.0f - sumSquares));
+    return q;
+}
+
+static float3 shColor(float3 dc, device const half* rest, uint i, uint degree, uint restCount, float3 dir) {
+    float3 result = SH_C0 * dc + 0.5f;
     if (degree > 0) {
-        device const float* sh = rest + i * restCount * 3;
+        device const half* sh = rest + i * restCount * 3;
         float x = dir.x, y = dir.y, z = dir.z;
-        result += -SH_C1 * y * load3(sh, 0) + SH_C1 * z * load3(sh, 1) - SH_C1 * x * load3(sh, 2);
+        result += -SH_C1 * y * load3h(sh, 0) + SH_C1 * z * load3h(sh, 1) - SH_C1 * x * load3h(sh, 2);
         if (degree > 1) {
             float xx = x * x, yy = y * y, zz = z * z;
-            result += SH_C2[0] * x * y * load3(sh, 3) + SH_C2[1] * y * z * load3(sh, 4)
-                + SH_C2[2] * (2.0f * zz - xx - yy) * load3(sh, 5) + SH_C2[3] * x * z * load3(sh, 6)
-                + SH_C2[4] * (xx - yy) * load3(sh, 7);
+            result += SH_C2[0] * x * y * load3h(sh, 3) + SH_C2[1] * y * z * load3h(sh, 4)
+                + SH_C2[2] * (2.0f * zz - xx - yy) * load3h(sh, 5) + SH_C2[3] * x * z * load3h(sh, 6)
+                + SH_C2[4] * (xx - yy) * load3h(sh, 7);
             if (degree > 2) {
-                result += SH_C3[0] * y * (3.0f * xx - yy) * load3(sh, 8)
-                    + SH_C3[1] * x * y * z * load3(sh, 9)
-                    + SH_C3[2] * y * (4.0f * zz - xx - yy) * load3(sh, 10)
-                    + SH_C3[3] * z * (2.0f * zz - 3.0f * xx - 3.0f * yy) * load3(sh, 11)
-                    + SH_C3[4] * x * (4.0f * zz - xx - yy) * load3(sh, 12)
-                    + SH_C3[5] * z * (xx - yy) * load3(sh, 13)
-                    + SH_C3[6] * x * (xx - 3.0f * yy) * load3(sh, 14);
+                result += SH_C3[0] * y * (3.0f * xx - yy) * load3h(sh, 8)
+                    + SH_C3[1] * x * y * z * load3h(sh, 9)
+                    + SH_C3[2] * y * (4.0f * zz - xx - yy) * load3h(sh, 10)
+                    + SH_C3[3] * z * (2.0f * zz - 3.0f * xx - 3.0f * yy) * load3h(sh, 11)
+                    + SH_C3[4] * x * (4.0f * zz - xx - yy) * load3h(sh, 12)
+                    + SH_C3[5] * z * (xx - yy) * load3h(sh, 13)
+                    + SH_C3[6] * x * (xx - 3.0f * yy) * load3h(sh, 14);
             }
         }
     }
     return max(result, 0.0f);
 }
 
-kernel void splat_preprocess(device const float* positions [[buffer(0)]],
-                             device const float* logScales [[buffer(1)]],
-                             device const float* rotations [[buffer(2)]],
-                             device const float* logitOpacities [[buffer(3)]],
-                             device const float* shDC [[buffer(4)]],
-                             device const float* shRest [[buffer(5)]],
+kernel void splat_preprocess(device const uint* core [[buffer(0)]],  // 8 words per splat (R2)
+                             device const half* shRest [[buffer(5)]],
                              constant Uniforms& u [[buffer(6)]],
                              device SplatRecord* records [[buffer(7)]],
                              device uint* keys [[buffer(8)]],
@@ -99,7 +115,12 @@ kernel void splat_preprocess(device const float* positions [[buffer(0)]],
         i = ranges[lo * 2 + 1] + slot - ranges[lo * 2];
     }
 
-    float3 world = load3(positions, i);
+    uint o = i * 8;
+    float3 world = float3(as_type<float>(core[o]), as_type<float>(core[o + 1]), as_type<float>(core[o + 2]));
+    half2 scaleXY = as_type<half2>(core[o + 4]);
+    half2 scaleZOpacity = as_type<half2>(core[o + 5]);
+    half2 dcRG = as_type<half2>(core[o + 6]);
+    half2 dcB = as_type<half2>(core[o + 7]);
     float3 t = (u.view * float4(world, 1.0f)).xyz;
     float depth = -t.z;
     if (!(depth > u.cameraNear.w)) return;
@@ -112,14 +133,14 @@ kernel void splat_preprocess(device const float* positions [[buffer(0)]],
     float ty = clamp(t.y / depth, -limY, limY) * depth;
 
     // Σ = R S Sᵀ Rᵀ (quaternion stored x, y, z, w).
-    float4 q = float4(rotations[i * 4], rotations[i * 4 + 1], rotations[i * 4 + 2], rotations[i * 4 + 3]);
+    float4 q = unpackSmallestThree(core[o + 3]);
     float x = q.x, y = q.y, z = q.z, w = q.w;
     // Column-major constructor: arguments are columns.
     float3x3 R = float3x3(
         float3(1.0f - 2.0f * (y * y + z * z), 2.0f * (x * y + w * z), 2.0f * (x * z - w * y)),
         float3(2.0f * (x * y - w * z), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z + w * x)),
         float3(2.0f * (x * z + w * y), 2.0f * (y * z - w * x), 1.0f - 2.0f * (x * x + y * y)));
-    float3 s = exp(load3(logScales, i));
+    float3 s = exp(float3(float(scaleXY.x), float(scaleXY.y), float(scaleZOpacity.x)));
     float3x3 M = R * float3x3(float3(s.x, 0, 0), float3(0, s.y, 0), float3(0, 0, s.z));
     float3x3 sigma = M * transpose(M);
 
@@ -141,11 +162,11 @@ kernel void splat_preprocess(device const float* positions [[buffer(0)]],
     float2 center = float2(fx * t.x / depth + u.intrinsics.z, -fy * t.y / depth + u.intrinsics.w);
     if (center.x + radius < 0.0f || center.y + radius < 0.0f || center.x - radius > width || center.y - radius > height) return;
 
-    float opacity = 1.0f / (1.0f + exp(-logitOpacities[i]));
+    float opacity = 1.0f / (1.0f + exp(-float(scaleZOpacity.y)));
     float3 dir = normalize(world - u.cameraNear.xyz);
     uint degree = u.sizes.w;
     uint restCount = (degree + 1) * (degree + 1) - 1;
-    float3 color = shColor(shDC, shRest, i, degree, restCount, dir);
+    float3 color = shColor(float3(float(dcRG.x), float(dcRG.y), float(dcB.x)), shRest, i, degree, restCount, dir);
 
     records[slot].centerRadiusOpacity = float4(center, radius, opacity);
     records[slot].conic = float4(c / det, -b / det, a / det, 0.0f);

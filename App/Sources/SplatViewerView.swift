@@ -158,13 +158,14 @@ struct SplatViewerView: View {
     private func load() async {
         let source = self.source
         do {
-            let loaded = try await Task.detached(priority: .userInitiated) {
+            let (loaded, prepared) = try await Task.detached(priority: .userInitiated) {
                 let scoped = source.securityScoped && source.url.startAccessingSecurityScopedResource()
                 defer { if scoped { source.url.stopAccessingSecurityScopedResource() } }
-                return try SplatFile.load(contentsOf: source.url)
+                let cloud = try SplatFile.load(contentsOf: source.url)
+                return (cloud, PreparedSplats(cloud))
             }.value
             let renderer = try MetalSplatRenderer()
-            try renderer.load(loaded)
+            try renderer.load(prepared)
             let framing = OrbitCamera.framing(loaded)
             self.renderer = renderer
             self.initialOrbit = framing
@@ -365,7 +366,9 @@ extension SplatViewerView {
         guard let cloud, let renderer else { return }
         guard let box = notes.clip else {
             if shown?.count != cloud.count {
-                try? renderer.load(cloud)
+                let prepared = await Task.detached(priority: .userInitiated) { PreparedSplats(cloud) }.value
+                guard !Task.isCancelled else { return }
+                try? renderer.load(prepared)
                 renderVersion += 1
                 shown = cloud
             }
@@ -373,9 +376,12 @@ extension SplatViewerView {
         }
         try? await Task.sleep(for: .milliseconds(120))
         guard !Task.isCancelled else { return }
-        let clipped = await Task.detached(priority: .userInitiated) { cloud.clipped(to: box) }.value
+        let (clipped, prepared) = await Task.detached(priority: .userInitiated) { () -> (GaussianCloud, PreparedSplats) in
+            let clipped = cloud.clipped(to: box)
+            return (clipped, PreparedSplats(clipped))
+        }.value
         guard !Task.isCancelled else { return }
-        try? renderer.load(clipped)
+        try? renderer.load(prepared)
         renderVersion += 1
         shown = clipped
     }

@@ -225,12 +225,11 @@ public struct SplatTrainer: Sendable {
 
         mutating func uniform() -> Float { Float(rng.next() >> 40) / Float(1 << 24) }
 
-        mutating func prepare(views: [TrainingView], cell: Int) {
+        mutating func prepare(cameras: [CameraIntrinsics], cell: Int) {
             guard errors.isEmpty || cellSize != cell else { return }
             cellSize = cell
-            cellsX = views.map { ($0.camera.intrinsics.width + cell - 1) / cell }
-            errors = views.map { v in
-                let k = v.camera.intrinsics
+            cellsX = cameras.map { ($0.width + cell - 1) / cell }
+            errors = cameras.map { k in
                 return [Float](repeating: 1, count: ((k.width + cell - 1) / cell) * ((k.height + cell - 1) / cell))
             }
         }
@@ -247,20 +246,25 @@ public struct SplatTrainer: Sendable {
         }
 
         public mutating func next(views: [TrainingView], parameters: Parameters) -> Batch {
+            next(cameras: views.map(\.camera.intrinsics), parameters: parameters)
+        }
+
+        /// Same, from the image sizes alone (the Metal trainer keeps no CPU images).
+        public mutating func next(cameras: [CameraIntrinsics], parameters: Parameters) -> Batch {
             if parameters.patchesPerStep == 0 {
-                let v = pickView(count: views.count, parameters: parameters)
-                return [(v, [.full(views[v].camera.intrinsics)])]
+                let v = pickView(count: cameras.count, parameters: parameters)
+                return [(v, [.full(cameras[v])])]
             }
-            if parameters.errorSampling > 0 { prepare(views: views, cell: parameters.patchSize) }
+            if parameters.errorSampling > 0 { prepare(cameras: cameras, cell: parameters.patchSize) }
             var byView: [Int: [DifferentiableRasterizer.Patch]] = [:]
             for _ in 0..<parameters.patchesPerStep {
                 if parameters.errorSampling > 0 && uniform() < parameters.errorSampling {
-                    let (v, patch) = drawByError(views: views, size: parameters.patchSize)
+                    let (v, patch) = drawByError(cameras: cameras, size: parameters.patchSize)
                     byView[v, default: []].append(patch)
                     continue
                 }
-                let v = pickView(count: views.count, parameters: parameters)
-                let k = views[v].camera.intrinsics
+                let v = pickView(count: cameras.count, parameters: parameters)
+                let k = cameras[v]
                 let pw = min(parameters.patchSize, k.width), ph = min(parameters.patchSize, k.height)
                 let x0 = Int(rng.next() % UInt64(k.width - pw + 1)), y0 = Int(rng.next() % UInt64(k.height - ph + 1))
                 byView[v, default: []].append(.init(x0: x0, y0: y0, x1: x0 + pw, y1: y0 + ph))
@@ -279,7 +283,7 @@ public struct SplatTrainer: Sendable {
 
         /// A cell with probability proportional to its error; the patch is
         /// centered on a random point of the cell, kept inside the image.
-        mutating func drawByError(views: [TrainingView], size: Int) -> (Int, DifferentiableRasterizer.Patch) {
+        mutating func drawByError(cameras: [CameraIntrinsics], size: Int) -> (Int, DifferentiableRasterizer.Patch) {
             let total = errors.reduce(Float(0)) { $0 + $1.reduce(0, +) }
             var target = uniform() * total
             var view = errors.count - 1, cell = errors[view].count - 1
@@ -289,7 +293,7 @@ public struct SplatTrainer: Sendable {
                     if target < 0 { view = v; cell = c; break search }
                 }
             }
-            let k = views[view].camera.intrinsics
+            let k = cameras[view]
             let pw = min(size, k.width), ph = min(size, k.height)
             let cx = (cell % cellsX[view]) * cellSize + Int(rng.next() % UInt64(cellSize))
             let cy = (cell / cellsX[view]) * cellSize + Int(rng.next() % UInt64(cellSize))
@@ -300,7 +304,11 @@ public struct SplatTrainer: Sendable {
 
     /// 3DGS: 1.1 x the largest camera distance from the camera centroid.
     public static func sceneExtent(_ views: [TrainingView]) -> Float {
-        let centers = views.map(\.camera.position)
+        sceneExtent(cameras: views.map(\.camera))
+    }
+
+    public static func sceneExtent(cameras: [RenderCamera]) -> Float {
+        let centers = cameras.map(\.position)
         let centroid = centers.reduce(SIMD3<Float>.zero, +) / Float(centers.count)
         let radius = centers.map { (($0 - centroid) * ($0 - centroid)).sum().squareRoot() }.max() ?? 0
         return max(1.1 * radius, 0.1)

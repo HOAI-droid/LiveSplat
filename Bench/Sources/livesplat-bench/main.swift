@@ -225,20 +225,34 @@ do {
 
     case "train":
         let count = Int(options["frames"] ?? "")
+        // Working width of instant splats and training (E60), and the width
+        // the held-out views are judged at (default: the working width).
+        let width = Int(options["width"] ?? "") ?? 480
+        let evalWidth = Int(options["eval-width"] ?? "") ?? width
         let truth: [InstantBench.Frame]
         if let path = options["dataset"] {
             truth = try InstantBench.loadScan(directory(path), limit: count)
         } else {
-            truth = SyntheticRoom.frames(count: count ?? 120)
+            let w = max(width, evalWidth)
+            truth = SyntheticRoom.frames(count: count ?? 120, colorWidth: w, colorHeight: w * 3 / 4)
         }
         var noise = TrainBench.Noise()
         if let v = options["pose-noise"].flatMap(Float.init) { noise.translation = v }
         if let v = options["angle-noise"].flatMap(Float.init) { noise.angleDegrees = v }
         if let v = options["exposure-noise"].flatMap(Float.init) { noise.exposure = v }
         let frames = TrainBench.perturb(truth, holdoutEvery: holdoutEvery, noise: noise)
-        var (instant, start) = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery)
-        print(String(format: "Start: %d Instant-Splats, %.2f dB", start.count, instant.psnr ?? 0))
-        let views = TrainBench.views(frames: frames, holdoutEvery: holdoutEvery)
+        var instantParameters = InstantSplatter.Parameters()
+        if let v = options["max-tile"].flatMap(Int.init) { instantParameters.maxTile = v }
+        if let v = options["min-tile"].flatMap(Int.init) { instantParameters.minTile = v }
+        var (instant, start) = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery, workingWidth: width,
+                                                parameters: instantParameters, edgeFilter: DepthEdgeFilter())
+        var views = TrainBench.views(frames: frames, holdoutEvery: holdoutEvery, workingWidth: width)
+        if evalWidth != width {
+            views.heldOut = TrainBench.views(frames: frames, holdoutEvery: holdoutEvery, workingWidth: evalWidth).heldOut
+            instant.psnr = TrainBench.evaluate(start, on: views.heldOut).psnr
+        }
+        print(String(format: "Start: %d Instant-Splats, %.2f dB (Arbeitsbreite %d px, Bewertung %d px)",
+                     start.count, instant.psnr ?? 0, width, evalWidth))
         if let passes = options["color-passes"].flatMap(Int.init), passes > 0 {
             var p = ColorSolver.Parameters()
             p.passes = passes

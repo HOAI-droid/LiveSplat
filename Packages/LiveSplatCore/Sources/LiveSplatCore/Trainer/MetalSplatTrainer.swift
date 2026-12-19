@@ -26,7 +26,8 @@ public final class MetalSplatTrainer {
 
     private let queue: any MTLCommandQueue
     private let pipelines: [String: any MTLComputePipelineState]
-    private let views: [TrainingView]
+    private let cameras: [RenderCamera]
+    private let cameraSizes: [CameraIntrinsics]
     private let targets: any MTLBuffer
     private var targetOffsets: [Int] = []
     private var sampler: SplatTrainer.BatchSampler
@@ -96,21 +97,31 @@ public final class MetalSplatTrainer {
         var pad: UInt32 = 0
     }
 
-    public init(cloud: GaussianCloud, views: [TrainingView], parameters: SplatTrainer.Parameters = .init(),
-                device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) throws {
+    public convenience init(cloud: GaussianCloud, views: [TrainingView], parameters: SplatTrainer.Parameters = .init(),
+                            device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) throws {
+        try self.init(cloud: cloud, cameras: views.map(\.camera), parameters: parameters, device: device) { views[$0].image }
+    }
+
+    /// Loads the camera images one at a time (`image(i)` at the size of
+    /// `cameras[i]`) straight into the fp16 target buffer, so only one fp32
+    /// image is in memory at once (E60): 6 bytes per pixel in total.
+    public init(cloud: GaussianCloud, cameras: [RenderCamera], parameters: SplatTrainer.Parameters = .init(),
+                device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(),
+                image: (Int) throws -> ColorImage) throws {
         guard let device, let queue = device.makeCommandQueue() else { throw MetalTrainerError.noDevice }
-        precondition(!views.isEmpty)
+        precondition(!cameras.isEmpty)
         self.device = device
         self.queue = queue
         self.parameters = parameters
         // Not yet on the GPU: error-driven patches (T4), coarse phase (T8).
         self.parameters.errorSampling = 0
         self.parameters.coarseSteps = 0
-        self.views = views
-        corrections = .init(repeating: ViewCorrection(), count: views.count)
-        exposureMoments = .init(repeating: .init(repeating: 0, count: 12), count: views.count)
-        exposureSteps = .init(repeating: 0, count: views.count)
-        extent = SplatTrainer.sceneExtent(views)
+        self.cameras = cameras
+        cameraSizes = cameras.map(\.intrinsics)
+        corrections = .init(repeating: ViewCorrection(), count: cameras.count)
+        exposureMoments = .init(repeating: .init(repeating: 0, count: 12), count: cameras.count)
+        exposureSteps = .init(repeating: 0, count: cameras.count)
+        extent = SplatTrainer.sceneExtent(cameras: cameras)
         sampler = SplatTrainer.BatchSampler(seed: parameters.seed)
 
         // Training kernels plus the radix sort of the renderer, same math mode as the CPU.
@@ -132,15 +143,24 @@ public final class MetalSplatTrainer {
         }
         self.pipelines = pipelines
 
-        // Camera images as fp16, one after another.
-        var half: [Float16] = []
-        for v in views {
-            targetOffsets.append(half.count)
-            half.append(contentsOf: v.image.rgb.map { Float16($0) })
+        // Camera images as fp16, one after another, written in place.
+        var total = 0
+        for k in cameraSizes {
+            targetOffsets.append(total)
+            total += k.width * k.height * 3
         }
-        guard let targets = half.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }),
+        guard let targets = device.makeBuffer(length: max(16, total * 2), options: .storageModeShared),
               let weights = PhotometricLoss.kernel.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) })
         else { throw MetalTrainerError.allocationFailed }
+        let half = targets.contents().bindMemory(to: Float16.self, capacity: total)
+        for (i, k) in cameraSizes.enumerated() {
+            let img = try image(i)
+            precondition(img.width == k.width && img.height == k.height, "image size differs from its camera")
+            img.rgb.withUnsafeBufferPointer { src in
+                let dst = half + targetOffsets[i]
+                for j in 0..<src.count { dst[j] = Float16(src[j]) }
+            }
+        }
         self.targets = targets
         self.weights = weights
         var start = cloud
@@ -231,7 +251,7 @@ public final class MetalSplatTrainer {
     }
 
     private func uniforms(view v: Int, patch: DifferentiableRasterizer.Patch, scale: Float) -> Uniforms {
-        let camera = views[v].camera
+        let camera = cameras[v]
         let m = camera.view
         let k = camera.intrinsics
         let s = Projection.tileSize
@@ -479,7 +499,7 @@ public final class MetalSplatTrainer {
     // MARK: Step
 
     public func trainStep() throws {
-        let batch = sampler.next(views: views, parameters: parameters)
+        let batch = sampler.next(cameras: cameraSizes, parameters: parameters)
         exposureGradients = [:]
         try accumulate(batch)
         if parameters.optimizeExposure && step >= parameters.correctionWarmup {

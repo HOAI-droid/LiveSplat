@@ -2,6 +2,12 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 19.12.2026 – Feinschliff in höherer Auflösung
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E60 | Der Feinschliff arbeitet mit 960 px (Raum, Fassade) oder 1920 px (Bauteil) statt 480 px. Vorher setzt er die Instant-Splats aus den gespeicherten Keyframes und LiDAR-Tiefen in dieser Breite neu (mit Kantenfilter E59, Tiefe auf der GPU nach Selbsttest). Die Trainingsausschnitte wachsen mit der Breite (64 px bei 480, 128 bei 960, 256 bei 1920), damit ein Schritt denselben Teil der Szene sieht. Die Kamerabilder liegen nur einmal als fp16 auf der GPU (6 Byte je Pixel, Laden Bild für Bild); passt das nicht in min(1,5 GB, 40 % des freien Speichers), wird die Breite in ganzzahligen Stufen verkleinert. Der CPU-Rückfall bleibt bei 480 px. Live bleibt bei 480 px | Synthetischer Raum, bewertet in 960 px: Instant-Splats 24,72 dB (480 px, 54 901 Splats) gegen 26,77 dB (960 px, 123 479). 1000 Schritte: 480 px 33,41 dB (176 s), 960 px mit 64-px-Ausschnitten nur 32,93 dB (315 s), mit 128-px-Ausschnitten 34,91 dB (439 s). Gleiche Zeit: 480 px nach 2000 Schritten 33,95 dB (343 s) und flacht ab, 960 px mit 128 px liegt nach 217 s schon bei 33,78 dB und nach 439 s bei 34,91 dB. Größere Grundkacheln (32 px) bei 960 px: 25,23 dB Start, 32,68 dB nach 1000 Schritten, nicht übernommen. Vorher lagen alle Bilder zusätzlich als fp32 im Speicher (18 statt 6 Byte je Pixel). | Auf dem iPhone messen: Zeit des Neusetzens, Schritte in 60 s, Wärme, Speicher. 1920 px für Bauteile ist nur auf dem Papier geplant (Speicher geprüft, Qualität nicht gemessen). |
+
 ## 19.12.2026 – Kantenfilter für die LiDAR-Tiefe
 
 | Nr. | Entscheidung | Begründung | Folge |

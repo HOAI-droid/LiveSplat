@@ -23,6 +23,10 @@ final class RefineModel {
         guard task == nil else { return }
         var parameters = ScanRefiner.Parameters()
         parameters.seconds = seconds
+        // Splats are set again at 960 px (rooms) or 1920 px (components)
+        // before training; depth on the GPU after its self-check (E60).
+        let mode = ScanDatasetReader.mode(root: scan) ?? .room
+        parameters.depth = .best(parameters: LiveInstantSplats.depthParameters(maxDepth: mode.maxDepthMeters))
         let refiner = ScanRefiner(scan: scan, parameters: parameters)
         let stop = stop
         task = Task.detached(priority: .userInitiated) { [self] in
@@ -149,7 +153,9 @@ struct RefineView: View {
                     StatTile(value: progress.map { $0.backend == .metal ? "GPU" : "CPU" } ?? "…", label: "Rechner")
                 }
                 Group {
-                    if let progress {
+                    if let progress, progress.phase == .rebuilding {
+                        Text("Splats in höherer Auflösung setzen … \(Int(progress.fraction * 100)) %")
+                    } else if let progress {
                         Text("Fehler \(progress.loss, format: .number.precision(.fractionLength(4)))")
                     } else {
                         Text("Keyframes werden geladen …")
@@ -167,7 +173,7 @@ struct RefineView: View {
                     .foregroundStyle(.tint)
                 Text(summary.cancelled ? "Abgebrochen, Stand gespeichert" : "Fertig")
                     .font(.headline)
-                Text("\(summary.steps) Schritte in \(Self.clock(summary.seconds)) auf \(summary.backend == .metal ? "GPU" : "CPU"), \(summary.splatsAfter) Splats")
+                Text("\(summary.steps) Schritte in \(Self.clock(summary.seconds)) auf \(summary.backend == .metal ? "GPU" : "CPU"), \(summary.splatsAfter) Splats\(summary.workingWidth.map { ", \($0) px" } ?? "")")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

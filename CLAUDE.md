@@ -4,7 +4,7 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 
 ## Aktueller Stand
 
-- 19.12.2026: M0 bis M8 im Code so weit, wie es ohne Mac geht. Grundgerüst, Modell-Registry, Benchmark, Aufnahme (ARKit, Keyframes, Ebenen, Nerfstudio-Export), Viewer (.ply, .spz v2–v4 mit eigenem ZSTD, CPU-Referenz, Metal-Renderer mit R2 kompakt, R3 Chunks, R4 MetalFX, R5 Stillstand), Instant-Splats (Tiefe auf GPU mit Selbsttest, T1/T2, Freiraum, Farb-Löser live), Trainer (CPU-Referenz, Metal-Kernels, T3–T8 außer Posen auf der GPU), Live-Training, Feinschliff, Scan-Hinweise, Export (.ply, .spz, glTF, Ausrichtung aus Wand, Ebenen oder Splats, Quest-Preset), Messen, Schnittbox, Ansichten, Store-Texte (E31–E59, Belichtung höchstens 1/120 s, Kantenfilter). Tests grün unter Linux. **Offen:** erster Xcode-Build und Tests auf Mac und iPhone (App-Code, Metal-Renderer, Tiefen- und Trainings-Kernels nie gelaufen), Bundle-ID und Konto, Referenzscans, Desktop-Referenzen, Abnahmen M1–M8 (Anleitung in `Bench/README.md`), R1 Tile-Sortierung, Posen-Korrektur und Replay-Cache auf der GPU, Keyframes in YCbCr 4:2:0, M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
+- 19.12.2026: M0 bis M8 im Code so weit, wie es ohne Mac geht. Grundgerüst, Modell-Registry, Benchmark, Aufnahme (ARKit, Keyframes, Ebenen, Nerfstudio-Export), Viewer (.ply, .spz v2–v4 mit eigenem ZSTD, CPU-Referenz, Metal-Renderer mit R2 kompakt, R3 Chunks, R4 MetalFX, R5 Stillstand), Instant-Splats (Tiefe auf GPU mit Selbsttest, T1/T2, Freiraum, Farb-Löser live), Trainer (CPU-Referenz, Metal-Kernels, T3–T8 außer Posen auf der GPU), Live-Training, Feinschliff, Scan-Hinweise, Export (.ply, .spz, glTF, Ausrichtung aus Wand, Ebenen oder Splats, Quest-Preset), Messen, Schnittbox, Ansichten, Store-Texte (E31–E60, Belichtung höchstens 1/120 s, Kantenfilter, Feinschliff 960/1920 px). Tests grün unter Linux. **Offen:** erster Xcode-Build und Tests auf Mac und iPhone (App-Code, Metal-Renderer, Tiefen- und Trainings-Kernels nie gelaufen), Bundle-ID und Konto, Referenzscans, Desktop-Referenzen, Abnahmen M1–M8 (Anleitung in `Bench/README.md`), R1 Tile-Sortierung, Posen-Korrektur und Replay-Cache auf der GPU, Keyframes in YCbCr 4:2:0, M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -53,7 +53,7 @@ cd Bench && swift run -c release livesplat-bench selftest
 cd Bench && swift run -c release livesplat-bench run --data data --renders results/raw --out results
 cd Bench && swift run -c release livesplat-bench viewer --splats 1000000
 cd Bench && swift run -c release livesplat-bench instant [--dataset <scan>] [--edges mixed] [--edge-filter 0]
-cd Bench && swift run -c release livesplat-bench train [--dataset <scan>] [--compare full] [--luma 2] [--densify-every 100] [--freeze-after 20]
+cd Bench && swift run -c release livesplat-bench train [--dataset <scan>] [--width 960 --patch-size 128 --eval-width 960] [--compare full] [--luma 2] [--densify-every 100] [--freeze-after 20]
 cd Bench && swift run -c release livesplat-bench colors [--dataset <scan>]
 cd Bench && swift run -c release livesplat-bench inspect --dataset <scan>
 cd Bench && swift run -c release livesplat-bench export [--file <splats>] [--budget 500000]

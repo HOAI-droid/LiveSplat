@@ -76,6 +76,7 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
   - 18.12.2026: „Nur Neues“ und Freiraum-Prüfung seit M3. `LiveTrainingBudget`: Anteil 40 %, gekürzt nach Thermik-Status (fair 60 %, serious 25 %, critical aus) und bei verspäteten Kamerabildern (je × 0,7, Erholung 1 % je Bild) (E48). **Offen:** Messung im 5-Minuten-Scan.
 - [ ] Feinschliff nach Scanende in der App
   - 18.12.2026: `Trainer/ScanRefiner.swift` trainiert die Instant-Splats an den Keyframes (Arbeitsbreite 480 px, 30 s, 1 min oder 3 min), GPU nur nach bestandenem Selbsttest gegen die CPU, sonst CPU; Ergebnis `trained_splats.ply` und `refinement.json` im Scan-Ordner (E45). Die App bietet ihn nach jedem Scan an, der Viewer zeigt danach das trainierte Ergebnis. **Offen:** erster Lauf auf dem iPhone, Messung von Zeit, dB und Wärme.
+  - 19.12.2026: Feinschliff mit 960 px (Raum) oder 1920 px (Bauteil), Splats vorher in dieser Breite neu gesetzt, Ausschnitte mitwachsend, Bilder nur als fp16 auf der GPU (E60). Synthetischer Raum bei gleicher Zeit etwa +0,5 dB, bei gleicher Schrittzahl +1,5 dB.
 - [ ] Scan-Hinweise während der Aufnahme
   - 18.12.2026: `Capture/ScanAdvisor.swift` mit Hinweisen „Langsamer bewegen“, „Mehr Licht“, „Mehr Struktur“, „Abstand“ und „Weitergehen“, entprellt (E44). **Offen:** Schwellen mit echten Scans prüfen.
 - **Abnahme:** Tracking bleibt flüssig; Feinschliff nach Scanende höchstens 60 s; kein Thermik-Status „serious" in einem 5-Minuten-Scan.

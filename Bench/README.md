@@ -229,6 +229,24 @@ Die Störung (`--pose-noise` in m, `--angle-noise` in Grad, `--exposure-noise` a
 
 Gleichverteilt erreicht das Training 33,57 dB erst nach 1500 Schritten (192 s): T4 spart rund 31 % Zeit (E41). T3 hilft für Farben ohne Training (Live-Phase), nicht vor dem vollen Training (E40). T8 ist auf der CPU bei gleicher Zeit neutral (E42). T7 hilft bei gestörten Posen deutlich und kostet bei exakten wenig, wenn es erst nach 500 Schritten einsetzt (E43).
 
+### Arbeitsbreite des Feinschliffs (E60)
+
+```bash
+swift run -c release livesplat-bench train --width 480 --eval-width 960
+swift run -c release livesplat-bench train --width 960 --patch-size 128 --eval-width 960
+```
+
+`--width` legt die Breite der Instant-Splats und des Trainings fest, `--eval-width` die Breite, in der die zurückgehaltenen Ansichten bewertet werden (Szene dafür in der größeren Breite gerendert). 19.12.2026, Linux-Container, 4 Threads, Bewertung in 960 px:
+
+| Breite | Ausschnitte | Start (Splats) | 500 Schritte | 1000 Schritte | 2000 Schritte |
+| --- | --- | --- | --- | --- | --- |
+| 480 px | 16 × 64² | 24,72 dB (54 901) | 32,41 dB (83 s) | 33,41 dB (165 s) | 33,95 dB (343 s) |
+| 960 px | 16 × 64² | 26,77 dB (123 479) | 31,75 dB (146 s) | 32,93 dB (297 s) | 33,73 dB (609 s) |
+| **960 px** | **16 × 128²** | 26,77 dB (123 479) | 33,78 dB (217 s) | **34,91 dB (439 s)** | – |
+| 960 px, Grundkachel 32 px | 16 × 64² | 25,23 dB (124 353) | 31,08 dB | 32,68 dB | – |
+
+Mit gleich großen Ausschnitten sieht ein Schritt bei 960 px nur ein Viertel der Szene, darum lernt er langsamer. Mit mitwachsenden Ausschnitten ist 960 px bei gleicher Zeit etwa 0,5 dB besser, und 480 px flacht ab.
+
 19.12.2026, T4 vollständig und T6 (1000 Schritte, Basis 33,59 dB, 203 ms je Schritt):
 
 ```bash

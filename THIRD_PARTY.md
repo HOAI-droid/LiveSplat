@@ -10,7 +10,8 @@ Lizenzangaben gelesen am 18.12.2026 auf den Repo-Seiten bzw. als Lizenz-Tag auf 
 | --- | --- | --- | --- | --- |
 | [msplat](https://github.com/rayanht/msplat) | Trainer-Basis (Metal-Kernels) | Apache 2.0 | App Store | geprüft; offiziell nur macOS 14+, iOS-Port nötig |
 | [MetalSplatter](https://github.com/scier/MetalSplatter) | Referenz für Viewer und Dateiformate | MIT | App Store | geprüft |
-| [spz](https://github.com/nianticlabs/spz) | Formatbeschreibung für den eigenen .spz-Leser (Stand Commit 467602e); Code nicht eingebunden (E27) | MIT | App Store | geprüft |
+| [spz](https://github.com/nianticlabs/spz) | Formatbeschreibung für den eigenen .spz-Leser (Stand Commit 467602e, Version 4 nach README vom 19.12.2026); Code nicht eingebunden (E27, E49) | MIT | App Store | geprüft |
+| [Zstandard, RFC 8878](https://www.rfc-editor.org/rfc/rfc8878) | Spezifikation für den eigenen ZSTD-Decoder (.spz Version 4); kein Code übernommen (E49) | IETF-Text, informativ | App Store | geprüft |
 | [Prompt Depth Anything (Code)](https://github.com/DepthAnything/PromptDA) | Vorlage für Konvertierung | Apache 2.0 | App Store | geprüft |
 
 ## Werkzeuge
@@ -20,6 +21,7 @@ Laufen nur auf dem Entwicklungsrechner, nichts davon landet in der App.
 | Werkzeug | Zweck | Lizenz | Build | Status |
 | --- | --- | --- | --- | --- |
 | [XcodeGen](https://github.com/yonaskolb/XcodeGen) | erzeugt `LiveSplat.xcodeproj` aus `project.yml` | MIT | nicht im Produkt | geprüft, Version 2.44.1 |
+| [python-zstandard](https://github.com/indygreg/python-zstandard) | erzeugt die ZSTD-Testdateien (`Scripts/fixtures/make_zstd_fixtures.py`) | BSD-3-Clause | nicht im Produkt | geprüft, Version 0.26.0 |
 
 ## Modelle
 

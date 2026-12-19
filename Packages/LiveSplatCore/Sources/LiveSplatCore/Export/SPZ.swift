@@ -3,9 +3,9 @@
 //
 // Versions 1–3: one gzip stream holding a 16-byte header and the attribute
 // sections. Version 4 (current writer default): 32-byte plain header plus
-// independently ZSTD-compressed streams. Version 4 is recognized but not yet
-// decoded, because no ZSTD decoder is available without a new dependency
-// (decision E27). Version 1 (float16 positions, never released) is rejected.
+// independently ZSTD-compressed streams, decoded with the own ZSTD decoder
+// (E49) and reassembled into the version 3 payload, whose sections they are.
+// Version 1 (float16 positions, never released) is rejected.
 //
 // Axes: spz stores RUB, LiveSplat's own convention, so no conversion happens.
 
@@ -14,14 +14,12 @@ import Foundation
 public enum SPZError: Error, CustomStringConvertible, Equatable {
     case notSPZ
     case unsupportedVersion(Int)
-    case zstdNotSupported
     case invalid(String)
 
     public var description: String {
         switch self {
         case .notSPZ: return "not an .spz file"
         case .unsupportedVersion(let v): return ".spz version \(v) is not supported"
-        case .zstdNotSupported: return ".spz version 4 (ZSTD) cannot be read yet; save as version 3 or .ply"
         case .invalid(let what): return "invalid .spz: \(what)"
         }
     }
@@ -38,7 +36,7 @@ public enum SPZ {
             return try decodeLegacy(Inflate.gunzip(data))
         }
         if head == [0x4E, 0x47, 0x53, 0x50] { // "NGSP": version 4 plain header
-            throw SPZError.zstdNotSupported
+            return try decodeLegacy(version4Payload([UInt8](data)))
         }
         throw SPZError.notSPZ
     }
@@ -49,6 +47,50 @@ public enum SPZ {
 
     /// SH rest coefficients per color channel stored for a degree.
     static func shDimension(_ degree: Int) -> Int { GaussianCloud.restCoefficients(forDegree: degree) }
+
+    /// Version 4: plain header, table of contents, one ZSTD frame per
+    /// attribute stream (positions, alphas, colors, scales, rotations, SH;
+    /// empty ones omitted). Returns the equivalent version 3 payload.
+    static func version4Payload(_ b: [UInt8]) throws -> [UInt8] {
+        guard b.count >= 32 else { throw SPZError.invalid("short version 4 header") }
+        func u32(_ i: Int) -> Int { Int(b[i]) | Int(b[i + 1]) << 8 | Int(b[i + 2]) << 16 | Int(b[i + 3]) << 24 }
+        func u64(_ i: Int) -> Int { u32(i) | u32(i + 4) << 32 }
+        let version = u32(4)
+        guard version == 4 else { throw SPZError.unsupportedVersion(version) }
+        let n = u32(8)
+        let degree = Int(b[12]), fractionalBits = b[13], flags = b[14], streams = Int(b[15])
+        let toc = u32(16)
+        guard degree <= 4 else { throw SPZError.invalid("SH degree \(degree)") }
+        // Same bound as the reference reader: at most 1024 points per file byte.
+        guard n <= b.count * 1024 else { throw SPZError.invalid("\(n) points in \(b.count) bytes") }
+        let expected = [n * 9, n, n * 3, n * 3, n * 4, n * shDimension(degree) * 3].filter { $0 > 0 }
+        guard streams == expected.count, toc >= 32, toc + streams * 16 <= b.count else {
+            throw SPZError.invalid("\(streams) streams for SH degree \(degree)")
+        }
+        // Version 3 header: magic, version, count, degree, fractional bits, flags (extensions bit dropped), reserved.
+        var out: [UInt8] = [0x4E, 0x47, 0x53, 0x50, 3, 0, 0, 0]
+        for k in 0..<4 { out.append(UInt8(truncatingIfNeeded: n >> (8 * k))) }
+        out += [UInt8(degree), fractionalBits, flags & 0x1, 0]
+        out.reserveCapacity(16 + expected.reduce(0, +))
+        var p = toc + streams * 16
+        for (k, size) in expected.enumerated() {
+            let compressed = u64(toc + k * 16), uncompressed = u64(toc + k * 16 + 8)
+            guard uncompressed == size, compressed > 0, p + compressed <= b.count else {
+                throw SPZError.invalid("stream \(k): \(uncompressed) bytes instead of \(size)")
+            }
+            let decoded: [UInt8]
+            do {
+                decoded = try Zstd.decompress(Array(b[p..<(p + compressed)]))
+            } catch {
+                throw SPZError.invalid("stream \(k): \(error)")
+            }
+            // Skippable extension frames after the last stream add nothing.
+            guard decoded.count == size else { throw SPZError.invalid("stream \(k) decodes to \(decoded.count) bytes") }
+            out += decoded
+            p += compressed
+        }
+        return out
+    }
 
     /// Decodes the uncompressed payload of versions 2 and 3.
     public static func decodeLegacy(_ b: [UInt8]) throws -> GaussianCloud {

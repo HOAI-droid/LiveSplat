@@ -181,10 +181,11 @@ struct SplitMix {
         var points: [Point]
     }
 
-    @Test(arguments: ["v3_sh1", "v2_sh0", "v3_sh3"])
+    @Test(arguments: ["v3_sh1", "v2_sh0", "v3_sh3", "v4_sh1", "v4_sh3"])
     func decodesReferenceFixtures(_ name: String) throws {
         let all = try JSONDecoder().decode([String: Expected].self, from: fixture("spz_expected.json"))
-        let expected = try #require(all[name])
+        // The version 4 fixtures repackage the version 3 ones (make_zstd_fixtures.py).
+        let expected = try #require(all[name.replacingOccurrences(of: "v4_", with: "v3_")])
         let cloud = try SPZ.read(fixture("\(name).spz"))
         #expect(cloud.count == expected.count && cloud.shDegree == expected.degree && cloud.isConsistent)
         for (i, p) in expected.points.enumerated() {
@@ -205,10 +206,10 @@ struct SplitMix {
         }
     }
 
-    @Test func version4IsRecognized() {
+    @Test func version4RejectsBrokenFiles() {
         var header = Data([0x4E, 0x47, 0x53, 0x50, 4, 0, 0, 0])
         header.append(Data(count: 24))
-        #expect(throws: SPZError.zstdNotSupported) { try SPZ.read(header) }
+        #expect(throws: SPZError.invalid("0 streams for SH degree 0")) { try SPZ.read(header) }
         #expect(throws: SPZError.notSPZ) { try SPZ.read(Data("hello".utf8)) }
     }
 
@@ -218,5 +219,35 @@ struct SplitMix {
         let bytes = withUnsafeBytes(of: comp.littleEndian) { Array($0) }
         let q = SPZ.unpackSmallestThree(bytes, 0)
         #expect(abs(q.x - 0.70710678) < 1e-6 && q.y == 0 && q.z == 0 && abs(q.w - 0.70710678) < 1e-6)
+    }
+}
+
+
+@Suite struct ZstdTests {
+    @Test(arguments: ["text", "random", "runs", "mixed", "empty"])
+    func decodesReferenceFrames(_ name: String) throws {
+        let raw = [UInt8](try fixture("zstd_\(name).raw"))
+        for level in [1, 3, 19] {
+            let decoded = try Zstd.decompress(fixture("zstd_\(name)_l\(level).zst"))
+            #expect(decoded == raw, "\(name) level \(level): \(decoded.count) of \(raw.count) bytes")
+        }
+    }
+
+    @Test func framesWithoutSizeAndSkippableFrames() throws {
+        #expect(try Zstd.decompress(fixture("zstd_text_nosize.zst")) == [UInt8](fixture("zstd_text.raw")))
+        #expect(try Zstd.decompress(fixture("zstd_two_frames.zst")) == [UInt8](fixture("zstd_two_frames.raw")))
+    }
+
+    @Test func rejectsGarbage() {
+        #expect(throws: ZstdError.self) { try Zstd.decompress([0x28, 0xB5, 0x2F, 0xFD, 0x00]) }
+        #expect(throws: ZstdError.self) { try Zstd.decompress([1, 2, 3, 4, 5]) }
+    }
+
+    @Test func spzVersion4MatchesVersion3() throws {
+        for degree in ["sh1", "sh3"] {
+            let v3 = try SPZ.read(fixture("v3_\(degree).spz"))
+            let v4 = try SPZ.read(fixture("v4_\(degree).spz"))
+            #expect(v3 == v4)
+        }
     }
 }

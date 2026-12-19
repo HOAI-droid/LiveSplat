@@ -339,8 +339,12 @@ do {
         let cloud: GaussianCloud
         let source: String
         if let file = options["file"] {
+            let begin = ContinuousClock.now
             cloud = try SplatFile.load(contentsOf: URL(fileURLWithPath: file))
+            let d = begin.duration(to: .now)
             source = URL(fileURLWithPath: file).lastPathComponent
+            print(String(format: "Laden %@: %d Splats in %.2f s", source, cloud.count,
+                         Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18))
         } else if let n = options["splats"].flatMap(Int.init) {
             cloud = ViewerTiming.syntheticCloud(count: n, shDegree: 0)
             source = "\(n) zufällige Splats"

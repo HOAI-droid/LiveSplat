@@ -72,6 +72,28 @@ import Testing
         }
     }
 
+    @Test(.enabled(if: device != nil)) func exposureGradientsMatchCPU() throws {
+        let (cloud, views) = scene()
+        var p = SplatTrainer.Parameters()
+        p.threads = 1
+        p.errorSampling = 0
+        p.optimizeExposure = true
+        let gpu = try MetalSplatTrainer(cloud: cloud, views: views, parameters: p, device: Self.device)
+        var normalized = cloud
+        SplatTrainer.normalizeRotations(&normalized)
+        var corrections = [ViewCorrection](repeating: ViewCorrection(), count: views.count)
+        corrections[1].logGain = SIMD3(0.1, -0.05, 0.2)
+        corrections[1].bias = SIMD3(0.02, 0, -0.03)
+        let batch: SplatTrainer.Batch = [(1, [.init(x0: 4, y0: 2, x1: 70, y1: 50)])]
+        let g = try #require(try gpu.exposureGradients(batch: batch, corrections: corrections)[1])
+        let c = try #require(SplatTrainer.gradients(cloud: normalized, views: views, batch: batch, parameters: p,
+                                                    corrections: corrections).views.first)
+        for (a, b) in [(g.logGain, c.logGain), (g.bias, c.bias)] {
+            let scale = max(abs(b.x), abs(b.y), abs(b.z))
+            #expect(max(abs(a.x - b.x), abs(a.y - b.y), abs(a.z - b.z)) <= 2e-3 * scale + 1e-7, "\(a) vs \(b)")
+        }
+    }
+
     @Test(.enabled(if: device != nil)) func stepsMatchCPU() throws {
         let (cloud, views) = scene()
         var p = SplatTrainer.Parameters()

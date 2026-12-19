@@ -158,6 +158,33 @@ func linearLoss(_ cloud: GaussianCloud, _ camera: RenderCamera, _ weights: [Floa
         }
         #expect(worst < 0.01 * largest, "max deviation \(worst) of \(largest)")
     }
+
+    @Test(arguments: [Float(0), 0.2])
+    func ycbcrGradientMatchesFiniteDifferences(weight: Float) {
+        var rng = SplitMix(seed: 6)
+        let w = 11, h = 8
+        let y = (0..<(w * h * 3)).map { _ in rng.uniform(0, 1) }
+        let x = (0..<(w * h * 3)).map { _ in rng.uniform(0, 1) }
+        func loss(_ v: [Float]) -> Float {
+            PhotometricLoss.evaluateYCbCr(rendered: v, target: y, width: w, height: h, ssimWeight: weight, scale: 100, lumaWeight: 3).loss
+        }
+        let r = PhotometricLoss.evaluateYCbCr(rendered: x, target: y, width: w, height: h, ssimWeight: weight, scale: 100, lumaWeight: 3)
+        let ycX = PhotometricLoss.toYCbCr(x), ycY = PhotometricLoss.toYCbCr(y)
+        let eps: Float = 1e-3
+        var worst: Float = 0
+        let largest = r.gradient.map(abs).max()!
+        for i in stride(from: 0, to: x.count, by: 5) {
+            let p0 = i / 3 * 3
+            guard (0..<3).allSatisfy({ abs(ycX[p0 + $0] - ycY[p0 + $0]) > 4 * eps }) else { continue } // L1 kink
+            var p = x, m = x
+            p[i] += eps
+            m[i] -= eps
+            worst = max(worst, abs((loss(p) - loss(m)) / (2 * eps) - r.gradient[i]))
+        }
+        #expect(worst < 0.01 * largest, "max deviation \(worst) of \(largest)")
+        // Equal images: zero loss, and the luma weight shifts the L1 share to Y.
+        #expect(abs(PhotometricLoss.evaluateYCbCr(rendered: y, target: y, width: w, height: h, ssimWeight: 0.2).loss) < 1e-5)
+    }
 }
 
 @Suite struct SplatTrainerTests {

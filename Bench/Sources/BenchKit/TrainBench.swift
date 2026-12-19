@@ -83,7 +83,7 @@ public struct TrainBench: Sendable {
         let batch = p.patchesPerStep == 0 ? "1 Vollbild" : "\(p.patchesPerStep) × \(p.patchSize)² px"
         let t7 = [p.optimizePoses ? "Posen" : nil, p.optimizeExposure ? "Belichtung" : nil].compactMap { $0 }
         return Result(label: label,
-                      parameters: "\(batch) je Schritt, T7 \(t7.isEmpty ? "aus" : t7.joined(separator: "+")), Fehlerwahl \(p.errorSampling), grob \(p.coarseSteps)×\(p.coarseFactor), Flachheit \(p.flatness), Verdichten \(p.densifyEvery == 0 ? "aus" : "alle \(p.densifyEvery) (Fehler \(p.densifyError))"), Einfrieren \(p.freezeAfter == 0 ? "aus" : "nach \(p.freezeAfter) (\(p.freezeRatio))"), \(p.threads) Threads",
+                      parameters: "\(batch) je Schritt, T7 \(t7.isEmpty ? "aus" : t7.joined(separator: "+")), Fehlerwahl \(p.errorSampling), grob \(p.coarseSteps)×\(p.coarseFactor), Flachheit \(p.flatness), Verdichten \(p.densifyEvery == 0 ? "aus" : "alle \(p.densifyEvery) (Fehler \(p.densifyError))"), Einfrieren \(p.freezeAfter == 0 ? "aus" : "nach \(p.freezeAfter) (\(p.freezeRatio))"), YCbCr \(p.lumaWeight == 0 ? "aus" : "Luma ×\(p.lumaWeight)"), \(p.threads) Threads",
                       checkpoints: checkpoints,
                       stepMs: trained * 1000 / Double(max(1, trainer.step)),
                       peakMemoryBytes: MemoryFootprint.sample()?.peakBytes,

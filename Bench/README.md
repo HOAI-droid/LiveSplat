@@ -90,6 +90,23 @@ Referenz vom 18.12.2026 (Linux-Container, x86, 4 Kerne, Swift 6.2 Release), 1 Mi
 
 Auf dem Gerät zeigt der Viewer die mittlere GPU-Zeit pro Bild (aus den Zeitstempeln des Command-Buffers). Für die M2-Abnahme: dieselbe 1-Mio.-Datei laden, einmal herumdrehen, GPU-Zeit ablesen; Ziel unter 16,7 ms (60 Hz).
 
+### Chunks und kompakte Daten (R2, R3), .spz Version 4
+
+```bash
+swift run -c release livesplat-bench chunks
+swift run -c release livesplat-bench export --file <datei.spz>   # gibt die Ladezeit aus
+```
+
+19.12.2026, Linux-Container, Instant-Splats des synthetischen Raums, Kamera im Raum:
+
+| Kantenlänge | Chunks | sichtbar | Auswahl je Bild |
+| --- | ---: | ---: | ---: |
+| 1 m (Standard) | 91 | 31 % | 0,013 ms |
+| 2 m | 38 | 39 % | 0,006 ms |
+| 4 m | 8 | 64 % | 0,001 ms |
+
+Aufbau der Chunks rund 5 ms. Speicher je Splat auf der GPU: SH 0 32 Byte gepackt gegen 56 Byte fp32, SH 3 122 gegen 236 Byte. .spz laden, 1 Mio. Splats SH 3: Version 4 (ZSTD) 0,93 s, Version 3 0,87 s.
+
 ## Instant-Splats (M3)
 
 `livesplat-bench instant` misst Phase A: Tiefe verdichten (Joint-Bilateral mit linearer Anpassung) und flache Scheiben setzen (T1, T2), Keyframe für Keyframe wie während des Scans. Jedes 8. Bild wird zurückgehalten und am Ende mit dem CPU-Rasterizer gerendert (PSNR, Abdeckung).
@@ -186,6 +203,22 @@ Die Störung (`--pose-noise` in m, `--angle-noise` in Grad, `--exposure-noise` a
 
 Gleichverteilt erreicht das Training 33,57 dB erst nach 1500 Schritten (192 s): T4 spart rund 31 % Zeit (E41). T3 hilft für Farben ohne Training (Live-Phase), nicht vor dem vollen Training (E40). T8 ist auf der CPU bei gleicher Zeit neutral (E42). T7 hilft bei gestörten Posen deutlich und kostet bei exakten wenig, wenn es erst nach 500 Schritten einsetzt (E43).
 
+19.12.2026, T4 vollständig und T6 (1000 Schritte, Basis 33,59 dB, 203 ms je Schritt):
+
+```bash
+swift run -c release livesplat-bench train --densify-every 100
+swift run -c release livesplat-bench train --freeze-after 20
+swift run -c release livesplat-bench train --luma 2
+```
+
+| Trick | Variante | Ergebnis |
+| --- | --- | --- |
+| T4 Verdichten | alle 100 Schritte, Fehler > 0,12 | 33,58 dB, 202 ms je Schritt, 87 neue Splats |
+| T4 Einfrieren | nach 20 Messungen, unter 5 % | 33,57 dB, 212 ms je Schritt, 51 Splats eingefroren |
+| T6 YCbCr-Verlust | Helligkeit ×2 / ×4 | 33,60 / 33,36 dB (RGB 33,59 dB) |
+
+Der synthetische Raum hat keine Löcher, deshalb findet die Verdichtung kaum Stellen (E53).
+
 ## Export (M8)
 
 ```bash
@@ -245,3 +278,15 @@ Simuliert einen Scan: Keyframes des synthetischen Raums kommen in Echtzeit (4 pr
 | live, Anteil 100 % | 26,2 s | 105 | 0 | 681 | 48 718 | 30,71 dB | 0,8636 |
 
 Mit Training entfernt die Freiraum-Prüfung mehr Splats, weil trainierte Splats genauer liegen. **Offen:** dieselbe Messung auf dem iPhone während eines echten Scans, dazu Bildrate der Vorschau und Thermik-Status; danach über den Standard und die GPU-Fassung entscheiden.
+
+Farb-Löser für neue Splats (`--colors 0,1,2`, 19.12.2026):
+
+| Lauf | ms je Keyframe | übersprungen | PSNR |
+| --- | ---: | ---: | ---: |
+| ohne | 88 | 0 | 24,68 dB |
+| Training 40 % | 88 | 0 | 28,20 dB |
+| Löser 1 Durchgang | 369 | 33 | 25,35 dB |
+| Löser 1 Durchgang + Training | 387 | 41 | 26,10 dB |
+| Löser 2 Durchgänge | 617 | 61 | 25,76 dB |
+
+Auf der CPU kostet der Löser mehr Keyframes, als er an Farbe gewinnt; Standard aus (E51).

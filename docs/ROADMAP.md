@@ -32,15 +32,16 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 
 ### M2 Viewer
 - [ ] .ply und .spz laden
-  - 18.12.2026: `GaussianCloud`, Inria-.ply lesen und schreiben (Rundlauf SH 0–3), .spz Version 2 und 3 mit eigenem gzip-Decoder, gegen unabhängig erzeugte Testdateien geprüft (E26–E28). 1 Mio. Splats SH 3 unter Linux: .ply 0,50 s, .spz 1,16 s. **Offen:** .spz Version 4 (ZSTD, E27), Ladezeit auf dem iPhone.
+  - 18.12.2026: `GaussianCloud`, Inria-.ply lesen und schreiben (Rundlauf SH 0–3), .spz Version 2 und 3 mit eigenem gzip-Decoder, gegen unabhängig erzeugte Testdateien geprüft (E26–E28). 1 Mio. Splats SH 3 unter Linux: .ply 0,50 s, .spz 1,16 s. 19.12.2026: .spz Version 4 mit eigenem ZSTD-Decoder (E54), 1 Mio. Splats SH 3 in 0,93 s. **Offen:** Ladezeit auf dem iPhone.
 - [ ] Rasterizer mit globaler Radix-Sortierung als Basis, Frame-Time-Anzeige
   - 18.12.2026: CPU-Referenz (EWA-Projektion, SH, Radix-Sort mit GPU-Blockstruktur, Kacheln 16 × 16, Rasterizer) mit von Hand gerechneten Werten getestet. Metal-Renderer (Vorverarbeitung, 4 Radix-Durchläufe, instanzierte Quads) und Viewer in der App mit Orbit-Steuerung und GPU-Zeit geschrieben (E29, E30). **Offen:** erster Lauf auf Mac und iPhone, Vergleich GPU gegen CPU-Referenz, Messung der Abnahme.
 - [ ] Hybride Sortierung mit Tile-Speicher (R1), kompakte Daten (R2), Chunks (R3), MetalFX (R4)
+  - 19.12.2026: R2 (32 Byte je Splat bei SH 0), R3 (Würfel 1 m, 31 % sichtbar), R5 (zeichnen nur bei Änderung) umgesetzt, R4 als Schalter (E55); macOS-Test GPU gegen CPU mit und ohne Culling. **Offen:** R1, Bildrate auf dem iPhone.
 - **Abnahme:** 1 Mio. Splats mit mindestens 60 Hz nativ und 120 Hz mit Hochskalierung, kein sichtbares Umspringen beim Drehen.
 
 ### M3 Instant-Splats
 - [ ] Tiefe verdichten mit GPU-Bilateralfilter
-  - 18.12.2026: Joint-Bilateral mit Konfidenz, Kantenauswahl und linearer Anpassung als CPU-Referenz (`Depth/DepthUpsampler.swift`), getestet: konstante Tiefe exakt, Tiefenkanten ohne Zwischenwerte, geneigte Ebene 0,07 % Fehler (E35). Metal-Kernel geschrieben, macOS-Test gegen CPU vorhanden. **Offen:** Kernel auf Mac und iPhone laufen lassen, Live-Pfad auf GPU umstellen.
+  - 18.12.2026: Joint-Bilateral mit Konfidenz, Kantenauswahl und linearer Anpassung als CPU-Referenz (`Depth/DepthUpsampler.swift`), getestet: konstante Tiefe exakt, Tiefenkanten ohne Zwischenwerte, geneigte Ebene 0,07 % Fehler (E35). Metal-Kernel geschrieben, macOS-Test gegen CPU vorhanden. 19.12.2026: Live-Pfad nutzt die GPU nach bestandenem Selbsttest, sonst CPU mit Hinweis (E50). **Offen:** Kernel auf Mac und iPhone laufen lassen.
 - [x] Flache Scheiben-Initialisierung (T1), detailabhängige Dichte (T2)
   - 18.12.2026: `Trainer/InstantSplatter.swift`, Quadtree 16 bis 2 px, Parameter gemessen (E33). Synthetischer Raum: 24,68 dB auf zurückgehaltenen Ansichten, T2 +2,8 dB.
 - [ ] Live-Anzeige im Kamerabild, Freiraum-Prüfung gegen Floater
@@ -61,14 +62,14 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 - [x] Farb-Löser (T3)
   - 18.12.2026: `Trainer/ColorSolver.swift`, konvergiert in 3 Durchgängen (27,32 dB gegen 27,35 dB nach 5) und schlägt Adam auf der Grundfarbe bei gleicher Zeit um 0,6 dB (E40). Kein Gewinn vor dem vollen Training, Einsatz live in M6.
 - [ ] Fehlersteuerung, Einfrieren, Verdichtung an Fehlerpixeln (T4)
-  - 18.12.2026: Kachelwahl nach Fehler gemessen und Standard (E41): gleiche Qualität in rund 31 % weniger Zeit. **Offen:** Einfrieren, Verdichtung an Fehlerpixeln, GPU-Fassung.
+  - 18.12.2026: Kachelwahl nach Fehler gemessen und Standard (E41): gleiche Qualität in rund 31 % weniger Zeit. 19.12.2026: Einfrieren und Verdichtung an Fehlerpixeln eingebaut und gemessen, auf dem synthetischen Raum neutral, Standard aus (E53). **Offen:** Messung mit echten Scans, GPU-Fassung.
 - [ ] Training im Kameraformat YCbCr (T6), Posen und Belichtung mitoptimieren (T7), Auflösungsstufen (T8)
-  - 18.12.2026: T8 eingebaut und gemessen, auf der CPU bei gleicher Zeit neutral, Standard aus (E42). T7 eingebaut: bei gestörten Posen +2,3 dB, bei exakten −0,13 dB, Standard aus bis zur Messung mit echten Scans (E43). **Offen:** T6, T7 im Metal-Trainer, Messung auf der GPU.
+  - 18.12.2026: T8 eingebaut und gemessen, auf der CPU bei gleicher Zeit neutral, Standard aus (E42). T7 eingebaut: bei gestörten Posen +2,3 dB, bei exakten −0,13 dB, Standard aus bis zur Messung mit echten Scans (E43). 19.12.2026: T6 als YCbCr-Verlust (E56), Belichtung aus T7 im Metal-Trainer (E57). **Offen:** Keyframes in 4:2:0 speichern, Posen im Metal-Trainer, Messung auf der GPU.
 - **Abnahme:** jeder Trick einzeln im A/B-Vergleich gemessen; gesamt höchstens 1 dB unter der Desktop-Referenz in höchstens 90 s.
 
 ### M6 Training während des Scans
 - [ ] Live-Schleife mit Budget pro Bild (siehe KONZEPT, Abschnitt Live-Schleife)
-  - 18.12.2026: Training während des Scans in `LiveInstantSplats` (gleiche Warteschlange wie die Instant-Splats, Abgleich bei jedem Keyframe, neue Ansichten bevorzugt, höchstens 60 Ansichten im Speicher), Schalter in der App, Standard aus (E48). Simulierter Scan: 24,68 → 28,99 dB bei 40 % Anteil. **Offen:** Messung auf dem iPhone, GPU-Fassung, Farb-Löser für neue Splats.
+  - 18.12.2026: Training während des Scans in `LiveInstantSplats` (gleiche Warteschlange wie die Instant-Splats, Abgleich bei jedem Keyframe, neue Ansichten bevorzugt, höchstens 60 Ansichten im Speicher), Schalter in der App, Standard aus (E48). Simulierter Scan: 24,68 → 28,99 dB bei 40 % Anteil. 19.12.2026: Farb-Löser für neue Splats eingebaut, auf der CPU zu teuer, Standard aus (E51). **Offen:** Messung auf dem iPhone, GPU-Fassung.
 - [ ] Nur Neues hinzufügen, Freiraum-Prüfung, Thermik-Regler (T11)
   - 18.12.2026: „Nur Neues“ und Freiraum-Prüfung seit M3. `LiveTrainingBudget`: Anteil 40 %, gekürzt nach Thermik-Status (fair 60 %, serious 25 %, critical aus) und bei verspäteten Kamerabildern (je × 0,7, Erholung 1 % je Bild) (E48). **Offen:** Messung im 5-Minuten-Scan.
 - [ ] Feinschliff nach Scanende in der App
@@ -79,6 +80,7 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 
 ### M7 Neural Engine
 - [ ] Prompt Depth Anything Small nach Core ML konvertieren, INT8- und palettisierte Varianten messen
+  - 19.12.2026: offen, braucht coremltools auf dem Mac und die Lizenzklärung; die Schnittstelle `DepthBackend` nimmt das Modell später auf.
 - [ ] Lizenz der Small-Transparent-Variante klären, dann ggf. einbauen
 - **Abnahme:** Tiefe pro Keyframe schneller als die Keyframe-Rate; messbarer Gewinn an dünnen Kanten, Profilen und Glas.
 
@@ -86,7 +88,7 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 - [ ] .ply (Y oben oder COLMAP), .spz, glTF mit `KHR_gaussian_splatting`, Nerfstudio-Datensatz, Quest-Preset
   - 18.12.2026: `Export/SplatExporter.swift`, `SPZ.write` (Version 3, eigener gzip-Kompressor), `GLTFSplat` (.glb nach der ratifizierten Erweiterung), Quest-Preset mit 500 000 Splats nach Anteil am Bild; Exportfenster im Viewer mit Teilen (E46). Messung in `Bench/README.md`. Datensatz als .zip aus der Scanliste teilen (`ZipWriter`, geprüft mit Python `zipfile`). **Offen:** Öffnen in SuperSplat und auf der Quest 3 prüfen.
 - [ ] Boden auf Y = 0, Achsausrichtung am Grundriss, Kontrollmaß
-  - 18.12.2026: Boden und Wandrichtung aus den flachen Splats geschätzt, Drehung samt SH-Koeffizienten (E46). Kontrollmaß im Viewer (E47); Wand antippen im Messmodus legt die Achse für Exporte fest. **Offen:** ARKit-Ebenen als zweite Quelle.
+  - 18.12.2026: Boden und Wandrichtung aus den flachen Splats geschätzt, Drehung samt SH-Koeffizienten (E46). Kontrollmaß im Viewer (E47); Wand antippen im Messmodus legt die Achse für Exporte fest. 19.12.2026: ARKit-Ebenen in `planes.json` als zweite Quelle (E52). **Offen:** Prüfung mit echten Räumen.
 - [ ] Messen, Schnittbox, gespeicherte Ansichten
   - 18.12.2026: Messen von Punkt zu Punkt und Kontrollmaß im Viewer (`Renderer/SplatPicker.swift`, E47): Treffer bei halber aufsummierter Deckkraft, Maße und Maßstab je Scan in `measurements.json`, Exporte übernehmen den korrigierten Maßstab. Schnittbox mit Grundriss-Voreinstellung und gespeicherte Ansichten samt Schnitt in `views.json`. **Offen:** Messung an einer Referenzstrecke auf dem iPhone.
 - **Abnahme:** Dateien öffnen fehlerfrei in SuperSplat und auf der Quest 3; Messung auf der Referenzstrecke unter 1 % Abweichung.

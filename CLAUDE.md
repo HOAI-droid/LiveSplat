@@ -4,7 +4,7 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 
 ## Aktueller Stand
 
-- 18.12.2026: M0 bis M5 in Arbeit. Code für Grundgerüst, Modell-Registry, Benchmark, Aufnahme (ARKit, Keyframes, Nerfstudio-Export), Viewer (.ply/.spz, CPU-Referenz, Metal-Renderer), Instant-Splats (Tiefe verdichten, flache Scheiben T1/T2, Freiraum-Prüfung, Live-Overlay; E33–E35) und Trainer-Kern (CPU-Referenz mit geprüften Gradienten, Kachel-Batches, Metal-Kernels; E36–E39), Beschleuniger T3, T4, T7, T8 gemessen (E40–E43), Scan-Hinweise, Feinschliff nach dem Scan und Export (.ply, .spz, glTF, Ausrichtung, Quest-Preset) Messen mit Kontrollmaß, Schnittbox, Ansichten, Datensatz als .zip und Live-Training während des Scans (experimentell) in der App (E44–E48) steht, App-Oberfläche nach Konzept mit Dark Mode als Standard (E31, E32), Tests grün unter Linux. **Offen:** erster Xcode-Build und Test auf dem iPhone (Metal-Renderer, Tiefen- und Trainings-Kernels bisher nie gelaufen), Bundle-ID, Referenzscans, Desktop-Referenzen, Messungen der Abnahmen M1–M4 (Anleitung in `Bench/README.md`), .spz Version 4 lesen (E27).
+- 19.12.2026: M0 bis M8 im Code so weit, wie es ohne Mac geht. Grundgerüst, Modell-Registry, Benchmark, Aufnahme (ARKit, Keyframes, Ebenen, Nerfstudio-Export), Viewer (.ply, .spz v2–v4 mit eigenem ZSTD, CPU-Referenz, Metal-Renderer mit R2 kompakt, R3 Chunks, R4 MetalFX, R5 Stillstand), Instant-Splats (Tiefe auf GPU mit Selbsttest, T1/T2, Freiraum, Farb-Löser live), Trainer (CPU-Referenz, Metal-Kernels, T3–T8 außer Posen auf der GPU), Live-Training, Feinschliff, Scan-Hinweise, Export (.ply, .spz, glTF, Ausrichtung aus Wand, Ebenen oder Splats, Quest-Preset), Messen, Schnittbox, Ansichten, Store-Texte (E31–E57). Tests grün unter Linux. **Offen:** erster Xcode-Build und Tests auf Mac und iPhone (App-Code, Metal-Renderer, Tiefen- und Trainings-Kernels nie gelaufen), Bundle-ID und Konto, Referenzscans, Desktop-Referenzen, Abnahmen M1–M8 (Anleitung in `Bench/README.md`), R1 Tile-Sortierung, Posen-Korrektur und Replay-Cache auf der GPU, Keyframes in YCbCr 4:2:0, M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -53,12 +53,13 @@ cd Bench && swift run -c release livesplat-bench selftest
 cd Bench && swift run -c release livesplat-bench run --data data --renders results/raw --out results
 cd Bench && swift run -c release livesplat-bench viewer --splats 1000000
 cd Bench && swift run -c release livesplat-bench instant [--dataset <scan>]
-cd Bench && swift run -c release livesplat-bench train [--dataset <scan>] [--compare full]
+cd Bench && swift run -c release livesplat-bench train [--dataset <scan>] [--compare full] [--luma 2] [--densify-every 100] [--freeze-after 20]
 cd Bench && swift run -c release livesplat-bench colors [--dataset <scan>]
 cd Bench && swift run -c release livesplat-bench inspect --dataset <scan>
 cd Bench && swift run -c release livesplat-bench export [--file <splats>] [--budget 500000]
 cd Bench && swift run -c release livesplat-bench pick [--padding 950000]
-cd Bench && swift run -c release livesplat-bench live [--shares 0.2,0.4,1]
+cd Bench && swift run -c release livesplat-bench live [--shares 0.2,0.4,1] [--colors 0,1,2]
+cd Bench && swift run -c release livesplat-bench chunks
 # Xcode-Projekt nach Änderungen an project.yml neu erzeugen (E16)
 xcodegen
 # Registry-Prüfung von Hand (läuft sonst als Build-Phase)

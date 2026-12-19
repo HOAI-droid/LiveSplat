@@ -27,6 +27,8 @@ struct TrainUniforms {
     uint4 tiles;          // tilesX, tilesY, offset of the target image (in values), unused
     float4 background;    // rgb, loss scale (1 / patches per step)
     float4 loss;          // SSIM weight, unused x3
+    float4 gain;          // T7 exposure: rendered' = gain * rendered + bias (rgb, unused)
+    float4 bias;
 };
 
 // Record per splat (16 floats): center x, y, depth, radius, conic A, B, C,
@@ -280,7 +282,7 @@ kernel void loss_prepare(device const float* image [[buffer(0)]],
     uint t = u.tiles.z + ((u.patch.y + gid.y) * u.sizes.x + u.patch.x + gid.x) * 3;
     float l1Scale = (1.0f - u.loss.x) * u.background.w / float(n * 3);
     for (uint c = 0; c < 3; ++c) {
-        float x = image[o * 3 + c], y = float(targets[t + c]);
+        float x = u.gain[c] * image[o * 3 + c] + u.bias[c], y = float(targets[t + c]);
         float diff = x - y;
         gradient[o * 3 + c] = diff > 0.0f ? l1Scale : (diff < 0.0f ? -l1Scale : 0.0f);
         planes[(c * 5 + 0) * n + o] = x;

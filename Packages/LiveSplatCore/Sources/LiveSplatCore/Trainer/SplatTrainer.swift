@@ -132,6 +132,10 @@ public struct SplatTrainer: Sendable {
         public var freezeAfter = 0
         public var freezeRatio: Float = 0.05
 
+        /// T6: loss in YCbCr with the luma weighted `lumaWeight` times each
+        /// chroma channel (0 = loss in RGB, as in 3DGS).
+        public var lumaWeight: Float = 0
+
         /// Only the base color is trained (baseline for the color solver, T3).
         public var colorOnly = false
 
@@ -339,8 +343,11 @@ public struct SplatTrainer: Sendable {
                 if !correction.isIdentity {
                     for k in rendered.indices { rendered[k] = gain[k % 3] * rendered[k] + correction.bias[k % 3] }
                 }
-                var r = PhotometricLoss.evaluate(rendered: rendered, target: target, width: patch.width,
-                                                 height: patch.height, ssimWeight: parameters.ssimWeight, scale: scale)
+                var r = parameters.lumaWeight > 0
+                    ? PhotometricLoss.evaluateYCbCr(rendered: rendered, target: target, width: patch.width, height: patch.height,
+                                                    ssimWeight: parameters.ssimWeight, scale: scale, lumaWeight: parameters.lumaWeight)
+                    : PhotometricLoss.evaluate(rendered: rendered, target: target, width: patch.width,
+                                               height: patch.height, ssimWeight: parameters.ssimWeight, scale: scale)
                 loss += r.loss; l1 += r.l1 * scale; ssim += r.ssim * scale
                 errors.append(r.l1)
                 if !correction.isIdentity || parameters.optimizeExposure {

@@ -4,7 +4,8 @@
 //
 // One command buffer per (view, patch) render up to the tile counts, which
 // are read back to size the sort; then binning, forward, loss and backward.
-// Adam runs once per step. Not yet on the GPU: the flatness term and the
+// Adam runs once per step. Exposure correction (T7) works like the CPU
+// trainer; pose correction does not run on the GPU yet. Not yet on the GPU: the flatness term and the
 // per-render buffer reuse (buffers are allocated per render in this first
 // version). Storage is shared (unified memory), parameters
 // in fp32, camera images in fp16.
@@ -29,6 +30,12 @@ public final class MetalSplatTrainer {
     private let targets: any MTLBuffer
     private var targetOffsets: [Int] = []
     private var sampler: SplatTrainer.BatchSampler
+    /// T7 on the GPU: exposure per view (gain and bias). Pose corrections
+    /// stay CPU only; `optimizePoses` is ignored here.
+    public private(set) var corrections: [ViewCorrection]
+    private var exposureMoments: [[Float]]
+    private var exposureSteps: [Int]
+    private var exposureGradients: [Int: ViewGradient] = [:]
 
     private var count = 0
     private var shDegree = 0
@@ -67,6 +74,8 @@ public final class MetalSplatTrainer {
         var tiles: SIMD4<UInt32>
         var background: SIMD4<Float>
         var loss: SIMD4<Float>
+        var gain: SIMD4<Float>
+        var bias: SIMD4<Float>
     }
 
     struct SortParams {
@@ -98,6 +107,9 @@ public final class MetalSplatTrainer {
         self.parameters.errorSampling = 0
         self.parameters.coarseSteps = 0
         self.views = views
+        corrections = .init(repeating: ViewCorrection(), count: views.count)
+        exposureMoments = .init(repeating: .init(repeating: 0, count: 12), count: views.count)
+        exposureSteps = .init(repeating: 0, count: views.count)
         extent = SplatTrainer.sceneExtent(views)
         sampler = SplatTrainer.BatchSampler(seed: parameters.seed)
 
@@ -231,7 +243,9 @@ public final class MetalSplatTrainer {
             patch: SIMD4(UInt32(patch.x0), UInt32(patch.y0), UInt32(patch.x1), UInt32(patch.y1)),
             tiles: SIMD4(UInt32((k.width + s - 1) / s), UInt32((k.height + s - 1) / s), UInt32(targetOffsets[v]), 0),
             background: SIMD4(parameters.background, scale),
-            loss: SIMD4(parameters.ssimWeight, 0, 0, 0))
+            loss: SIMD4(parameters.ssimWeight, 0, 0, 0),
+            gain: SIMD4(exp(corrections[v].logGain.x), exp(corrections[v].logGain.y), exp(corrections[v].logGain.z), 1),
+            bias: SIMD4(corrections[v].bias, 0))
     }
 
     /// Stable LSD radix sort of `count` keys with values, `passes` x 8 bits;
@@ -402,6 +416,23 @@ public final class MetalSplatTrainer {
                 enc.setBuffer(dImage, offset: 0, index: 3)
                 dispatch2D(enc, "ssim_combine", pw, ph)
             }
+        }
+        if parameters.optimizeExposure {
+            // dImage holds dL/d(corrected image): sum the exposure gradient
+            // on the CPU (a patch is small) and chain to the raw image.
+            let g = dImage.contents().assumingMemoryBound(to: Float.self)
+            let x = image.contents().assumingMemoryBound(to: Float.self)
+            let gain = SIMD3(u.gain.x, u.gain.y, u.gain.z)
+            var vg = exposureGradients[v] ?? ViewGradient()
+            for k in 0..<(pixels * 3) {
+                let c = k % 3
+                vg.logGain[c] += g[k] * gain[c] * x[k]
+                vg.bias[c] += g[k]
+                g[k] *= gain[c]
+            }
+            exposureGradients[v] = vg
+        }
+        try run { enc in
             // 5. Backward per pixel, then per splat.
             enc.setBuffer(records, offset: 0, index: 0)
             enc.setBuffer(splats[0], offset: 0, index: 1)
@@ -449,7 +480,11 @@ public final class MetalSplatTrainer {
 
     public func trainStep() throws {
         let batch = sampler.next(views: views, parameters: parameters)
+        exposureGradients = [:]
         try accumulate(batch)
+        if parameters.optimizeExposure && step >= parameters.correctionWarmup {
+            for (v, g) in exposureGradients where v != 0 { updateExposure(v, g) }
+        }
         step += 1
         let p = parameters
         let bc1 = 1 - pow(p.beta1, Float(step)), bc2 = 1 - pow(p.beta2, Float(step))
@@ -473,6 +508,34 @@ public final class MetalSplatTrainer {
             dispatch1D(enc, "train_normalize_rotations", count)
         }
         if p.pruneEvery > 0 && step % p.pruneEvery == 0 { try prune() }
+    }
+
+    /// Exposure gradients of one batch with the given corrections (tests).
+    func exposureGradients(batch: SplatTrainer.Batch, corrections c: [ViewCorrection]) throws -> [Int: ViewGradient] {
+        corrections = c
+        exposureGradients = [:]
+        try accumulate(batch)
+        for b in grads { memset(b.contents(), 0, b.length) }
+        return exposureGradients
+    }
+
+    /// Adam on one view's exposure, as SplatTrainer.updateCorrection.
+    private func updateExposure(_ v: Int, _ g: ViewGradient) {
+        let p = parameters
+        exposureSteps[v] += 1
+        let t = Float(exposureSteps[v])
+        let bc1 = 1 - pow(p.beta1, t), bc2 = 1 - pow(p.beta2, t)
+        let grads: [Float] = [g.logGain.x, g.logGain.y, g.logGain.z, g.bias.x, g.bias.y, g.bias.z]
+        var delta = [Float](repeating: 0, count: 6)
+        for k in 0..<6 {
+            let m = p.beta1 * exposureMoments[v][k] + (1 - p.beta1) * grads[k]
+            let s = p.beta2 * exposureMoments[v][6 + k] + (1 - p.beta2) * grads[k] * grads[k]
+            exposureMoments[v][k] = m
+            exposureMoments[v][6 + k] = s
+            delta[k] = -p.exposure / bc1 * m / (s.squareRoot() / bc2.squareRoot() + 1e-12)
+        }
+        corrections[v].logGain += SIMD3(delta[0], delta[1], delta[2])
+        corrections[v].bias += SIMD3(delta[3], delta[4], delta[5])
     }
 
     public func train(steps: Int) throws {

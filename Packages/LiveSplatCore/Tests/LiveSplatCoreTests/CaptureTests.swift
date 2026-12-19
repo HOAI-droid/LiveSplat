@@ -349,3 +349,28 @@ func approx(_ a: Float, _ b: Float, _ tolerance: Float = 1e-4) -> Bool { abs(a -
         #expect(ScanSummary(url: root, name: "x", keyframes: nil).mode == nil)
     }
 }
+
+@Suite struct ExposureLimitTests {
+    let limit = ExposureLimit()
+
+    @Test func shortExposureStaysUnchanged() {
+        #expect(limit.adjusted(duration: 1.0 / 250, iso: 200, minISO: 32, maxISO: 3000, minDuration: 1e-5) == nil)
+    }
+
+    @Test func longExposureIsTradedForISOAtSameBrightness() throws {
+        let r = try #require(limit.adjusted(duration: 1.0 / 30, iso: 400, minISO: 32, maxISO: 3000, minDuration: 1e-5))
+        #expect(abs(r.duration - 1.0 / 120) < 1e-9)
+        #expect(abs(r.iso - 1600) < 0.01)
+        #expect(abs(r.duration * Double(r.iso) - (1.0 / 30) * 400) < 1e-6)
+    }
+
+    @Test func isoCeilingKeepsBrightnessAndShortensAsFarAsPossible() throws {
+        let r = try #require(limit.adjusted(duration: 1.0 / 30, iso: 1500, minISO: 32, maxISO: 3000, minDuration: 1e-5))
+        #expect(r.iso == 3000)
+        #expect(abs(r.duration - 1.0 / 60) < 1e-9)
+    }
+
+    @Test func alreadyAtCeilingStaysUnchanged() {
+        #expect(limit.adjusted(duration: 1.0 / 30, iso: 3000, minISO: 32, maxISO: 3000, minDuration: 1e-5) == nil)
+    }
+}

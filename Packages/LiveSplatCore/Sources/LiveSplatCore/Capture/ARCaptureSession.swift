@@ -1,6 +1,6 @@
 // ARKit capture for phase 1 (M1): runs world tracking with LiDAR scene depth,
-// fixes exposure, white balance and focus after one second of automatic
-// adjustment, picks keyframes and writes them as a Nerfstudio dataset.
+// fixes exposure (at most 1/120 s, E58), white balance and focus after one
+// second of automatic adjustment, picks keyframes and writes them as a Nerfstudio dataset.
 //
 // Threads: ARKit delivers frames on `frameQueue`, where the keyframe decision
 // runs (budget below 1 ms). Encoding and file writes run on `ioQueue`. At most
@@ -160,6 +160,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             status.depthBackendNote = depthBackend?.note
             selector = KeyframeSelector(policy: policy)
             firstTimestamp = nil
+            meteredExposure = 0
             pendingWrites = 0
             cachedSceneDepth = nil
             frameCounter = 0
@@ -281,7 +282,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         let blur = previousSample.map { KeyframeSelector<FrameBox>.estimateBlur(from: $0, to: sample) }
         previousSample = sample
         if advisor.observe(ScanAdvisor.Observation(
-            timestamp: frame.timestamp, tracking: tracking, blurPixels: blur, exposureSeconds: camera.exposureDuration,
+            timestamp: frame.timestamp, tracking: tracking, blurPixels: blur, exposureSeconds: max(camera.exposureDuration, meteredExposure),
             sceneDepth: cachedSceneDepth, keyframes: selector.keyframeCount, blurryWindows: selector.blurryWindows)) {
             status.hint = advisor.hint
             changed = true
@@ -360,7 +361,13 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         } ?? 0
     }
 
-    /// Fixes exposure, white balance and focus at their current values.
+    /// Shortens long metered exposures before the lock (higher ISO, same brightness).
+    private let exposureLimit = ExposureLimit()
+    /// Exposure chosen by the automatic metering at the lock (0 before).
+    private var meteredExposure: Double = 0
+
+    /// Fixes exposure, white balance and focus at their current values; a
+    /// long exposure is first traded for ISO (`exposureLimit`).
     private func lockCamera() {
         guard let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else { return }
         do {
@@ -368,11 +375,25 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         } catch {
             return
         }
-        if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
+        var exposure = device.exposureDuration.seconds
+        // The scan hints judge the light by the metered exposure, not the shortened one.
+        meteredExposure = exposure
+        var iso = device.iso
+        let format = device.activeFormat
+        if device.isExposureModeSupported(.custom),
+           let short = exposureLimit.adjusted(duration: exposure, iso: iso, minISO: format.minISO, maxISO: format.maxISO,
+                                              minDuration: format.minExposureDuration.seconds) {
+            // Custom mode holds the values fixed like .locked (E58).
+            let duration = min(short.duration, format.maxExposureDuration.seconds)
+            device.setExposureModeCustom(duration: CMTime(seconds: duration, preferredTimescale: 1_000_000),
+                                         iso: min(max(short.iso, format.minISO), format.maxISO), completionHandler: nil)
+            exposure = duration
+            iso = short.iso
+        } else if device.isExposureModeSupported(.locked) {
+            device.exposureMode = .locked
+        }
         if device.isWhiteBalanceModeSupported(.locked) { device.whiteBalanceMode = .locked }
         if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
-        let exposure = device.exposureDuration.seconds
-        let iso = device.iso
         let raw = device.deviceWhiteBalanceGains
         let gains = [raw.redGain, raw.greenGain, raw.blueGain]
         device.unlockForConfiguration()

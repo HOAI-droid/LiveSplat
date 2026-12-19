@@ -2,6 +2,12 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 19.12.2026 – Kurze Belichtung beim Fixieren
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E58 | Beim Fixieren nach der ersten Sekunde wird eine Belichtung über 1/120 s gegen höhere ISO bei gleicher Helligkeit getauscht (`ExposureLimit`, Modus „custom“ hält die Werte fest). Reicht die ISO-Obergrenze des Kameraformats nicht, wird so weit verkürzt, wie sie erlaubt; dunkler wird das Bild nie. Kein Schalter in der App. Der Hinweis „Mehr Licht“ urteilt weiter nach der gemessenen Belichtung | Unschärfe war das Hauptproblem des ersten echten Scans (10 Keyframes in 23,5 s bei wenig Licht). Rauschen mittelt das Training über viele Keyframes heraus, Bewegungsunschärfe nicht. Ein Schalter würde meist falsch gestellt; Blende ist beim iPhone fest, Weißabgleich und Fokus waren schon fixiert (E22). Ultraweitwinkel scheidet aus: ARKit trackt nur mit der Hauptkamera, der LiDAR ist auf sie ausgerichtet. | Auf dem iPhone prüfen: Anteil verwackelter Fenster und Rauschen bei Dämmerlicht, Grenze 1/120 s ggf. anpassen. |
+
 ## 19.12.2026 – Restpunkte ohne Mac: GPU-Tiefe, Ebenen, .spz v4, Renderer R2–R5, T4, T6, T7
 
 | Nr. | Entscheidung | Begründung | Folge |

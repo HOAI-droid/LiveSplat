@@ -22,6 +22,7 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 ### M1 Capture-App
 - [ ] ARKit-Session mit `sceneDepth` und Konfidenz, Belichtung und Weißabgleich fixieren
   - 18.12.2026: `ARCaptureSession` und Scan-Oberfläche geschrieben, fixiert auch den Fokus (E22). **Offen:** Build und Test auf dem iPhone.
+  - 19.12.2026: Belichtung beim Fixieren auf höchstens 1/120 s, Ausgleich über ISO (E58). **Offen:** Prüfung auf dem iPhone bei wenig Licht.
 - [ ] Keyframe-Auswahl (5 cm / 5°, schärfstes von 8 Bildern, Unschärfe aus Drehrate)
   - 18.12.2026: `KeyframeSelector` mit Unschärfeschätzung und Kantenmaß, in Simulation getestet. 0,17 ms pro Bild (E23). **Offen:** Grenzwerte auf dem Gerät prüfen.
 - [ ] Export als Nerfstudio-Datensatz (transforms.json, Bilder, Tiefe, Konfidenz, Startpunkte)

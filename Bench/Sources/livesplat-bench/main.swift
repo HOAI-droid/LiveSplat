@@ -247,6 +247,11 @@ do {
         if let v = options["exposure-lr"].flatMap(Float.init) { parameters.exposure = v }
         if let v = options["correction-warmup"].flatMap(Int.init) { parameters.correctionWarmup = v }
         if let v = options["threads"].flatMap(Int.init) { parameters.threads = v }
+        if let v = options["densify-every"].flatMap(Int.init) { parameters.densifyEvery = v }
+        if let v = options["densify-error"].flatMap(Float.init) { parameters.densifyError = v }
+        if let v = options["densify-max"].flatMap(Int.init) { parameters.densifyMax = v }
+        if let v = options["freeze-after"].flatMap(Int.init) { parameters.freezeAfter = v }
+        if let v = options["freeze-ratio"].flatMap(Float.init) { parameters.freezeRatio = v }
         let steps = Int(options["steps"] ?? "") ?? 1000
         let seconds = Double(options["seconds"] ?? "") ?? .infinity
         let evalEvery = Int(options["eval-every"] ?? "") ?? 100

@@ -25,6 +25,8 @@ public struct TrainBench: Sendable {
         public var peakMemoryBytes: UInt64?
         public var cloud: GaussianCloud
         public var corrections: [ViewCorrection]
+        /// Frozen splats at the end (T4).
+        public var frozen = 0
     }
 
     public struct Views: Sendable {
@@ -37,7 +39,7 @@ public struct TrainBench: Sendable {
         for (index, frame) in frames.enumerated() {
             let color = frame.color.downsampled(by: max(1, frame.color.width / workingWidth))
             let k = frame.intrinsics.scaled(toWidth: color.width, height: color.height)
-            let view = TrainingView(image: color, camera: RenderCamera(pose: frame.pose, intrinsics: k, near: 0.05))
+            let view = TrainingView(image: color, camera: RenderCamera(pose: frame.pose, intrinsics: k, near: 0.05), depth: frame.depth)
             if index % holdoutEvery == holdoutEvery - 1 { heldOut.append(view) } else { training.append(view) }
         }
         return Views(training: training, heldOut: heldOut)
@@ -81,18 +83,19 @@ public struct TrainBench: Sendable {
         let batch = p.patchesPerStep == 0 ? "1 Vollbild" : "\(p.patchesPerStep) × \(p.patchSize)² px"
         let t7 = [p.optimizePoses ? "Posen" : nil, p.optimizeExposure ? "Belichtung" : nil].compactMap { $0 }
         return Result(label: label,
-                      parameters: "\(batch) je Schritt, T7 \(t7.isEmpty ? "aus" : t7.joined(separator: "+")), Fehlerwahl \(p.errorSampling), grob \(p.coarseSteps)×\(p.coarseFactor), Flachheit \(p.flatness), \(p.threads) Threads",
+                      parameters: "\(batch) je Schritt, T7 \(t7.isEmpty ? "aus" : t7.joined(separator: "+")), Fehlerwahl \(p.errorSampling), grob \(p.coarseSteps)×\(p.coarseFactor), Flachheit \(p.flatness), Verdichten \(p.densifyEvery == 0 ? "aus" : "alle \(p.densifyEvery) (Fehler \(p.densifyError))"), Einfrieren \(p.freezeAfter == 0 ? "aus" : "nach \(p.freezeAfter) (\(p.freezeRatio))"), \(p.threads) Threads",
                       checkpoints: checkpoints,
                       stepMs: trained * 1000 / Double(max(1, trainer.step)),
                       peakMemoryBytes: MemoryFootprint.sample()?.peakBytes,
                       cloud: trainer.cloud,
-                      corrections: trainer.corrections)
+                      corrections: trainer.corrections,
+                      frozen: trainer.frozenCount)
     }
 
     public static func markdown(_ results: [Result], platform: String) -> String {
         var text = ""
         for r in results {
-            text += "**\(r.label)** (\(r.parameters), \(String(format: "%.0f ms", r.stepMs)) je Schritt)\n\n"
+            text += "**\(r.label)** (\(r.parameters), \(String(format: "%.0f ms", r.stepMs)) je Schritt\(r.frozen > 0 ? ", \(r.frozen) eingefroren" : ""))\n\n"
             text += "| Schritt | Trainingszeit | PSNR | SSIM | Splats |\n| ---: | ---: | ---: | ---: | ---: |\n"
             for c in r.checkpoints {
                 text += String(format: "| %d | %.1f s | %.2f dB | %.4f | %d |\n", c.step, c.seconds, c.psnr, c.ssim, c.splats)

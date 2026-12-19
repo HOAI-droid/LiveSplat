@@ -231,3 +231,52 @@ import Testing
         }
     }
 }
+
+@Suite struct ScanPlanesTests {
+    @Test func floorAndWallsFromPlanes() {
+        let turn: Float = 0.3
+        let wall1 = SIMD3<Float>(cos(turn), 0, sin(turn))
+        let wall2 = SIMD3<Float>(-sin(turn), 0, cos(turn))
+        let planes = [
+            ScanPlane(kind: .table, vertical: false, center: [0, 0.75, 0], normal: [0, 1, 0], extent: [1.2, 0.8]),
+            ScanPlane(kind: .floor, vertical: false, center: [0, -1.4, 0], normal: [0, 1, 0], extent: [3, 4]),
+            ScanPlane(kind: .wall, vertical: true, center: [2, 0, 0], normal: wall1, extent: [3, 2.5]),
+            ScanPlane(kind: .wall, vertical: true, center: [0, 0, 2], normal: wall2, extent: [2, 2.5]),
+        ]
+        let a = ScanPlanes.alignment(planes)
+        #expect(a.floorHeight == -1.4)
+        #expect(abs(a.yaw! - turn) < 1e-4)
+        #expect(a.wallConfidence > 0.99)
+    }
+
+    @Test func unclassifiedFloorIsTheLowestLargePlane() {
+        let planes = [
+            ScanPlane(kind: .none, vertical: false, center: [0, -0.2, 0], normal: [0, 1, 0], extent: [0.5, 0.5]),
+            ScanPlane(kind: .none, vertical: false, center: [0, 0.7, 0], normal: [0, 1, 0], extent: [2, 2]),
+            ScanPlane(kind: .none, vertical: false, center: [0, 0.0, 0], normal: [0, 1, 0], extent: [2, 2]),
+            ScanPlane(kind: .none, vertical: false, center: [0, 2.5, 0], normal: [0, -1, 0], extent: [4, 4]),
+        ]
+        #expect(ScanPlanes.alignment(planes).floorHeight == 0)
+        #expect(ScanPlanes.alignment(planes).yaw == nil)
+    }
+
+    @Test func planesOverrideSplatsButNotTheTappedWall() {
+        let cloud = SplatExportTests.syntheticRoom(yaw: 0.2, floor: 0)
+        let planes = [ScanPlane(kind: .floor, vertical: false, center: [0, -0.05, 0], normal: [0, 1, 0], extent: [3, 3]),
+                      ScanPlane(kind: .wall, vertical: true, center: [0, 1, -2], normal: [sin(0.25), 0, cos(0.25)], extent: [3, 2])]
+        let a = SceneAlignment.estimate(cloud, planes: planes)
+        #expect(a.floorHeight == -0.05)
+        #expect(abs(remainder(a.yaw + 0.25, Float.pi / 2)) < 1e-3, "\(a.yaw)")
+        let tapped = SceneAlignment.estimate(cloud, wallNormal: [1, 0, 0], planes: planes)
+        #expect(abs(tapped.yaw) < 1e-5)
+    }
+
+    @Test func roundTrip() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("planes-\(UInt32.random(in: 0...UInt32.max))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let planes = ScanPlanes(planes: [ScanPlane(kind: .wall, vertical: true, center: [1, 2, 3], normal: [1, 0, 0], extent: [2, 3])])
+        try planes.write(to: dir)
+        #expect(ScanPlanes.load(near: dir.appendingPathComponent("instant_splats.ply")) == planes.planes)
+        #expect(planes.planes[0].scaled(by: 2).center == [2, 4, 6])
+    }
+}

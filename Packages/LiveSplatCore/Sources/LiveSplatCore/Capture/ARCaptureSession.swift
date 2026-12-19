@@ -130,7 +130,8 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         }
         configuration.isAutoFocusEnabled = true // locked after the warm-up
         configuration.environmentTexturing = .none
-        configuration.planeDetection = []
+        // Planes are a second source for the export alignment (planes.json).
+        configuration.planeDetection = [.horizontal, .vertical]
 
         let depthBackend = onSplats == nil ? nil : DepthBackend.best(parameters: LiveInstantSplats.depthParameters(maxDepth: mode.maxDepthMeters))
         let instant = onSplats.map { onSplats in
@@ -181,12 +182,15 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             }
             status.phase = .finishing
             publish()
+            let planes = Self.planes(session.currentFrame?.anchors ?? [])
             session.pause()
             ioQueue.async { [self] in
                 let result: CaptureStatus.Phase
                 do {
                     guard let writer else { throw NerfstudioDatasetWriter.WriterError.noFrames }
                     let url = try writer.finish(startPoints: startPoints.points, instantSplats: instant?.finish())
+                    // Optional extra: a missing planes.json only costs the second alignment source.
+                    if !planes.isEmpty { try? ScanPlanes(planes: planes).write(to: url.deletingLastPathComponent()) }
                     result = .finished(url.deletingLastPathComponent())
                 } catch {
                     result = .failed(String(describing: error))
@@ -198,6 +202,29 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
                     publish()
                 }
             }
+        }
+    }
+
+    /// ARKit plane anchors as platform independent planes (world space).
+    static func planes(_ anchors: [ARAnchor]) -> [ScanPlane] {
+        anchors.compactMap { anchor -> ScanPlane? in
+            guard let plane = anchor as? ARPlaneAnchor else { return nil }
+            let t = plane.transform
+            let c = t * SIMD4<Float>(plane.center.x, plane.center.y, plane.center.z, 1)
+            let n = SIMD3<Float>(t.columns.1.x, t.columns.1.y, t.columns.1.z)
+            let kind: ScanPlane.Kind
+            switch plane.classification {
+            case .floor: kind = .floor
+            case .wall: kind = .wall
+            case .ceiling: kind = .ceiling
+            case .table: kind = .table
+            case .seat: kind = .seat
+            case .door: kind = .door
+            case .window: kind = .window
+            default: kind = .none
+            }
+            return ScanPlane(kind: kind, vertical: plane.alignment == .vertical, center: SIMD3(c.x, c.y, c.z),
+                             normal: n, extent: SIMD2(plane.planeExtent.width, plane.planeExtent.height))
         }
     }
 

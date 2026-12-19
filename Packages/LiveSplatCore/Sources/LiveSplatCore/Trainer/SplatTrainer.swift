@@ -11,11 +11,24 @@ import Foundation
 public struct TrainingView: Sendable {
     public var image: ColorImage
     public var camera: RenderCamera
+    /// Sensor depth (LiDAR resolution, meters, 0 = none) for new splats at
+    /// error pixels (T4); optional.
+    public var depth: DepthMap?
 
-    public init(image: ColorImage, camera: RenderCamera) {
+    public init(image: ColorImage, camera: RenderCamera, depth: DepthMap? = nil) {
         precondition(image.width == camera.intrinsics.width && image.height == camera.intrinsics.height)
         self.image = image
         self.camera = camera
+        self.depth = depth
+    }
+
+    /// Nearest depth sample at an image pixel, nil without a measurement.
+    public func depth(x: Float, y: Float) -> Float? {
+        guard let depth else { return nil }
+        let dx = min(max(Int(x * Float(depth.width) / Float(image.width)), 0), depth.width - 1)
+        let dy = min(max(Int(y * Float(depth.height) / Float(image.height)), 0), depth.height - 1)
+        let d = depth.meters[dy * depth.width + dx]
+        return d > 0 && d.isFinite ? d : nil
     }
 }
 
@@ -103,6 +116,22 @@ public struct SplatTrainer: Sendable {
         public var recentViews = 0
         public var recentShare: Float = 0.7
 
+        /// T4: every `densifyEvery` steps (0 = off) one view (round robin) is
+        /// rendered in full; each `densifyBlock` square whose mean L1 error
+        /// exceeds `densifyError` gets a new flat splat at the sensor depth,
+        /// facing the camera, in the target color. Needs view depth.
+        public var densifyEvery = 0
+        public var densifyBlock = 4
+        public var densifyError: Float = 0.12
+        public var densifyMax = 2000
+        public var maxSplats = 3_000_000
+
+        /// T4: a splat whose Adam step ratio |m| / sqrt(v) stays below
+        /// `freezeRatio` for `freezeAfter` steps in which it was seen is
+        /// frozen (0 = off): Adam skips it until new views or splats arrive.
+        public var freezeAfter = 0
+        public var freezeRatio: Float = 0.05
+
         /// Only the base color is trained (baseline for the color solver, T3).
         public var colorOnly = false
 
@@ -121,6 +150,9 @@ public struct SplatTrainer: Sendable {
         public var ssim: Float
         public var pruned: Int
         public var splats: Int
+        /// New splats at error pixels in this step (T4).
+        public var added = 0
+        public var frozen = 0
     }
 
     public var parameters: Parameters
@@ -141,6 +173,10 @@ public struct SplatTrainer: Sendable {
     private var moment1: CloudGradients
     private var moment2: CloudGradients
     private var sampler: BatchSampler
+    /// T4 freezing: steps in a row a splat was seen and quiet, and the mask.
+    private var quiet: [UInt16] = []
+    public private(set) var frozen: [Bool] = []
+    public var frozenCount: Int { frozen.reduce(0) { $0 + ($1 ? 1 : 0) } }
 
     public init(cloud: GaussianCloud, views: [TrainingView], parameters: Parameters = Parameters()) {
         precondition(!views.isEmpty)
@@ -160,7 +196,7 @@ public struct SplatTrainer: Sendable {
                 let image = v.image.downsampled(by: parameters.coarseFactor)
                 var camera = v.camera
                 camera.intrinsics = v.camera.intrinsics.scaled(toWidth: image.width, height: image.height)
-                return TrainingView(image: image, camera: camera)
+                return TrainingView(image: image, camera: camera, depth: v.depth)
             }
         }
     }
@@ -378,7 +414,12 @@ public struct SplatTrainer: Sendable {
     @discardableResult
     public mutating func train(steps: Int) -> StepReport {
         var last = StepReport(step: step, loss: 0, l1: 0, ssim: 0, pruned: 0, splats: cloud.count)
-        for _ in 0..<steps { last = trainStep() }
+        var added = 0
+        for _ in 0..<steps {
+            last = trainStep()
+            added += last.added
+        }
+        last.added = added
         return last
     }
 
@@ -398,12 +439,19 @@ public struct SplatTrainer: Sendable {
                                  floor: parameters.flatnessFloor, into: &g)
         step += 1
         adam(g)
+        if parameters.freezeAfter > 0 { updateFreezing(seen: seen) }
         Self.normalizeRotations(&cloud)
         var pruned = 0
         if parameters.pruneEvery > 0 && step % parameters.pruneEvery == 0 {
             pruned = prune()
         }
-        return StepReport(step: step, loss: loss, l1: l1, ssim: ssim, pruned: pruned, splats: cloud.count)
+        var added = 0
+        if parameters.densifyEvery > 0 && step % parameters.densifyEvery == 0 && !coarse {
+            added = densify(view: (step / parameters.densifyEvery - 1) % views.count)
+        }
+        var report = StepReport(step: step, loss: loss, l1: l1, ssim: ssim, pruned: pruned, splats: cloud.count, added: added)
+        if parameters.freezeAfter > 0 { report.frozen = frozenCount }
+        return report
     }
 
     /// Adam on one view's correction, counted in that view's own steps; the
@@ -439,9 +487,13 @@ public struct SplatTrainer: Sendable {
     mutating func adam(_ g: CloudGradients) {
         let p = parameters
         let bc1 = 1 - pow(p.beta1, Float(step)), bc2 = 1 - pow(p.beta2, Float(step))
+        let frozen = self.frozen
+        let anyFrozen = frozen.contains(true)
         func update(_ values: inout [Float], _ m: inout [Float], _ v: inout [Float], _ grad: [Float], _ lr: Float) {
             let stepSize = lr / bc1, root = bc2.squareRoot()
+            let stride = values.count / max(1, cloud.count)
             for i in values.indices {
+                if anyFrozen && frozen[i / stride] { continue }
                 let gi = grad[i]
                 m[i] = p.beta1 * m[i] + (1 - p.beta1) * gi
                 v[i] = p.beta2 * v[i] + (1 - p.beta2) * gi * gi
@@ -486,6 +538,7 @@ public struct SplatTrainer: Sendable {
         }
         cloud = newCloud
         Self.normalizeRotations(&cloud)
+        resetFreezing()
         if let newView {
             views.append(newView)
             corrections.append(ViewCorrection())
@@ -509,7 +562,95 @@ public struct SplatTrainer: Sendable {
         cloud.remove(drop)
         moment1.remove(drop)
         moment2.remove(drop)
+        resetFreezing()
         return drop.count
+    }
+
+    // MARK: T4 freezing and new splats at error pixels
+
+    /// New views or splats change the gradients: everything trains again.
+    mutating func resetFreezing() {
+        quiet = []
+        frozen = []
+    }
+
+    mutating func updateFreezing(seen: [Bool]) {
+        if quiet.count != cloud.count {
+            quiet = .init(repeating: 0, count: cloud.count)
+            frozen = .init(repeating: false, count: cloud.count)
+        }
+        let p = parameters
+        for i in 0..<cloud.count where seen[i] && !frozen[i] {
+            // Largest step ratio over position and color: noise around a
+            // minimum gives small |m| against sqrt(v).
+            var ratio: Float = 0
+            for k in 0..<3 {
+                ratio = max(ratio, abs(moment1.positions[i * 3 + k]) / (moment2.positions[i * 3 + k].squareRoot() + 1e-12))
+                ratio = max(ratio, abs(moment1.shDC[i * 3 + k]) / (moment2.shDC[i * 3 + k].squareRoot() + 1e-12))
+            }
+            if ratio < p.freezeRatio {
+                quiet[i] &+= 1
+                if Int(quiet[i]) >= p.freezeAfter { frozen[i] = true }
+            } else {
+                quiet[i] = 0
+            }
+        }
+    }
+
+    /// Adds flat splats where one view's error is high; returns how many.
+    @discardableResult
+    public mutating func densify(view v: Int) -> Int {
+        let p = parameters
+        let view = views[v]
+        guard view.depth != nil, cloud.count < p.maxSplats else { return 0 }
+        let camera = corrections[v].camera(view.camera)
+        let projected = DifferentiableRasterizer.project(cloud, camera: camera)
+        let k = camera.intrinsics
+        let f = DifferentiableRasterizer.forward(projected, camera: camera, patch: .full(k), background: p.background)
+        let b = max(1, p.densifyBlock)
+        var candidates: [(error: Float, x: Int, y: Int, color: SIMD3<Float>)] = []
+        var y0 = 0
+        while y0 + b <= k.height {
+            var x0 = 0
+            while x0 + b <= k.width {
+                var error: Float = 0
+                var color = SIMD3<Float>.zero
+                for y in y0..<(y0 + b) {
+                    for x in x0..<(x0 + b) {
+                        let o = (y * k.width + x) * 3
+                        let target = SIMD3(view.image.rgb[o], view.image.rgb[o + 1], view.image.rgb[o + 2])
+                        let rendered = SIMD3(f.image[o], f.image[o + 1], f.image[o + 2])
+                        let diff = target - rendered
+                        error += (Swift.abs(diff.x) + Swift.abs(diff.y) + Swift.abs(diff.z)) / 3
+                        color += target
+                    }
+                }
+                let n = Float(b * b)
+                if error / n > p.densifyError { candidates.append((error / n, x0, y0, color / n)) }
+                x0 += b
+            }
+            y0 += b
+        }
+        candidates.sort { $0.error > $1.error }
+        let room = min(p.densifyMax, p.maxSplats - cloud.count)
+        var batch = SplatBatch()
+        let pose = camera.pose
+        let rotation = Quaternion.fromColumns(pose.rotate(SIMD3(1, 0, 0)), pose.rotate(SIMD3(0, 1, 0)), pose.rotate(SIMD3(0, 0, 1)))
+        for c in candidates.prefix(max(0, room)) {
+            let u = Float(c.x) + Float(b) / 2, w = Float(c.y) + Float(b) / 2
+            guard let depth = view.depth(x: u, y: w) else { continue }
+            let position = pose.transform(k.unproject(u: u, v: w, depth: depth))
+            let sigma = Float(b) * 0.5 * depth / k.fx
+            let color = SIMD3<Float>(min(max(c.color.x, 0), 1), min(max(c.color.y, 0), 1), min(max(c.color.z, 0), 1))
+            batch.splats.append(.init(position: position, logScale: SIMD3(log(sigma), log(sigma), log(sigma * 0.1)),
+                                      rotation: rotation, logitOpacity: 0, dc: (color - 0.5) / GaussianCloud.shC0))
+        }
+        let added = cloud.append(batch, limit: max(0, room))
+        guard added > 0 else { return 0 }
+        moment1.append(zeros: added)
+        moment2.append(zeros: added)
+        resetFreezing()
+        return added
     }
 }
 

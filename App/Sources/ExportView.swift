@@ -10,6 +10,8 @@ struct ExportView: View {
     var note: String? = nil
     /// Wall chosen in the viewer; nil aligns automatically.
     var wallNormal: SIMD3<Float>? = nil
+    /// ARKit planes of the scan, the second source for floor and walls.
+    var planes: [ScanPlane] = []
 
     @AppStorage("export.format") private var format: SplatExportFormat = .spz
     @AppStorage("export.plyAxes") private var plyAxes: AxisConvention = .rdf
@@ -46,6 +48,8 @@ struct ExportView: View {
                             Text("Boden auf Y = 0, Wände achsparallel")
                             if wallNormal != nil {
                                 Text("an der angetippten Wand").font(.caption).foregroundStyle(.secondary)
+                            } else if !planes.isEmpty {
+                                Text("mit den ARKit-Ebenen des Scans").font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -107,6 +111,7 @@ struct ExportView: View {
         var options = SplatExportOptions(format: format, plyAxes: plyAxes, align: align,
                                          maxSplats: questBudget && cloud.count > SplatExportOptions.questBudget ? SplatExportOptions.questBudget : nil)
         options.wallNormal = wallNormal
+        options.planes = planes
         return options
     }
 

@@ -115,7 +115,8 @@ struct SplatViewerView: View {
                 // the clip box while it is on.
                 ExportView(cloud: (notes.clip == nil ? cloud : shown ?? cloud).scaled(by: measurements.scale), title: source.title,
                            note: notes.clip == nil ? nil : "Nur der Ausschnitt der Schnittbox wird exportiert.",
-                           wallNormal: notes.wallNormal)
+                           wallNormal: notes.wallNormal,
+                           planes: ScanPlanes.load(near: source.url).map { $0.scaled(by: measurements.scale) })
                     .environment(\.colorScheme, .dark)
             }
         }

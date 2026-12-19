@@ -169,7 +169,7 @@ do {
         let frames: [InstantBench.Frame]
         let source: String
         if let path = options["dataset"] {
-            frames = try InstantBench.loadScan(directory(path), limit: count)
+            frames = try InstantBench.loadScan(directory(path), limit: count, maxWidth: 480)
             source = directory(path).lastPathComponent
         } else {
             let mixed = options["edges"] == "mixed"
@@ -192,6 +192,15 @@ do {
         let (result, cloud) = InstantBench.run(frames: frames, source: source, holdoutEvery: holdoutEvery, parameters: parameters,
                                                edgeFilter: edgeFilter)
         print(result.markdown(platform: BenchReport.currentPlatform()))
+        if options["dataset"] != nil {
+            // Per held-out view, worst first, and whether poses agree with depth.
+            print("\nZurückgehaltene Ansichten (schlechteste zuerst):")
+            for v in result.views.sorted(by: { $0.psnr < $1.psnr }) {
+                print(String(format: "- Keyframe %d: %.2f dB, Abdeckung %.1f %%", v.index, v.psnr, v.coverage * 100))
+            }
+            print("")
+            print(PoseConsistency.check(frames).markdown())
+        }
         if options["dataset"] == nil {
             let cabinet = options["edges"] == "mixed" || options["cabinet"] == "1"
             print("Splats mehr als 3 cm neben einer Fläche: \(SyntheticRoom.offSurface(cloud, cabinet: cabinet))")
@@ -231,7 +240,7 @@ do {
         let evalWidth = Int(options["eval-width"] ?? "") ?? width
         let truth: [InstantBench.Frame]
         if let path = options["dataset"] {
-            truth = try InstantBench.loadScan(directory(path), limit: count)
+            truth = try InstantBench.loadScan(directory(path), limit: count, maxWidth: max(width, evalWidth))
         } else {
             let w = max(width, evalWidth)
             truth = SyntheticRoom.frames(count: count ?? 120, colorWidth: w, colorHeight: w * 3 / 4)
@@ -314,7 +323,7 @@ do {
 
     case "colors":
         let count = Int(options["frames"] ?? "")
-        let frames = try options["dataset"].map { try InstantBench.loadScan(directory($0), limit: count) }
+        let frames = try options["dataset"].map { try InstantBench.loadScan(directory($0), limit: count, maxWidth: 480) }
             ?? SyntheticRoom.frames(count: count ?? 120)
         let (_, start) = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery)
         let views = TrainBench.views(frames: frames, holdoutEvery: holdoutEvery)

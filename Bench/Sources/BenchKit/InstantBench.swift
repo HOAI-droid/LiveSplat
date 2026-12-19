@@ -34,6 +34,8 @@ public struct InstantBench: Sendable {
         public var pruned: Int
         public var edgeRemoved: Int = 0
         public var psnr: Double?
+        /// Per held-out view: keyframe index, PSNR (dB), coverage (0...1).
+        public var views: [(index: Int, psnr: Double, coverage: Double)] = []
         public var coverage: Double?
         public var peakMemoryBytes: UInt64?
 
@@ -73,7 +75,8 @@ public struct InstantBench: Sendable {
         var first: Double?
         var afterFirst = 0
         var carved = 0, pruned = 0, edgeRemoved = 0
-        var heldOut: [(Frame, ColorImage, CameraIntrinsics)] = []
+        var heldOut: [(Frame, ColorImage, CameraIntrinsics, Int)] = []
+        var views: [(index: Int, psnr: Double, coverage: Double)] = []
         var working = (0, 0)
 
         for (index, frame) in frames.enumerated() {
@@ -83,7 +86,7 @@ public struct InstantBench: Sendable {
             let k = frame.intrinsics.scaled(toWidth: color.width, height: color.height)
             working = (color.width, color.height)
             if index % holdoutEvery == holdoutEvery - 1 {
-                heldOut.append((frame, color, k))
+                heldOut.append((frame, color, k, index))
                 continue
             }
             var raw = frame.depth
@@ -108,7 +111,7 @@ public struct InstantBench: Sendable {
 
         var psnrSum = 0.0, coverageSum = 0.0
         // Evaluate held-out views (rendered against black and white to get coverage).
-        for (frame, color, k) in heldOut {
+        for (frame, color, k, index) in heldOut {
             let camera = RenderCamera(pose: frame.pose, intrinsics: k, near: 0.05)
             let black = CPURasterizer.render(splatter.cloud, camera: camera, background: .zero)
             let white = CPURasterizer.render(splatter.cloud, camera: camera, background: .one)
@@ -123,8 +126,10 @@ public struct InstantBench: Sendable {
                 }
             }
             mse /= Double(n * 3)
-            psnrSum += 10 * log10(1 / max(mse, 1e-12))
+            let psnr = 10 * log10(1 / max(mse, 1e-12))
+            psnrSum += psnr
             coverageSum += covered / Double(n)
+            views.append((index, psnr, covered / Double(n)))
         }
         let first0 = frames[0]
         let result = Result(
@@ -146,6 +151,7 @@ public struct InstantBench: Sendable {
         )
         var withEdges = result
         withEdges.edgeRemoved = edgeRemoved
+        withEdges.views = views
         return (withEdges, splatter.cloud)
     }
 
@@ -163,7 +169,10 @@ public struct InstantBench: Sendable {
     }
 
     /// Reads a Nerfstudio dataset written by the capture app (M1).
-    public static func loadScan(_ root: URL, limit: Int? = nil) throws -> [Frame] {
+    /// `maxWidth` decodes each color image at the largest integer reduction
+    /// not narrower than it (intrinsics scaled along), so a long scan does not
+    /// hold every 1920 x 1440 image in fp32 (115 frames = 3.8 GB).
+    public static func loadScan(_ root: URL, limit: Int? = nil, maxWidth: Int? = nil) throws -> [Frame] {
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("transforms.json")))
         guard let object = json as? [String: Any], var raw = object["frames"] as? [[String: Any]] else {
             throw ScanError.malformed("transforms.json without frames")
@@ -183,7 +192,8 @@ public struct InstantBench: Sendable {
                 throw ScanError.malformed("frame without image, depth, pose or intrinsics")
             }
             let image = try RGBImage.load(contentsOf: root.appendingPathComponent(path))
-            let color = ColorImage(width: image.width, height: image.height, rgb: image.pixels)
+            var color = ColorImage(width: image.width, height: image.height, rgb: image.pixels)
+            if let maxWidth, image.width / maxWidth > 1 { color = color.downsampled(by: image.width / maxWidth) }
             let depth16 = try StoredPNGReader.gray16(Data(contentsOf: root.appendingPathComponent(depthPath)))
             let depth = DepthMap(width: depth16.width, height: depth16.height, meters: depth16.values.map { Float($0) * 0.001 })
             var confidence: ConfidenceMap?
@@ -195,6 +205,7 @@ public struct InstantBench: Sendable {
             let pose = Pose(c0: SIMD4(m[0][0], m[1][0], m[2][0], m[3][0]), c1: SIMD4(m[0][1], m[1][1], m[2][1], m[3][1]),
                             c2: SIMD4(m[0][2], m[1][2], m[2][2], m[3][2]), c3: SIMD4(m[0][3], m[1][3], m[2][3], m[3][3]))
             let k = CameraIntrinsics(fx: Float(fx), fy: Float(fy), cx: Float(cx), cy: Float(cy), width: Int(w), height: Int(h))
+                .scaled(toWidth: color.width, height: color.height)
             return Frame(color: color, depth: depth, confidence: confidence, intrinsics: k, pose: pose)
         }
     }

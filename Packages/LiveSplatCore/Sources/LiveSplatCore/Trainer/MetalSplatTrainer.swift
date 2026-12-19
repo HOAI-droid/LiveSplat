@@ -117,7 +117,8 @@ public final class MetalSplatTrainer {
         self.parameters.errorSampling = 0
         self.parameters.coarseSteps = 0
         self.cameras = cameras
-        cameraSizes = cameras.map(\.intrinsics)
+        let sizes = cameras.map(\.intrinsics)
+        cameraSizes = sizes
         corrections = .init(repeating: ViewCorrection(), count: cameras.count)
         exposureMoments = .init(repeating: .init(repeating: 0, count: 12), count: cameras.count)
         exposureSteps = .init(repeating: 0, count: cameras.count)
@@ -144,25 +145,28 @@ public final class MetalSplatTrainer {
         self.pipelines = pipelines
 
         // Camera images as fp16, one after another, written in place.
+        // Offsets live in a local until every stored property is set: a closure may not capture self earlier.
+        var offsets: [Int] = []
         var total = 0
-        for k in cameraSizes {
-            targetOffsets.append(total)
+        for k in sizes {
+            offsets.append(total)
             total += k.width * k.height * 3
         }
         guard let targets = device.makeBuffer(length: max(16, total * 2), options: .storageModeShared),
               let weights = PhotometricLoss.kernel.withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) })
         else { throw MetalTrainerError.allocationFailed }
         let half = targets.contents().bindMemory(to: Float16.self, capacity: total)
-        for (i, k) in cameraSizes.enumerated() {
+        for (i, k) in sizes.enumerated() {
             let img = try image(i)
             precondition(img.width == k.width && img.height == k.height, "image size differs from its camera")
             img.rgb.withUnsafeBufferPointer { src in
-                let dst = half + targetOffsets[i]
+                let dst = half + offsets[i]
                 for j in 0..<src.count { dst[j] = Float16(src[j]) }
             }
         }
         self.targets = targets
         self.weights = weights
+        self.targetOffsets = offsets
         var start = cloud
         SplatTrainer.normalizeRotations(&start)
         try load(start, moment1: nil, moment2: nil)

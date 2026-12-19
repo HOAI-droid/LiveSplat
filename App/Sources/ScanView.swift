@@ -127,6 +127,13 @@ struct ScanView: View {
                         MetricCard(value: "\(controller.status.trainingSteps)", label: "Training", symbol: "sparkles")
                     }
                 }
+                if let note = controller.status.depthBackendNote {
+                    // Shown so a device test reveals when the GPU path is not used.
+                    Text("Tiefe auf der CPU: \(note)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
                 ShutterStopButton { controller.capture.stop() }
                     .disabled(controller.status.phase != .recording)
             }

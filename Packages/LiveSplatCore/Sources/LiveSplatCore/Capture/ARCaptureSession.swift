@@ -38,6 +38,9 @@ public struct CaptureStatus: Equatable, Sendable {
     public var splats = 0
     /// Time for upsampling and splatting the last keyframe.
     public var instantMilliseconds: Double = 0
+    /// Where depth is upsampled live ("GPU" or "CPU") and why not GPU.
+    public var depthBackend = ""
+    public var depthBackendNote: String?
     /// Hint for the person scanning (ScanAdvisor), nil when all is well.
     public var hint: ScanHint?
     /// Live training steps (M6), 0 when live training is off.
@@ -129,9 +132,10 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         configuration.environmentTexturing = .none
         configuration.planeDetection = []
 
+        let depthBackend = onSplats == nil ? nil : DepthBackend.best(parameters: LiveInstantSplats.depthParameters(maxDepth: mode.maxDepthMeters))
         let instant = onSplats.map { onSplats in
             LiveInstantSplats(maxDepth: mode.maxDepthMeters, maxSplats: min(SplatBudget.current().maxSplats, 2_000_000),
-                              training: liveTraining ? LiveInstantSplats.Training() : nil) { [weak self] snapshot in
+                              training: liveTraining ? LiveInstantSplats.Training() : nil, depth: depthBackend) { [weak self] snapshot in
                 onSplats(snapshot.cloud)
                 guard let self else { return }
                 frameQueue.async { [self] in
@@ -151,6 +155,8 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         frameQueue.sync {
             status = CaptureStatus()
             status.phase = .warmingUp
+            status.depthBackend = depthBackend?.name ?? ""
+            status.depthBackendNote = depthBackend?.note
             selector = KeyframeSelector(policy: policy)
             firstTimestamp = nil
             pendingWrites = 0

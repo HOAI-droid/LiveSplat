@@ -22,7 +22,7 @@ usage:
                         [--pose-lr 0.0001] [--exposure-lr 0.001] [--correction-warmup 500]
                         [--out <file.ply>]
   livesplat-bench colors [--dataset <scan-dir>] [--passes 5] [--omega 1] [--adam-lr 0.025] [--eval-views <n>]
-  livesplat-bench live [--rate 4] [--shares 0.4] [--threads 2]
+  livesplat-bench live [--rate 4] [--shares 0.4] [--threads 2] [--colors 0,1]
   livesplat-bench pick [--picks 200] [--padding <n>]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
@@ -293,9 +293,13 @@ do {
         let rate = Double(options["rate"] ?? "") ?? 4
         let threads = Int(options["threads"] ?? "") ?? 2
         let shares = (options["shares"] ?? "0.4").split(separator: ",").compactMap { Float($0) }
-        var rows = [LiveBench.run(frames: frames, holdoutEvery: holdoutEvery, rate: rate, share: nil, threads: threads)]
-        for share in shares {
-            rows.append(LiveBench.run(frames: frames, holdoutEvery: holdoutEvery, rate: rate, share: share, threads: threads))
+        let colorPasses = (options["colors"] ?? "0").split(separator: ",").compactMap { Int($0) }
+        var rows: [LiveBench.Row] = []
+        for passes in colorPasses {
+            rows.append(LiveBench.run(frames: frames, holdoutEvery: holdoutEvery, rate: rate, share: nil, threads: threads, colorPasses: passes))
+            for share in shares {
+                rows.append(LiveBench.run(frames: frames, holdoutEvery: holdoutEvery, rate: rate, share: share, threads: threads, colorPasses: passes))
+            }
         }
         print(LiveBench.markdown(rows, rate: rate, platform: BenchReport.currentPlatform()))
 

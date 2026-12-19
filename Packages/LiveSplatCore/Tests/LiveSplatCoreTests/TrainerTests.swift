@@ -294,6 +294,29 @@ func linearLoss(_ cloud: GaussianCloud, _ camera: RenderCamera, _ weights: [Floa
         // Every pass lowers the error (no overshoot with the damping).
         for k in 1..<passes.count { #expect(passes[k].mse <= passes[k - 1].mse * 1.0001) }
     }
+
+    @Test func onlyUpdatesTheGivenRange() {
+        var truth = GaussianCloud(count: 4, shDegree: 0)
+        for i in 0..<4 {
+            truth.positions[i * 3] = Float(i) * 0.3 - 0.45
+            truth.logScales[i * 3] = log(0.1); truth.logScales[i * 3 + 1] = log(0.1); truth.logScales[i * 3 + 2] = log(0.005)
+            truth.logitOpacities[i] = 2
+            for a in 0..<3 { truth.shDC[i * 3 + a] = (0.8 - 0.5) / GaussianCloud.shC0 }
+        }
+        let k = CameraIntrinsics(fx: 60, fy: 60, cx: 48, cy: 24, width: 96, height: 48)
+        let camera = RenderCamera(pose: Pose(axis: SIMD3(0, 1, 0), angle: 0, translation: SIMD3(0, 0, 1)), intrinsics: k, near: 0.05)
+        let projected = DifferentiableRasterizer.project(truth, camera: camera)
+        let image = DifferentiableRasterizer.forward(projected, camera: camera, patch: .full(k)).image
+        let view = TrainingView(image: ColorImage(width: k.width, height: k.height, rgb: image), camera: camera)
+        var cloud = truth
+        for i in cloud.shDC.indices { cloud.shDC[i] = 0 }
+        var p = ColorSolver.Parameters()
+        p.only = 2..<4
+        p.threads = 1
+        ColorSolver.solve(&cloud, views: [view], parameters: p)
+        for i in 0..<6 { #expect(cloud.shDC[i] == 0) }
+        #expect(cloud.shDC[6] > 0.3 && cloud.shDC[9] > 0.3)
+    }
 }
 
 @Suite struct ErrorSamplingTests {

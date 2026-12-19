@@ -25,6 +25,8 @@ public enum ColorSolver {
         public var lambda: Float = 0.5
         public var background: SIMD3<Float> = .zero
         public var threads = ProcessInfo.processInfo.activeProcessorCount
+        /// Only these splats are updated (live: the ones just added); nil for all.
+        public var only: Range<Int>? = nil
         public init() {}
     }
 
@@ -111,7 +113,8 @@ public enum ColorSolver {
                 values += views[v].image.rgb.count
             }
             var updated = 0
-            for i in 0..<cloud.count where denominator[i] > 0 {
+            let indices = p.only.map { $0.clamped(to: 0..<cloud.count) } ?? 0..<cloud.count
+            for i in indices where denominator[i] > 0 {
                 let delta = p.damping * numerator[i] / (denominator[i] + p.lambda)
                 // color = C0 dc + 0.5 (band 0), kept in [0, 1].
                 for c in 0..<3 {

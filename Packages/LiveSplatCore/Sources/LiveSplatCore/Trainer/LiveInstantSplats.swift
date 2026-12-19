@@ -68,6 +68,9 @@ public final class LiveInstantSplats: @unchecked Sendable {
         }
     }
 
+    /// Color solver passes for the splats a keyframe adds (T3 live), 0 = off.
+    public var colorPasses: Int
+
     /// Working width (1920 x 1440 keyframes are box filtered by 4).
     public static let workingWidth = 480
 
@@ -79,7 +82,7 @@ public final class LiveInstantSplats: @unchecked Sendable {
     private var waiting = 0
     private var skipped = 0
     // Confined to `queue`.
-    private var upsampler: DepthUpsampler
+    private let depthBackend: DepthBackend
     private var splatter: InstantSplatter
     private var keyframes = 0
     private let training: Training?
@@ -96,17 +99,27 @@ public final class LiveInstantSplats: @unchecked Sendable {
     /// - Parameter onUpdate: called on a background queue after each keyframe.
     public init(maxDepth: Float = .infinity, maxSplats: Int = 2_000_000,
                 parameters: InstantSplatter.Parameters = .init(),
-                training: Training? = nil,
+                training: Training? = nil, colorPasses: Int = 0, depth: DepthBackend? = nil,
                 onUpdate: @escaping @Sendable (Snapshot) -> Void) {
-        var upsampler = DepthUpsampler()
-        upsampler.parameters.maxDepth = maxDepth
+        let depthParameters = Self.depthParameters(maxDepth: maxDepth)
         var parameters = parameters
         parameters.maxSplats = maxSplats
-        self.upsampler = upsampler
+        self.depthBackend = depth ?? .cpu(parameters: depthParameters)
         self.splatter = InstantSplatter(parameters: parameters)
         self.training = training
+        self.colorPasses = colorPasses
         self.budget = LiveTrainingBudget(parameters: training?.budget ?? .init())
         self.onUpdate = onUpdate
+    }
+
+    /// "CPU" or "GPU", for the scan screen.
+    public var depthBackendName: String { depthBackend.name }
+
+    /// Depth settings for a scan up to `maxDepth`; pass to `DepthBackend.best`.
+    public static func depthParameters(maxDepth: Float) -> DepthUpsampler.Parameters {
+        var p = DepthUpsampler.Parameters()
+        p.maxDepth = maxDepth
+        return p
     }
 
     /// Reports the time between two camera frames; late frames slow training down.
@@ -161,11 +174,22 @@ public final class LiveInstantSplats: @unchecked Sendable {
     private func process(_ input: Input) {
         let start = ContinuousClock.now
         if let trainer { splatter.replaceCloud(trainer.cloud) }
-        let dense = upsampler.upsample(depth: input.depth, confidence: input.confidence, guide: input.color.luma)
+        let dense = depthBackend.upsample(input.depth, input.confidence, input.color.luma)
         let report = splatter.add(InstantKeyframe(color: input.color, depth: dense, intrinsics: input.intrinsics, cameraToWorld: input.cameraToWorld))
         keyframes += 1
+        let view = TrainingView(image: input.color, camera: RenderCamera(pose: input.cameraToWorld, intrinsics: input.intrinsics, near: 0.05))
+        if colorPasses > 0, report.added > 0 {
+            // New splats blend with their neighbours; solve their colors
+            // against this keyframe so they match it at once.
+            var p = ColorSolver.Parameters()
+            p.passes = colorPasses
+            p.threads = 1
+            p.only = (splatter.cloud.count - report.added)..<splatter.cloud.count
+            var cloud = splatter.cloud
+            ColorSolver.solve(&cloud, views: [view], parameters: p)
+            splatter.replaceCloud(cloud)
+        }
         if let training, !stopped, splatter.cloud.count > 0 {
-            let view = TrainingView(image: input.color, camera: RenderCamera(pose: input.cameraToWorld, intrinsics: input.intrinsics, near: 0.05))
             if trainer == nil {
                 trainer = SplatTrainer(cloud: splatter.cloud, views: [view], parameters: training.parameters)
             } else {

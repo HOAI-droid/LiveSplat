@@ -22,6 +22,8 @@ struct SplatViewerView: View {
     @State private var zoomStart: OrbitCamera?
     @State private var initialOrbit = OrbitCamera(target: .zero, distance: 2)
     @State private var renderer: MetalSplatRenderer?
+    /// Bumped after every upload, so the paused view draws once more (R5).
+    @State private var renderVersion = 0
     @State private var exporting = false
     @State private var measuring = false
     @State private var measurements = MeasurementSet()
@@ -43,7 +45,7 @@ struct SplatViewerView: View {
             Color.black.ignoresSafeArea()
             if let renderer, cloud != nil {
                 GeometryReader { geometry in
-                    MetalSplatView(renderer: renderer, orbit: orbit)
+                    MetalSplatView(renderer: renderer, orbit: orbit, version: renderVersion)
                         .gesture(orbitGesture.simultaneously(with: zoomGesture))
                         .onTapGesture(count: 2) { withAnimation { orbit = initialOrbit } }
                         .onTapGesture { location in
@@ -363,6 +365,7 @@ extension SplatViewerView {
         guard let box = notes.clip else {
             if shown?.count != cloud.count {
                 try? renderer.load(cloud)
+                renderVersion += 1
                 shown = cloud
             }
             return
@@ -372,6 +375,7 @@ extension SplatViewerView {
         let clipped = await Task.detached(priority: .userInitiated) { cloud.clipped(to: box) }.value
         guard !Task.isCancelled else { return }
         try? renderer.load(clipped)
+        renderVersion += 1
         shown = clipped
     }
 
@@ -429,10 +433,12 @@ struct FrameTimeBadge: View {
     }
 }
 
-/// MTKView wrapper; draws continuously at the display rate.
+/// MTKView wrapper. Draws only when the camera or the content changes
+/// (R5): a still view costs no GPU time.
 struct MetalSplatView: UIViewRepresentable {
     let renderer: MetalSplatRenderer
     let orbit: OrbitCamera
+    var version = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(renderer: renderer) }
 
@@ -440,14 +446,21 @@ struct MetalSplatView: UIViewRepresentable {
         let view = MTKView(frame: .zero, device: renderer.device)
         view.colorPixelFormat = MetalSplatRenderer.colorPixelFormat
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        view.preferredFramesPerSecond = 60
+        view.preferredFramesPerSecond = 120
+        view.enableSetNeedsDisplay = true
+        view.isPaused = true
         view.delegate = context.coordinator
         context.coordinator.orbit = orbit
+        context.coordinator.version = version
         return view
     }
 
     func updateUIView(_ view: MTKView, context: Context) {
-        context.coordinator.orbit = orbit
+        let coordinator = context.coordinator
+        guard coordinator.orbit != orbit || coordinator.version != version else { return }
+        coordinator.orbit = orbit
+        coordinator.version = version
+        view.setNeedsDisplay()
     }
 
     @MainActor
@@ -455,13 +468,16 @@ struct MetalSplatView: UIViewRepresentable {
         let renderer: MetalSplatRenderer
         let queue: (any MTLCommandQueue)?
         var orbit = OrbitCamera(target: .zero, distance: 2)
+        var version = 0
 
         init(renderer: MetalSplatRenderer) {
             self.renderer = renderer
             self.queue = renderer.device.makeCommandQueue()
         }
 
-        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+            view.setNeedsDisplay() // rotation or resize: draw once at the new size
+        }
 
         func draw(in view: MTKView) {
             guard let queue, let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,

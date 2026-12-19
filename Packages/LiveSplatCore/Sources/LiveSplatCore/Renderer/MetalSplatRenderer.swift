@@ -1,4 +1,4 @@
-// Metal renderer for Gaussian splats (M2 baseline).
+// Metal renderer for Gaussian splats (M2 baseline, R3 chunk culling).
 // STATUS: written without access to a Mac; compiles only where Metal exists
 // and has not run on a device yet. The CPU code in Projection.swift,
 // RadixSort.swift and CPURasterizer.swift is the oracle for its results.
@@ -40,6 +40,10 @@ public final class MetalSplatRenderer {
     public let device: any MTLDevice
     public let timer = FrameTimer()
     public private(set) var splatCount = 0
+    /// Splats in the visible chunks of the last frame (R3).
+    public private(set) var visibleCount = 0
+    /// Chunk culling (R3); off draws every splat.
+    public var cullChunks = true
 
     private let preprocess: any MTLComputePipelineState
     private let histogram: any MTLComputePipelineState
@@ -53,6 +57,7 @@ public final class MetalSplatRenderer {
     private var values: [any MTLBuffer] = []
     private var counters: (any MTLBuffer)?
     private var shDegree = 0
+    private var chunks = SplatChunks(chunks: [], count: 0)
 
     private struct Uniforms {
         var view: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
@@ -99,8 +104,11 @@ public final class MetalSplatRenderer {
         draw = try device.makeRenderPipelineState(descriptor: descriptor)
     }
 
-    /// Uploads a cloud (fp32, shared storage). Replaces the previous one.
-    public func load(_ cloud: GaussianCloud) throws {
+    /// Uploads a cloud (fp32, shared storage), reordered by chunk (R3).
+    /// Replaces the previous one.
+    public func load(_ input: GaussianCloud) throws {
+        let (cloud, chunks) = SplatChunks.build(input)
+        self.chunks = chunks
         func buffer(_ a: [Float]) throws -> any MTLBuffer {
             let b = a.isEmpty
                 ? device.makeBuffer(length: 16, options: .storageModeShared)
@@ -132,7 +140,22 @@ public final class MetalSplatRenderer {
             let t = cb.gpuEndTime - cb.gpuStartTime
             if t > 0 { timer.record(seconds: t) }
         }
-        let n = splatCount
+        var table: [UInt32] = []
+        var n = splatCount
+        if cullChunks && chunks.chunks.count > 1 {
+            (table, n) = chunks.visibleRanges(camera: camera)
+            if n == splatCount { table = [] } // everything visible: identity mapping
+        }
+        // Small tables go inline with setBytes (limit 4 KB), larger ones in a buffer.
+        var rangeBuffer: (any MTLBuffer)?
+        if table.count * 4 > 4096 {
+            rangeBuffer = device.makeBuffer(bytes: table, length: table.count * 4, options: .storageModeShared)
+            if rangeBuffer == nil {
+                table = []
+                n = splatCount
+            }
+        }
+        visibleCount = n
         guard n > 0, let records, let counters else {
             commandBuffer.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
             return
@@ -152,6 +175,15 @@ public final class MetalSplatRenderer {
             enc.setBuffer(records, offset: 0, index: 7)
             enc.setBuffer(keys[0], offset: 0, index: 8)
             enc.setBuffer(values[0], offset: 0, index: 9)
+            var rangeCount = UInt32(table.count / 2)
+            if let rangeBuffer {
+                enc.setBuffer(rangeBuffer, offset: 0, index: 10)
+            } else if table.isEmpty {
+                enc.setBuffer(values[0], offset: 0, index: 10) // not read when rangeCount is 0
+            } else {
+                enc.setBytes(table, length: table.count * 4, index: 10)
+            }
+            enc.setBytes(&rangeCount, length: 4, index: 11)
             let w = preprocess.threadExecutionWidth
             enc.dispatchThreadgroups(MTLSize(width: (n + w - 1) / w, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: w, height: 1, depth: 1))

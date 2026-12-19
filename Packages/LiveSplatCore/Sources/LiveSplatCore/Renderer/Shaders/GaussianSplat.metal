@@ -78,12 +78,26 @@ kernel void splat_preprocess(device const float* positions [[buffer(0)]],
                              device SplatRecord* records [[buffer(7)]],
                              device uint* keys [[buffer(8)]],
                              device uint* values [[buffer(9)]],
-                             uint i [[thread_position_in_grid]]) {
+                             device const uint* ranges [[buffer(10)]],
+                             constant uint& rangeCount [[buffer(11)]],
+                             uint slot [[thread_position_in_grid]]) {
     uint count = u.sizes.z;
-    if (i >= count) return;
-    values[i] = i;
-    keys[i] = 0xFFFFFFFFu;
-    records[i].centerRadiusOpacity = float4(0.0f);
+    if (slot >= count) return;
+    values[slot] = slot;
+    keys[slot] = 0xFFFFFFFFu;
+    records[slot].centerRadiusOpacity = float4(0.0f);
+
+    // Visible chunks (R3): slot -> splat through the range table of
+    // (first slot, first splat) pairs; same search as SplatChunks.source.
+    uint i = slot;
+    if (rangeCount > 0) {
+        uint lo = 0, hi = rangeCount - 1;
+        while (lo < hi) {
+            uint mid = (lo + hi + 1) / 2;
+            if (ranges[mid * 2] <= slot) lo = mid; else hi = mid - 1;
+        }
+        i = ranges[lo * 2 + 1] + slot - ranges[lo * 2];
+    }
 
     float3 world = load3(positions, i);
     float3 t = (u.view * float4(world, 1.0f)).xyz;
@@ -133,10 +147,10 @@ kernel void splat_preprocess(device const float* positions [[buffer(0)]],
     uint restCount = (degree + 1) * (degree + 1) - 1;
     float3 color = shColor(shDC, shRest, i, degree, restCount, dir);
 
-    records[i].centerRadiusOpacity = float4(center, radius, opacity);
-    records[i].conic = float4(c / det, -b / det, a / det, 0.0f);
-    records[i].color = float4(color, 1.0f);
-    keys[i] = ~as_type<uint>(depth); // far first
+    records[slot].centerRadiusOpacity = float4(center, radius, opacity);
+    records[slot].conic = float4(c / det, -b / det, a / det, 0.0f);
+    records[slot].color = float4(color, 1.0f);
+    keys[slot] = ~as_type<uint>(depth); // far first
 }
 
 kernel void radix_histogram(device const uint* keys [[buffer(0)]],

@@ -22,6 +22,7 @@ usage:
                         [--pose-lr 0.0001] [--exposure-lr 0.001] [--correction-warmup 500]
                         [--out <file.ply>]
   livesplat-bench colors [--dataset <scan-dir>] [--passes 5] [--omega 1] [--adam-lr 0.025] [--eval-views <n>]
+  livesplat-bench chunks [--size 1]
   livesplat-bench live [--rate 4] [--shares 0.4] [--threads 2] [--colors 0,1]
   livesplat-bench pick [--picks 200] [--padding <n>]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
@@ -307,6 +308,30 @@ do {
             }
         }
         print(LiveBench.markdown(rows, rate: rate, platform: BenchReport.currentPlatform()))
+
+    case "chunks":
+        // R3: share of splats the viewer still projects and sorts after chunk
+        // culling, for the camera path of the synthetic room (inside view).
+        let frames = SyntheticRoom.frames(count: 120)
+        let cloud = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery).1
+        let size = Float(options["size"] ?? "") ?? 1
+        let begin = ContinuousClock.now
+        let (_, chunks) = SplatChunks.build(cloud, size: size)
+        let buildMs = InstantBench.milliseconds(begin.duration(to: .now))
+        var shares: [Double] = []
+        var cullMs = 0.0
+        for frame in frames {
+            let k = frame.intrinsics.scaled(toWidth: 1179, height: 884)
+            let camera = RenderCamera(pose: frame.pose, intrinsics: k, near: 0.05)
+            let t = ContinuousClock.now
+            let visible = chunks.visibleRanges(camera: camera).visible
+            cullMs += InstantBench.milliseconds(t.duration(to: .now))
+            shares.append(Double(visible) / Double(cloud.count))
+        }
+        shares.sort()
+        print(String(format: "Chunks %.1f m: %d Chunks für %d Splats, Aufbau %.0f ms; sichtbar im Mittel %.0f %% (Median %.0f %%, max %.0f %%), Auswahl %.3f ms je Bild",
+                     size, chunks.chunks.count, cloud.count, buildMs, shares.reduce(0, +) / Double(shares.count) * 100,
+                     shares[shares.count / 2] * 100, shares.last! * 100, cullMs / Double(frames.count)))
 
     case "pick":
         let frames = SyntheticRoom.frames(count: 120)

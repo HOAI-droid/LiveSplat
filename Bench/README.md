@@ -222,6 +222,8 @@ Echter Scan 2026-12-19_10-43 mit `--pose-sweep 1`: Standard 2,4 / 8,2 cm (23 von
 
 Gate 3 verwirft beim langen Scan 18 von 65 Schleifen, die meisten davon echte. Gate 10 hilft dem langen Scan (+0,58 dB) und kostet den kurzen kaum (−0,09 dB); lockerere Nachbar-Gewichte helfen dem langen etwas mehr, kosten aber den kurzen und den synthetischen Raum. Gewählt an zwei Scans, der dritte (2026-12-20_23-29) dient als Prüfung.
 
+Prüfung am dritten Scan 2026-12-20_23-29 (98 Keyframes, 4,95 m in 92 s, Abstand der Keyframes Median 5,3 cm, kaum Wiederbesuche: 8 Schleifen): ohne Korrektur 21,32 dB, Gate 3 21,65 dB, **Gate 10 (Standard) 21,60 dB**, 1 cm / 0,5° 21,30 dB, 2 cm / 1° 20,88 dB. Der Standard schadet ohne Wiederbesuche nicht; lockere Nachbar-Gewichte verlieren wieder.
+
 Bei einem Kreis mit nur einem Schleifenschluss bleibt ein Teil der Drift unsichtbar (sie dreht sich mit der Kamera und hebt sich über den Kreis teilweise auf); die Szene wird trotzdem in sich stimmig, das zeigen PSNR und Freiraum. Dichter Gleichungslöser vorher 16,3 s für 300 Keyframes, mit Hüllen-Cholesky 3,0 s.
 
 ### Feinschliff und Brush auf dem Mac

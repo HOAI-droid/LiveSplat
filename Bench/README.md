@@ -224,6 +224,17 @@ Gate 3 verwirft beim langen Scan 18 von 65 Schleifen, die meisten davon echte. G
 
 Bei einem Kreis mit nur einem Schleifenschluss bleibt ein Teil der Drift unsichtbar (sie dreht sich mit der Kamera und hebt sich über den Kreis teilweise auf); die Szene wird trotzdem in sich stimmig, das zeigen PSNR und Freiraum. Dichter Gleichungslöser vorher 16,3 s für 300 Keyframes, mit Hüllen-Cholesky 3,0 s.
 
+### Feinschliff und Brush auf dem Mac
+
+```bash
+swift run -c release livesplat-bench refine --dataset ~/Downloads/<scan> --seconds 300 --preview ~/Desktop/vergleich.png
+swift run -c release livesplat-bench poses --dataset ~/Downloads/<scan>
+```
+
+`refine` ist der Feinschliff der App (E60, E61) auf dem Mac: Posen-Korrektur, Splats in der Arbeitsbreite neu setzen, Training auf der GPU nach dem Selbsttest (sonst CPU bei 480 px). Ergebnis in `<scan>/trained_splats.ply`, mit `--preview` ein Keyframe neben dem Ergebnis (`--view <n>` wählt ihn). Gleichzeitig der erste Lauf der Metal-Trainingskernels auf echter Hardware: die Zeile „Rechner“ zeigt, ob der Selbsttest bestanden ist.
+
+`poses` schreibt nur die korrigierten Posen in `<scan>/transforms.json` (ARKits Werte bleiben als `arkit_transform_matrix`; jeder Lauf startet wieder von ihnen). Danach kann ein Desktop-Trainer wie Brush den Scan-Ordner direkt als Nerfstudio-Datensatz lesen.
+
 ## Trainer (M4)
 
 `livesplat-bench train` startet von den Instant-Splats (gleiche Aufteilung wie `instant`, jedes 8. Bild zurückgehalten) und trainiert mit der CPU-Referenz. Alle `--eval-every` Schritte werden PSNR und SSIM auf den zurückgehaltenen Ansichten gemessen; die Zeit dafür zählt nicht zur Trainingszeit.

@@ -54,6 +54,8 @@ cd Bench && swift run -c release livesplat-bench run --data data --renders resul
 cd Bench && swift run -c release livesplat-bench viewer --splats 1000000
 cd Bench && swift run -c release livesplat-bench instant [--dataset <scan>] [--edges mixed] [--edge-filter 0]
 cd Bench && swift run -c release livesplat-bench train [--dataset <scan>] [--width 960 --patch-size 128 --eval-width 960] [--compare full] [--luma 2] [--densify-every 100] [--freeze-after 20]
+cd Bench && swift run -c release livesplat-bench refine --dataset <scan> [--seconds 300] [--preview <png>]
+cd Bench && swift run -c release livesplat-bench poses --dataset <scan>
 cd Bench && swift run -c release livesplat-bench colors [--dataset <scan>]
 cd Bench && swift run -c release livesplat-bench inspect --dataset <scan>
 cd Bench && swift run -c release livesplat-bench export [--file <splats>] [--budget 500000]

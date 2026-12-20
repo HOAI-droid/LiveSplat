@@ -33,7 +33,8 @@ public enum ScanDatasetReader {
     }
 
     /// Frames of a Nerfstudio dataset written by the capture app, sorted by path.
-    public static func frames(root: URL) throws -> [ScanFrameInfo] {
+    /// `arkit`: ARKit's poses (arkit_transform_matrix, if a correction was written) instead of the current ones.
+    public static func frames(root: URL, arkit: Bool = false) throws -> [ScanFrameInfo] {
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("transforms.json")))
         guard let object = json as? [String: Any], let raw = object["frames"] as? [[String: Any]] else {
             throw ReadError.malformed("transforms.json without frames")
@@ -47,7 +48,8 @@ public enum ScanDatasetReader {
         }
         return try raw.map { entry -> ScanFrameInfo in
             guard let path = entry["file_path"] as? String,
-                  let rows = entry["transform_matrix"] as? [[Double]], rows.count == 4, rows.allSatisfy({ $0.count == 4 }),
+                  let rows = (arkit ? entry["arkit_transform_matrix"] as? [[Double]] : nil) ?? entry["transform_matrix"] as? [[Double]],
+                  rows.count == 4, rows.allSatisfy({ $0.count == 4 }),
                   let fx = number(entry, "fl_x"), let fy = number(entry, "fl_y"),
                   let cx = number(entry, "cx"), let cy = number(entry, "cy"),
                   let w = number(entry, "w"), let h = number(entry, "h") else {
@@ -277,17 +279,10 @@ public final class ScanRefiner: @unchecked Sendable {
                                   splatsBefore: instant.count, width: LiveInstantSplats.workingWidth, rebuilt: false,
                                   rebuildSeconds: nil, cancelled: true)
             }
-            let inputs = try frames.map { f -> PoseRefiner.Input in
-                let (depth, confidence) = try loadDepth(f, maxDepth: .infinity)
-                return PoseRefiner.Input(depth: depth, confidence: confidence, intrinsics: f.intrinsics, cameraToWorld: f.cameraToWorld)
-            }
-            let result = PoseRefiner(parameters: p.poseRefiner).refine(inputs)
+            let result = try correctPoses()
             poseLoops = result.loops.count
             poseShift = result.maxShift
-            if result.maxShift > 0 {
-                for i in frames.indices { frames[i].cameraToWorld = result.poses[i] }
-                try ScanDatasetReader.writePoses(root: scan, frames: frames)
-            }
+            frames = try ScanDatasetReader.frames(root: scan)
         }
         let posesMoved = (poseShift ?? 0) > p.rebuildAboveShift
 
@@ -382,6 +377,23 @@ public final class ScanRefiner: @unchecked Sendable {
             if !progress(i + 1) { break }
         }
         return splatter.cloud
+    }
+
+    /// Corrects the keyframe poses with loop closures (E61), always starting
+    /// from ARKit's poses, and writes them to transforms.json (also usable by
+    /// desktop trainers reading the Nerfstudio format).
+    @discardableResult
+    public func correctPoses() throws -> PoseRefiner.Result {
+        var frames = try ScanDatasetReader.frames(root: scan, arkit: true)
+        guard !frames.isEmpty, frames.allSatisfy({ $0.depthPath != nil }) else { throw RefineError.noFrames }
+        let inputs = try frames.map { f -> PoseRefiner.Input in
+            let (depth, confidence) = try loadDepth(f, maxDepth: .infinity)
+            return PoseRefiner.Input(depth: depth, confidence: confidence, intrinsics: f.intrinsics, cameraToWorld: f.cameraToWorld)
+        }
+        let result = PoseRefiner(parameters: parameters.poseRefiner).refine(inputs)
+        for i in frames.indices { frames[i].cameraToWorld = result.poses[i] }
+        try ScanDatasetReader.writePoses(root: scan, frames: frames)
+        return result
     }
 
     /// Stored LiDAR depth (meters, 0 beyond `maxDepth`) and confidence of a keyframe.

@@ -25,6 +25,9 @@ usage:
   livesplat-bench chunks [--size 1]
   livesplat-bench live [--rate 4] [--shares 0.4] [--threads 2] [--colors 0,1]
   livesplat-bench pick [--picks 200] [--padding <n>]
+  livesplat-bench poses --dataset <scan-dir>
+  livesplat-bench refine --dataset <scan-dir> [--seconds 300] [--steps <n>] [--width 960] [--gpu 0] [--refine-poses 0]
+                         [--preview <file.png>] [--view <n>]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
 eval      one method on one dataset
@@ -42,6 +45,10 @@ live      live training during a simulated scan (M6): keyframes at --rate per se
           training with each share of the time in --shares (comma separated), against none
 pick      measuring tool (M8): surface hits on the synthetic room against the true distance;
           --padding adds n splats behind the walls for timing at scene size
+poses     loop closure on the scan's depth (E61), corrected poses written to its transforms.json
+          (ARKit's kept as arkit_transform_matrix), e.g. before training with Brush
+refine    the app's Feinschliff on this machine: poses, splats set again, training (Metal after
+          its self-check), result in <scan>/trained_splats.ply
 export    export (M8): alignment, thinning, time and size per format; instant splats of the
           synthetic room without --file, random splats with --splats
 """
@@ -403,6 +410,70 @@ do {
         if let out = options["out"] {
             try GaussianPLY.write(results[0].cloud).write(to: URL(fileURLWithPath: out))
             print("written: \(out)")
+        }
+
+    case "poses":
+        // Corrected poses into the scan's transforms.json (ARKit's kept as arkit_transform_matrix), e.g. for Brush.
+        guard let path = options["dataset"] else { fail("poses needs --dataset <scan-dir>") }
+        let refiner = ScanRefiner(scan: directory(path))
+        let r = try refiner.correctPoses()
+        print(String(format: "Posen-Korrektur: %d von %d Schleifen angenommen, %d verworfen, Kamera verschoben max %.1f cm / Median %.1f cm, %.1f s",
+                     r.loops.count, r.candidates, r.rejected, r.maxShift * 100, r.medianShift * 100, r.seconds))
+        print("written: \(directory(path).appendingPathComponent("transforms.json").path)")
+
+    case "refine":
+        // The app's Feinschliff on this machine: pose correction, splats set again at the working width, training on the GPU.
+        guard let path = options["dataset"] else { fail("refine needs --dataset <scan-dir>") }
+        var p = ScanRefiner.Parameters()
+        p.seconds = Double(options["seconds"] ?? "") ?? 300
+        p.maxSteps = Int(options["steps"] ?? "") ?? 100_000
+        if let w = options["width"].flatMap(Int.init) { p.workingWidth = w }
+        if options["gpu"] == "0" { p.useGPU = false }
+        if options["refine-poses"] == "0" { p.refinePoses = false }
+        let refiner = ScanRefiner(scan: directory(path), parameters: p)
+        var lastPrint = -10.0
+        let summary = try refiner.run { progress in
+            if progress.seconds - lastPrint >= 10 || progress.phase == .aligning {
+                lastPrint = progress.seconds
+                switch progress.phase {
+                case .aligning: print("Kamerapositionen abgleichen …")
+                case .rebuilding: print(String(format: "Splats neu setzen … %.0f %%", progress.fraction * 100))
+                case .training: print(String(format: "Training: Schritt %d, %.0f s, Fehler %.4f, %@", progress.step, progress.seconds,
+                                             progress.loss, progress.backend == .metal ? "GPU" : "CPU"))
+                }
+            }
+            return true
+        }
+        print("")
+        print("| Feinschliff | Wert |\n| --- | ---: |")
+        print("| Posen-Korrektur | \(summary.poseLoops.map { "\($0) Schleifen" } ?? "aus"), max \(String(format: "%.1f cm", (summary.poseShift ?? 0) * 100)) |")
+        print("| Arbeitsbreite | \(summary.workingWidth.map { "\($0) px" } ?? "–"), neu gesetzt: \(summary.rebuilt == true ? "ja" : "nein")\(summary.rebuildSeconds.map { String(format: " (%.0f s)", $0) } ?? "") |")
+        print("| Rechner | \(summary.backend == .metal ? "GPU (Metal)" : "CPU")\(summary.gpuNote.map { ", \($0)" } ?? "") |")
+        print(String(format: "| Schritte / Zeit | %d / %.0f s |", summary.steps, summary.seconds))
+        print("| Splats vorher / nachher | \(summary.splatsBefore) / \(summary.splatsAfter) |")
+        print("| Spitzenspeicher | \(MemoryFootprint.sample().map { String(format: "%.0f MB", Double($0.peakBytes) / 1_048_576) } ?? "–") |")
+        let result = directory(path).appendingPathComponent(ScanRefiner.resultFile)
+        print("written: \(result.path)")
+        if let preview = options["preview"] {
+            // One keyframe: camera image left, trained splats right, at 960 px.
+            let views = try refiner.views(width: 960)
+            let index = Int(options["view"] ?? "") ?? views.count / 2
+            let view = views[min(index, views.count - 1)]
+            let cloud = try GaussianPLY.read(contentsOf: result)
+            let render = CPURasterizer.render(cloud, camera: view.camera)
+            let w = view.image.width, h = view.image.height
+            var pixels = [UInt8](repeating: 255, count: (w * 2 + 8) * h * 3)
+            for y in 0..<h {
+                for x in 0..<w {
+                    for c in 0..<3 {
+                        let o = (y * w + x) * 3 + c
+                        pixels[(y * (w * 2 + 8) + x) * 3 + c] = UInt8(min(max(view.image.rgb[o], 0), 1) * 255)
+                        pixels[(y * (w * 2 + 8) + w + 8 + x) * 3 + c] = UInt8(min(max(render.pixels[o], 0), 1) * 255)
+                    }
+                }
+            }
+            try PNGEncoder.rgb8(width: w * 2 + 8, height: h, pixels: pixels).write(to: URL(fileURLWithPath: preview))
+            print("written: \(preview)")
         }
 
     case "colors":

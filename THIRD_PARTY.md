@@ -21,6 +21,7 @@ Laufen nur auf dem Entwicklungsrechner, nichts davon landet in der App.
 | Werkzeug | Zweck | Lizenz | Build | Status |
 | --- | --- | --- | --- | --- |
 | [XcodeGen](https://github.com/yonaskolb/XcodeGen) | erzeugt `LiveSplat.xcodeproj` aus `project.yml` | MIT | nicht im Produkt | geprüft, Version 2.44.1 |
+| [Brush](https://github.com/ArthurBrussee/brush) | Desktop-Referenz: trainiert Splats aus dem Nerfstudio-Datensatz eines Scans auf dem Mac (nach `livesplat-bench poses`), nicht eingebunden | Apache 2.0 | nicht im Produkt | geprüft (README, 20.12.2026) |
 | [python-zstandard](https://github.com/indygreg/python-zstandard) | erzeugt die ZSTD-Testdateien (`Scripts/fixtures/make_zstd_fixtures.py`) | BSD-3-Clause | nicht im Produkt | geprüft, Version 0.26.0 |
 
 ## Modelle

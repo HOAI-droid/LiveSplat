@@ -224,6 +224,19 @@ Gate 3 verwirft beim langen Scan 18 von 65 Schleifen, die meisten davon echte. G
 
 Prüfung am dritten Scan 2026-12-20_23-29 (98 Keyframes, 4,95 m in 92 s, Abstand der Keyframes Median 5,3 cm, kaum Wiederbesuche: 8 Schleifen): ohne Korrektur 21,32 dB, Gate 3 21,65 dB, **Gate 10 (Standard) 21,60 dB**, 1 cm / 0,5° 21,30 dB, 2 cm / 1° 20,88 dB. Der Standard schadet ohne Wiederbesuche nicht; lockere Nachbar-Gewichte verlieren wieder.
 
+Vierter Scan 2026-12-20_23-42 (144 Keyframes, 6,44 m in 175 s, Unschärfe Median 1,52 px, viele Überlappungen). ARKit ist hier schon stimmig: Wiederbesuche ohne Korrektur 0,8 / 1,5 cm, trotzdem nur 15,27 dB.
+
+| Einstellung | Schleifen (verworfen) | Wiederbesuche Median / Max | PSNR |
+| --- | ---: | ---: | ---: |
+| ohne Korrektur | – | 0,8 / 1,5 cm | 15,27 dB |
+| 0,5 cm / 0,17°, Gate 3, robust | 57 (72) | 0,4 / 0,8 cm | 16,35 dB |
+| **0,5 cm / 0,17°, Gate 10, robust (Standard)** | 98 (31) | 0,4 / 1,1 cm | 16,12 dB |
+| 1 cm / 0,5°, Gate 5, robust | 82 (47) | 0,4 / 1,4 cm | 15,66 dB |
+| 1 cm / 0,5°, Gate 10, robust | 105 (24) | 0,4 / 1,5 cm | 15,48 dB |
+| 2 cm / 1°, Gate 3, ohne | 96 (33) | 0,4 / 2,1 cm | 14,39 dB |
+
+Über alle vier echten Scans liegen Gate 3 und Gate 10 im Mittel gleichauf (19,30 gegen 19,35 dB). Gate 3 gewinnt drei Scans knapp (0,05 bis 0,23 dB), Gate 10 den Scan mit Drift deutlich (0,58 dB). Der Standard bleibt Gate 10. Lockere Nachbar-Gewichte verlieren auch hier. Die niedrige PSNR trotz stimmiger Posen kommt nicht von den Posen. Mögliche Ursachen sind die Unschärfe, das Abendlicht und spiegelnde Flächen wie der Fernseher; gemessen ist das noch nicht.
+
 Bei einem Kreis mit nur einem Schleifenschluss bleibt ein Teil der Drift unsichtbar (sie dreht sich mit der Kamera und hebt sich über den Kreis teilweise auf); die Szene wird trotzdem in sich stimmig, das zeigen PSNR und Freiraum. Dichter Gleichungslöser vorher 16,3 s für 300 Keyframes, mit Hüllen-Cholesky 3,0 s.
 
 ### Feinschliff und Brush auf dem Mac
@@ -236,6 +249,10 @@ swift run -c release livesplat-bench poses --dataset ~/Downloads/<scan>
 `refine` ist der Feinschliff der App (E60, E61) auf dem Mac: Posen-Korrektur, Splats in der Arbeitsbreite neu setzen, Training auf der GPU nach dem Selbsttest (sonst CPU bei 480 px). Ergebnis in `<scan>/trained_splats.ply`, mit `--preview` ein Keyframe neben dem Ergebnis (`--view <n>` wählt ihn). Gleichzeitig der erste Lauf der Metal-Trainingskernels auf echter Hardware: die Zeile „Rechner“ zeigt, ob der Selbsttest bestanden ist.
 
 `poses` schreibt nur die korrigierten Posen in `<scan>/transforms.json` (ARKits Werte bleiben als `arkit_transform_matrix`; jeder Lauf startet wieder von ihnen). Danach kann ein Desktop-Trainer wie Brush den Scan-Ordner direkt als Nerfstudio-Datensatz lesen.
+
+Erster Lauf auf dem MacBook Air M4 (Scan 2026-12-20_23-42, 300 s): Selbsttest bestanden, Training auf der GPU. Die Posen-Korrektur fand 98 Schleifen und verschob die Kameras um bis zu 19,0 cm; weil die erste Pose fest bleibt, kann dabei auch der ganze Weg leicht mitdrehen. Neu gesetzt bei 960 px in 51 s. Danach 1985 Schritte, etwa 6,6 je Sekunde. Splats 665 749 → 662 818, Spitzenspeicher 1522 MB. Ohne Autorelease-Pool um jeden Command-Buffer wuchs der Speicher je Schritt, bis macOS den Lauf beendete.
+
+Ergebnis im Viewer: Die Dopplungen sind weg, Fernseher, Kommode und Bodenkante liegen im Vergleichsbild deckungsgleich. Das Modell ist aber weich, auch in einer Trainingsansicht; dazu kommen weißer Nebel und Schlieren am Boden. Grund ist zu wenig Training: 2000 Schritte mit 16 Ausschnitten von 128 px entsprechen etwa 760 ganzen Bildern, Desktop-Trainer rechnen etwa 30 000. Außerdem verdichtet der GPU-Trainer noch nicht (`densifyEvery` gibt es nur auf der CPU). Nächste Messung: 1200 s.
 
 ## Trainer (M4)
 

@@ -3,8 +3,8 @@
 // form a window, and the sharpest of them becomes the keyframe.
 //
 // Sharpness is judged in two steps: motion blur is first estimated from the
-// camera's angular and linear speed and its exposure time; frames above the
-// blur limit are dropped. Among the rest, a measured edge score (if supplied)
+// camera's motion and its exposure time (how far points at the scene depth
+// move in the image, BlurEstimator); frames above the blur limit are dropped. Among the rest, a measured edge score (if supplied)
 // decides, otherwise the lower blur estimate.
 //
 // The selector only ever holds one payload (the best frame of the current
@@ -16,10 +16,22 @@ public struct KeyframePolicy: Hashable, Sendable {
     public var minTranslation: Float = 0.05
     public var minRotationDegrees: Float = 5
     public var windowSize: Int = 8
-    /// Frames with more estimated motion blur than this are never keyframes.
+    /// Frames with more estimated motion blur than this (pixels of the
+    /// captured image) are never keyframes.
     public var maxBlurPixels: Float = 2
 
     public init() {}
+
+    /// Policy for a scan mode: the blur limit is 2 px at the width the
+    /// Feinschliff trains at (rooms 960 px, components 1920 px, E60), counted
+    /// in pixels of the captured image. Blur below one training pixel cannot
+    /// be seen in the result, so a stricter limit only slows the scan down.
+    public static func forCapture(width captureWidth: Int, mode: ScanMode) -> KeyframePolicy {
+        var p = KeyframePolicy()
+        let working = min(captureWidth, ScanRefiner.workingWidth(for: mode))
+        p.maxBlurPixels = 2 * Float(captureWidth) / Float(max(1, working))
+        return p
+    }
 
     public var minRotationRadians: Float { minRotationDegrees * .pi / 180 }
 }
@@ -67,7 +79,7 @@ public struct KeyframeSelector<Payload> {
     /// Number of windows that ended without any frame under the blur limit.
     public private(set) var blurryWindows = 0
 
-    private var previous: FrameSample?
+    private var motion = BlurEstimator()
     private var windowFrames = 0
     private var windowActive = false
     private var best: (sample: FrameSample, payload: Payload, blur: Float)?
@@ -80,30 +92,21 @@ public struct KeyframeSelector<Payload> {
     /// sharpness scores (they are only needed then).
     public var isCollecting: Bool { windowActive }
 
-    /// Estimated motion blur in pixels between two consecutive frames.
+    /// Estimated motion blur in pixels between two frames (see BlurEstimator).
     public static func estimateBlur(from previous: FrameSample, to current: FrameSample) -> Float {
-        let dt = Float(current.timestamp - previous.timestamp)
-        guard dt > 0 else { return 0 }
-        let exposure = Float(current.exposureDuration)
-        let angularSpeed = previous.pose.rotationAngle(to: current.pose) / dt
-        var blur = angularSpeed * exposure * current.focalLengthPixels
-        if let depth = current.sceneDepth, depth > 0 {
-            let speed = previous.pose.distance(to: current.pose) / dt
-            blur += speed * exposure * current.focalLengthPixels / depth
-        }
-        return blur
+        BlurEstimator.blur(from: previous, to: current)
     }
 
     /// Feeds one frame. Returns a keyframe when a window completes.
     public mutating func process(_ sample: FrameSample, payload: Payload) -> SelectedKeyframe<Payload>? {
-        defer { previous = sample }
+        // Every frame enters the motion history, also during limited tracking.
+        let blur = motion.blur(for: sample) ?? .infinity
         guard sample.trackingNormal, sample.pose.isFinite else {
             // Poses during limited tracking are unreliable: drop the window.
             resetWindow()
             return nil
         }
-        // Without a previous frame the motion is unknown: such a frame never wins.
-        let blur = previous.map { Self.estimateBlur(from: $0, to: sample) } ?? .infinity
+        // Without a previous frame the motion is unknown: such a frame never wins (blur = infinity).
 
         if !windowActive {
             guard isKeyframeDue(sample.pose) else { return nil }
@@ -159,5 +162,55 @@ public struct KeyframeSelector<Payload> {
         windowActive = false
         windowFrames = 0
         best = nil
+    }
+}
+
+/// Motion blur estimate from camera poses.
+///
+/// Points on a plane at the scene depth are moved from the earlier camera into
+/// the later one; the largest image motion (center and four points at about
+/// 60 % of the half-width) times exposure over elapsed time is the blur. Unlike
+/// adding angular and linear speed, this lets rotation and translation cancel
+/// where they do (panning towards the room's middle while walking sideways),
+/// and a roll still counts at the off-center points.
+///
+/// Poses 1/60 s apart carry ARKit's tracking jitter, which looks like fast
+/// motion. The estimate therefore compares with the frame at least `minSpan`
+/// earlier, averaging the motion over about three frames at 60 Hz.
+public struct BlurEstimator: Sendable {
+    public var minSpan: Double = 0.045
+    public var maxSpan: Double = 0.2
+    private var history: [FrameSample] = []
+
+    public init() {}
+
+    /// Feeds one frame; returns its blur estimate in pixels, nil for the first frame.
+    public mutating func blur(for sample: FrameSample) -> Float? {
+        history.removeAll { sample.timestamp - $0.timestamp > maxSpan || $0.timestamp >= sample.timestamp }
+        defer { history.append(sample) }
+        let reference = history.last { sample.timestamp - $0.timestamp >= minSpan } ?? history.first
+        return reference.map { Self.blur(from: $0, to: sample) }
+    }
+
+    public mutating func reset() { history.removeAll() }
+
+    /// Normalized image points (x/-z, y/-z) the motion is measured at.
+    static let points: [SIMD2<Float>] = [[0, 0], [0.4, 0], [-0.4, 0], [0, 0.3], [0, -0.3]]
+
+    public static func blur(from previous: FrameSample, to current: FrameSample) -> Float {
+        let dt = Float(current.timestamp - previous.timestamp)
+        guard dt > 0 else { return 0 }
+        // Without depth only rotation matters: points far away.
+        let depth = current.sceneDepth.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? 100
+        let previousToCurrent = current.pose.inverse * previous.pose
+        var flow: Float = 0
+        for p in points {
+            let q = previousToCurrent.transform(SIMD3(p.x * depth, p.y * depth, -depth))
+            // Behind or at the camera: the motion is huge.
+            guard q.z < -1e-3 else { return .infinity }
+            let moved = SIMD2(q.x / -q.z, q.y / -q.z) - p
+            flow = max(flow, (moved * moved).sum().squareRoot())
+        }
+        return flow / dt * Float(current.exposureDuration) * current.focalLengthPixels
     }
 }

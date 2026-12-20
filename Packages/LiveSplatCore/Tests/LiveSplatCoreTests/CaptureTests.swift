@@ -125,6 +125,43 @@ func approx(_ a: Float, _ b: Float, _ tolerance: Float = 1e-4) -> Bool { abs(a -
         #expect(approx(blur, 1 * Float(exposure) * fx / 2, 1e-2))
     }
 
+    @Test func panningTowardsTheSceneCancelsSidewaysMotion() {
+        // Orbit around a point 2 m ahead: the image center stays put, so the
+        // blur is far below adding angular and linear speed.
+        let center: SIMD3<Float> = [0, 0, -2]
+        let samples = (0..<2).map { i -> FrameSample in
+            let angle = Float(i) / 60 * 0.5 // 0.5 rad/s = 1 m/s at 2 m
+            let eye = center + SIMD3(2 * sin(angle), 0, 2 * cos(angle))
+            return FrameSample(timestamp: Double(i) / 60, pose: .lookAt(eye: eye, target: center),
+                               focalLengthPixels: fx, exposureDuration: exposure, sceneDepth: 2)
+        }
+        let blur = BlurEstimator.blur(from: samples[0], to: samples[1])
+        let added = Float(0.5 * exposure) * fx * 2 // rotation term plus translation term
+        #expect(blur < 0.5 * added)
+        #expect(blur > 0) // off-center points still move
+    }
+
+    @Test func jitterIsAveragedOverThreeFrames() {
+        // Still camera with 0.1° pose noise per frame alternating: consecutive
+        // frames see 12°/s, the three-frame span far less.
+        var estimator = BlurEstimator()
+        var last: Float = 0
+        for i in 0..<12 {
+            let angle: Float = (i % 2 == 0 ? 1 : -1) * 0.05 * .pi / 180
+            let s = FrameSample(timestamp: Double(i) / 60, pose: Pose(axis: [0, 1, 0], angle: angle),
+                                focalLengthPixels: fx, exposureDuration: exposure, sceneDepth: 2)
+            if let b = estimator.blur(for: s) { last = b }
+        }
+        let consecutive = Float(0.1 * .pi / 180 * 60 * exposure) * fx
+        #expect(last < 0.5 * consecutive)
+    }
+
+    @Test func blurLimitFollowsTheTrainingWidth() {
+        #expect(KeyframePolicy.forCapture(width: 1920, mode: .room).maxBlurPixels == 4)
+        #expect(KeyframePolicy.forCapture(width: 3840, mode: .component).maxBlurPixels == 4)
+        #expect(KeyframePolicy.forCapture(width: 1920, mode: .component).maxBlurPixels == 2)
+    }
+
     @Test func fastMotionIsRejected() {
         var selector = KeyframeSelector<Int>()
         // 1 m/s -> ~5.8 px blur, above the 2 px limit: no keyframes.

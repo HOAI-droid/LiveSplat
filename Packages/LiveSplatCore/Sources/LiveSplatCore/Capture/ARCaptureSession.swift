@@ -67,7 +67,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
     private var cachedSceneDepth: Float?
     private var frameCounter = 0
     private var advisor = ScanAdvisor(maxBlurPixels: 2, maxDepth: 5)
-    private var previousSample: FrameSample?
+    private var motion = BlurEstimator()
     private var live: LiveInstantSplats?
     private var lastFrameTimestamp: Double?
     private var expectedFrameInterval = 1.0 / 60
@@ -112,7 +112,14 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
     /// - Parameter liveTraining: trains the instant splats during the scan
     ///   (M6, experimental): CPU slices limited by LiveTrainingBudget.
     public func start(mode: ScanMode, quality: CaptureQuality, directory: URL, appVersion: String,
-                      policy: KeyframePolicy = KeyframePolicy(), liveTraining: Bool = false) throws {
+                      policy: KeyframePolicy? = nil, liveTraining: Bool = false) throws {
+        let configuration = ARWorldTrackingConfiguration()
+        if let format = Self.videoFormat(for: quality) {
+            configuration.videoFormat = format
+        }
+        // Default blur limit by the width the scan will be trained at.
+        let policy = policy ?? KeyframePolicy.forCapture(
+            width: Int(configuration.videoFormat.imageResolution.width), mode: mode)
         let metadata = CaptureMetadata(
             appVersion: appVersion,
             device: DeviceInfo.modelIdentifier,
@@ -123,11 +130,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         )
         let writer = try NerfstudioDatasetWriter(directory: directory, metadata: metadata)
 
-        let configuration = ARWorldTrackingConfiguration()
         configuration.frameSemantics = [.sceneDepth]
-        if let format = Self.videoFormat(for: quality) {
-            configuration.videoFormat = format
-        }
         configuration.isAutoFocusEnabled = true // locked after the warm-up
         configuration.environmentTexturing = .none
         // Planes are a second source for the export alignment (planes.json).
@@ -168,7 +171,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             live = instant
             lastFrameTimestamp = nil
             expectedFrameInterval = 1 / Double(max(1, configuration.videoFormat.framesPerSecond))
-            previousSample = nil
+            motion.reset()
             publish()
         }
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
@@ -279,8 +282,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             status.blurryWindows = selector.blurryWindows
             changed = true
         }
-        let blur = previousSample.map { KeyframeSelector<FrameBox>.estimateBlur(from: $0, to: sample) }
-        previousSample = sample
+        let blur = motion.blur(for: sample)
         if advisor.observe(ScanAdvisor.Observation(
             timestamp: frame.timestamp, tracking: tracking, blurPixels: blur, exposureSeconds: max(camera.exposureDuration, meteredExposure),
             sceneDepth: cachedSceneDepth, keyframes: selector.keyframeCount, blurryWindows: selector.blurryWindows)) {

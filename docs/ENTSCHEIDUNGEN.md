@@ -2,6 +2,12 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 20.12.2026 – Unschärfe-Grenze nach Trainingsbreite
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E62 | Die Unschärfe-Grenze für Keyframes ist 2 px in der Breite, mit der der Feinschliff trainiert. Bei Räumen (1920 px Aufnahme, 960 px Training) und Bauteilen (4K, 1920 px) sind das 4 px im aufgenommenen Bild, vorher 2 px. Die Schätzung bewegt fünf Punkte in Szenentiefe von der früheren in die spätere Kamera und nimmt die größte Bildbewegung. Vorher wurden Dreh- und Seitwärtsgeschwindigkeit addiert. Verglichen wird mit dem Bild mindestens 45 ms vorher, nicht mit dem direkt davor | Nutzer bewegte sich sehr langsam und bekam trotzdem ständig „zu schnell“. Bei 1/120 s erlaubte die alte Grenze nur etwa 8°/s. Unschärfe unter einem Trainingspixel ist im Ergebnis nicht zu sehen. Die Summe der Geschwindigkeiten überschätzt, weil sich beim Schwenken zur Raummitte Drehung und Seitwärtsbewegung im Bild aufheben. Das Zittern der ARKit-Posen von Bild zu Bild sieht wie schnelle Bewegung aus. Tests: Kreisbahn um einen Punkt unter der Hälfte der Summe, Posen-Zittern über drei Bilder unter der Hälfte | Etwa doppelt so schnelles Scannen ohne Warnung. Noch nicht an echten Bildern geprüft: an neuen Scans die geschätzte Unschärfe (`livesplat_blur_px`) gegen die gemessene Schärfe der Fotos halten. Alte Scans behalten die alte Schätzung in `transforms.json` |
+
 ## 19.12.2026 – Posen-Korrektur mit Schleifenschlüssen
 
 | Nr. | Entscheidung | Begründung | Folge |

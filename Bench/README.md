@@ -254,6 +254,8 @@ Erster Lauf auf dem MacBook Air M4 (Scan 2026-12-20_23-42, 300 s): Selbsttest be
 
 Ergebnis im Viewer: Die Dopplungen sind weg, Fernseher, Kommode und Bodenkante liegen im Vergleichsbild deckungsgleich. Das Modell ist aber weich, auch in einer Trainingsansicht; dazu kommen weißer Nebel und Schlieren am Boden. Grund ist zu wenig Training: 2000 Schritte mit 16 Ausschnitten von 128 px entsprechen etwa 760 ganzen Bildern, Desktop-Trainer rechnen etwa 30 000. Außerdem verdichtet der GPU-Trainer noch nicht (`densifyEvery` gibt es nur auf der CPU). Nächste Messung: 1200 s.
 
+1200 s: 8548 Schritte, Splats 665 749 → 608 567, Spitzenspeicher 1522 MB. Das Vergleichsbild sieht fast gleich aus wie nach 300 s: weiterhin weich, Nebel vor der Wand, Kranz als Brei. Die Ausdehnung der Splats wuchs von 9,9 × 3,9 × 7,5 m auf 10,7 × 5,8 × 8,6 m. Viermal so viel Training bringt also sichtbar fast nichts, obwohl jede Trainingsansicht rechnerisch etwa 22-mal durchlaufen wurde. Das spricht gegen „zu wenig Zeit“ und für ein Problem im GPU-Training selbst. `refine` misst deshalb jetzt die PSNR jeder achten Trainingsansicht vor und nach dem Training (480 px, CPU). Das Vergleichsbild zeigt drei Felder: Foto, vor Training, nach Training.
+
 ## Trainer (M4)
 
 `livesplat-bench train` startet von den Instant-Splats (gleiche Aufteilung wie `instant`, jedes 8. Bild zurückgehalten) und trainiert mit der CPU-Referenz. Alle `--eval-every` Schritte werden PSNR und SSIM auf den zurückgehaltenen Ansichten gemessen; die Zeit dafür zählt nicht zur Trainingszeit.

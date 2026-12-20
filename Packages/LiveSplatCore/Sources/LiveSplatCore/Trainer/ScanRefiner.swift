@@ -139,6 +139,9 @@ public final class ScanRefiner: @unchecked Sendable {
         /// 480), so a step covers the same part of the scene (E60).
         public var scalePatches = true
         public var training = SplatTrainer.Parameters()
+        /// If set, the splats training starts from are written here (for
+        /// before/after comparisons in the bench).
+        public var startCloudURL: URL?
         public init() {}
     }
 
@@ -318,6 +321,9 @@ public final class ScanRefiner: @unchecked Sendable {
             }
         }
 
+        if let url = p.startCloudURL {
+            try GaussianPLY.write(start).write(to: url)
+        }
         var trainer = try makeTrainer(start: start, frames: frames, gpuWidth: gpuWidth)
         let began = clock.now
         var seconds = 0.0, loss: Float = 0, cancelled = false

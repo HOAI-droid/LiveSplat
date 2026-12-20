@@ -26,7 +26,7 @@ usage:
   livesplat-bench live [--rate 4] [--shares 0.4] [--threads 2] [--colors 0,1]
   livesplat-bench pick [--picks 200] [--padding <n>]
   livesplat-bench poses --dataset <scan-dir>
-  livesplat-bench refine --dataset <scan-dir> [--seconds 300] [--steps <n>] [--width 960] [--gpu 0] [--refine-poses 0]
+  livesplat-bench refine --dataset <scan-dir> [--seconds 300] [--steps <n>] [--width 960] [--gpu 0] [--refine-poses 0] [--preview <png>] [--view <n>] [--eval 0] [--eval-every 8]
                          [--preview <file.png>] [--view <n>]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
@@ -430,6 +430,10 @@ do {
         if let w = options["width"].flatMap(Int.init) { p.workingWidth = w }
         if options["gpu"] == "0" { p.useGPU = false }
         if options["refine-poses"] == "0" { p.refinePoses = false }
+        // The splats before training, for the before/after comparison below.
+        let startURL = FileManager.default.temporaryDirectory.appendingPathComponent("livesplat-refine-start-\(ProcessInfo.processInfo.processIdentifier).ply")
+        p.startCloudURL = startURL
+        defer { try? FileManager.default.removeItem(at: startURL) }
         let refiner = ScanRefiner(scan: directory(path), parameters: p)
         var lastPrint = -10.0
         let summary = try refiner.run { progress in
@@ -460,26 +464,47 @@ do {
         print("| Spitzenspeicher | \(MemoryFootprint.sample().map { String(format: "%.0f MB", Double($0.peakBytes) / 1_048_576) } ?? "–") |")
         let result = directory(path).appendingPathComponent(ScanRefiner.resultFile)
         print("written: \(result.path)")
+        let trained = try GaussianPLY.read(contentsOf: result)
+        let before = FileManager.default.fileExists(atPath: startURL.path) ? try GaussianPLY.read(contentsOf: startURL) : nil
+        // Training views only (the Feinschliff trains on all keyframes): a training view that
+        // stays blurry means the optimization does not converge, not missing data.
+        if let before, options["eval"] != "0" {
+            let views = try refiner.views(width: 480)
+            let every = Int(options["eval-every"] ?? "") ?? 8
+            var a: [Double] = [], b: [Double] = []
+            for i in stride(from: 0, to: views.count, by: max(1, every)) {
+                let v = views[i]
+                a.append(refinePSNR(CPURasterizer.render(before, camera: v.camera).pixels, v.image.rgb))
+                b.append(refinePSNR(CPURasterizer.render(trained, camera: v.camera).pixels, v.image.rgb))
+            }
+            let mean = { (x: [Double]) in x.reduce(0, +) / Double(max(1, x.count)) }
+            print("")
+            print("| PSNR Trainingsansichten (480 px, \(a.count) Keyframes) | vor Training | nach Training |\n| --- | ---: | ---: |")
+            print(String(format: "| Mittel | %.2f dB | %.2f dB |", mean(a), mean(b)))
+            print(String(format: "| schlechteste | %.2f dB | %.2f dB |", a.min() ?? 0, b.min() ?? 0))
+            print(String(format: "| beste | %.2f dB | %.2f dB |", a.max() ?? 0, b.max() ?? 0))
+        }
         if let preview = options["preview"] {
-            // One keyframe: camera image left, trained splats right, at 960 px.
+            // One keyframe: camera image, splats before training, trained splats, at 960 px.
             let views = try refiner.views(width: 960)
             let index = Int(options["view"] ?? "") ?? views.count / 2
             let view = views[min(index, views.count - 1)]
-            let cloud = try GaussianPLY.read(contentsOf: result)
-            let render = CPURasterizer.render(cloud, camera: view.camera)
-            let w = view.image.width, h = view.image.height
-            var pixels = [UInt8](repeating: 255, count: (w * 2 + 8) * h * 3)
-            for y in 0..<h {
-                for x in 0..<w {
-                    for c in 0..<3 {
-                        let o = (y * w + x) * 3 + c
-                        pixels[(y * (w * 2 + 8) + x) * 3 + c] = UInt8(min(max(view.image.rgb[o], 0), 1) * 255)
-                        pixels[(y * (w * 2 + 8) + w + 8 + x) * 3 + c] = UInt8(min(max(render.pixels[o], 0), 1) * 255)
+            let panels = [view.image.rgb] + (before.map { [CPURasterizer.render($0, camera: view.camera).pixels] } ?? [])
+                + [CPURasterizer.render(trained, camera: view.camera).pixels]
+            let w = view.image.width, h = view.image.height, gap = 8
+            let total = w * panels.count + gap * (panels.count - 1)
+            var pixels = [UInt8](repeating: 255, count: total * h * 3)
+            for (n, panel) in panels.enumerated() {
+                for y in 0..<h {
+                    for x in 0..<w {
+                        for c in 0..<3 {
+                            pixels[(y * total + n * (w + gap) + x) * 3 + c] = UInt8(min(max(panel[(y * w + x) * 3 + c], 0), 1) * 255)
+                        }
                     }
                 }
             }
-            try PNGEncoder.rgb8(width: w * 2 + 8, height: h, pixels: pixels).write(to: URL(fileURLWithPath: preview))
-            print("written: \(preview)")
+            try PNGEncoder.rgb8(width: total, height: h, pixels: pixels).write(to: URL(fileURLWithPath: preview))
+            print("written: \(preview) (Foto | vor Training | nach Training)")
         }
 
     case "colors":
@@ -630,4 +655,15 @@ do {
     }
 } catch {
     fail("\(error)")
+}
+
+/// PSNR of two RGB float images in [0, 1].
+func refinePSNR(_ a: [Float], _ b: [Float]) -> Double {
+    var sum = 0.0
+    for i in 0..<min(a.count, b.count) {
+        let d = Double(min(max(a[i], 0), 1) - min(max(b[i], 0), 1))
+        sum += d * d
+    }
+    let mse = sum / Double(max(1, min(a.count, b.count)))
+    return mse > 0 ? 10 * log10(1 / mse) : 99
 }

@@ -235,7 +235,7 @@ Vierter Scan 2026-12-20_23-42 (144 Keyframes, 6,44 m in 175 s, Unschärfe Median
 | 1 cm / 0,5°, Gate 10, robust | 105 (24) | 0,4 / 1,5 cm | 15,48 dB |
 | 2 cm / 1°, Gate 3, ohne | 96 (33) | 0,4 / 2,1 cm | 14,39 dB |
 
-Über alle vier echten Scans liegen Gate 3 und Gate 10 im Mittel gleichauf (19,30 gegen 19,35 dB). Gate 3 gewinnt drei Scans knapp (0,05 bis 0,23 dB), Gate 10 den Scan mit Drift deutlich (0,58 dB). Der Standard bleibt Gate 10. Lockere Nachbar-Gewichte verlieren auch hier. Die niedrige PSNR trotz stimmiger Posen kommt nicht von den Posen. Mögliche Ursachen sind die Unschärfe, das Abendlicht und spiegelnde Flächen wie der Fernseher; gemessen ist das noch nicht.
+Über alle vier echten Scans liegen Gate 3 und Gate 10 im Mittel gleichauf (19,30 gegen 19,35 dB). Gate 3 gewinnt drei Scans knapp (0,05 bis 0,23 dB), Gate 10 den Scan mit Drift deutlich (0,58 dB). Der Standard bleibt Gate 10. Lockere Nachbar-Gewichte verlieren auch hier. Die niedrige PSNR trotz stimmiger Posen kommt nicht von den Posen. Die Unschärfe ist es kaum: 1,52 px bei 1920 px sind bei den 480 px der Messung unter 0,4 px. Möglich sind das Abendlicht und spiegelnde Flächen wie der Fernseher; gemessen ist das noch nicht.
 
 Bei einem Kreis mit nur einem Schleifenschluss bleibt ein Teil der Drift unsichtbar (sie dreht sich mit der Kamera und hebt sich über den Kreis teilweise auf); die Szene wird trotzdem in sich stimmig, das zeigen PSNR und Freiraum. Dichter Gleichungslöser vorher 16,3 s für 300 Keyframes, mit Hüllen-Cholesky 3,0 s.
 

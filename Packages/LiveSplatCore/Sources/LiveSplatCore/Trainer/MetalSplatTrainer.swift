@@ -157,7 +157,7 @@ public final class MetalSplatTrainer {
         else { throw MetalTrainerError.allocationFailed }
         let half = targets.contents().bindMemory(to: Float16.self, capacity: total)
         for (i, k) in sizes.enumerated() {
-            let img = try image(i)
+            let img = try autoreleasepool { try image(i) }
             precondition(img.width == k.width && img.height == k.height, "image size differs from its camera")
             img.rgb.withUnsafeBufferPointer { src in
                 let dst = half + offsets[i]
@@ -230,7 +230,15 @@ public final class MetalSplatTrainer {
 
     // MARK: Dispatch helpers
 
+    /// Command buffers are autoreleased and keep every buffer they used
+    /// alive; without a pool per command (a command-line loop, one long
+    /// background task) each step's buffers stayed until the process ended
+    /// and filled the memory of the Mac. Hence the pool here and per step.
     private func run(_ body: (any MTLComputeCommandEncoder) throws -> Void) throws {
+        try autoreleasepool { try runInPool(body) }
+    }
+
+    private func runInPool(_ body: (any MTLComputeCommandEncoder) throws -> Void) throws {
         guard let cb = queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { throw MetalTrainerError.commandFailed }
         try body(enc)
         enc.endEncoding()
@@ -563,7 +571,7 @@ public final class MetalSplatTrainer {
     }
 
     public func train(steps: Int) throws {
-        for _ in 0..<steps { try trainStep() }
+        for _ in 0..<steps { try autoreleasepool { try trainStep() } }
     }
 
     /// Removes splats below the opacity threshold (on the CPU, then re-uploads).

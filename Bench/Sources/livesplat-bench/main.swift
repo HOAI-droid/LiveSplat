@@ -437,9 +437,15 @@ do {
                 lastPrint = progress.seconds
                 switch progress.phase {
                 case .aligning: print("Kamerapositionen abgleichen …")
-                case .rebuilding: print(String(format: "Splats neu setzen … %.0f %%", progress.fraction * 100))
-                case .training: print(String(format: "Training: Schritt %d, %.0f s, Fehler %.4f, %@", progress.step, progress.seconds,
-                                             progress.loss, progress.backend == .metal ? "GPU" : "CPU"))
+                case .rebuilding:
+                    let memory = MemoryFootprint.sample().map { Double($0.currentBytes) / 1_048_576 } ?? 0
+                    print(String(format: "Splats neu setzen … %.0f %%, Speicher %.0f MB", progress.fraction * 100, memory))
+                case .training:
+                    let memory = MemoryFootprint.sample().map { Double($0.currentBytes) / 1_048_576 } ?? 0
+                    // The GPU trainer does not read its loss back (0); only the CPU reports it.
+                    let loss = progress.backend == .metal ? "" : String(format: ", Fehler %.4f", progress.loss)
+                    print(String(format: "Training: Schritt %d, %.0f s%@, %@, Speicher %.0f MB", progress.step, progress.seconds,
+                                 loss, progress.backend == .metal ? "GPU" : "CPU", memory))
                 }
             }
             return true

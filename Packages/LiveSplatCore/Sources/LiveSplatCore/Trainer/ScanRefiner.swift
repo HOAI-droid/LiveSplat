@@ -368,13 +368,17 @@ public final class ScanRefiner: @unchecked Sendable {
         let filter = DepthEdgeFilter()
         for (i, frame) in frames.enumerated() {
             guard frame.depthPath != nil else { continue }
-            let image = try loadImage(scan.appendingPathComponent(frame.imagePath), width)
-            let k = frame.intrinsics.scaled(toWidth: image.width, height: image.height)
-            let (depth, confidence) = try loadDepth(frame, maxDepth: mode.maxDepthMeters)
-            let raw = filter.apply(depth, confidence: confidence).0
-            let dense = backend.upsample(raw, confidence, image.luma)
-            splatter.add(InstantKeyframe(color: image, depth: dense, intrinsics: k, cameraToWorld: frame.cameraToWorld))
-            if !progress(i + 1) { break }
+            // Image decoding and GPU depth leave autoreleased objects: one pool per keyframe.
+            let stop = try drainingPool { () throws -> Bool in
+                let image = try loadImage(scan.appendingPathComponent(frame.imagePath), width)
+                let k = frame.intrinsics.scaled(toWidth: image.width, height: image.height)
+                let (depth, confidence) = try loadDepth(frame, maxDepth: mode.maxDepthMeters)
+                let raw = filter.apply(depth, confidence: confidence).0
+                let dense = backend.upsample(raw, confidence, image.luma)
+                splatter.add(InstantKeyframe(color: image, depth: dense, intrinsics: k, cameraToWorld: frame.cameraToWorld))
+                return !progress(i + 1)
+            }
+            if stop { break }
         }
         return splatter.cloud
     }

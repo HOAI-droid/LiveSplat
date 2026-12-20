@@ -185,7 +185,9 @@ public struct InstantBench: Sendable {
         return try raw.map { entry in
             guard let path = entry["file_path"] as? String,
                   let depthPath = entry["depth_file_path"] as? String,
-                  let rows = entry["transform_matrix"] as? [[Double]], rows.count == 4,
+                  // ARKit's poses even after `refine`/`poses` wrote corrected ones (E61), so every
+                  // measurement starts from the same capture.
+                  let rows = (entry["arkit_transform_matrix"] ?? entry["transform_matrix"]) as? [[Double]], rows.count == 4,
                   let fx = number(entry, "fl_x"), let fy = number(entry, "fl_y"),
                   let cx = number(entry, "cx"), let cy = number(entry, "cy"),
                   let w = number(entry, "w"), let h = number(entry, "h") else {

@@ -199,6 +199,18 @@ Synthetischer Raum, Linux-Container (Drift: je Keyframe 3 mm seitlich, 1,5 mm vo
 | Drift 3 mm, Korrektur an (2 Schleifen) | 11,48 cm | 23,03 dB | 477 / 63 | 0,2 s |
 | 300 Keyframes, Drift 1 mm, Korrektur an (141 Schleifen) | 16,48 → 2,91 cm | 24,80 dB | | 3,0 s |
 
+Einstellungen vergleichen: `--pose-sweep 1` bewertet 18 Kombinationen nur mit der Posen-Prüfung (schnell), `--pose-sweep 2` sechs Kombinationen zusätzlich mit der PSNR der Instant-Splats. Die Posen-Prüfung allein ist verzerrt: Sie misst an fast denselben Paaren, an denen auch die Schleifen hängen, und belohnt lockere Nachbar-Gewichte, die die Szene dazwischen verbiegen. Synthetisch, 300 Keyframes, Drift 1 mm (`--pose-sweep 2`):
+
+| Einstellung | Wiederbesuche Median / Max | PSNR | Freiraum gesenkt |
+| --- | ---: | ---: | ---: |
+| ARKit, ohne Korrektur | 2,5 / 3,9 cm | 20,12 dB | 26 527 |
+| **0,5 cm / 0,17°, Gate 3, robust (Standard)** | 0,4 / 0,9 cm | **24,81 dB** | 0 |
+| 0,5 cm / 0,17°, Gate 10, robust | 0,4 / 0,9 cm | 22,80 dB | 0 |
+| 1 cm / 0,5°, Gate 5, robust | 0,3 / 0,8 cm | 22,12 dB | 190 |
+| 2 cm / 1°, Gate 3, ohne | 0,2 / 0,8 cm | 21,83 dB | 1219 |
+
+Echter Scan 2026-12-19_10-43 mit `--pose-sweep 1`: Standard 2,4 / 8,2 cm (23 von 60 Wiederbesuchen über 3 cm), 1 cm / 0,5° mit Gate 5 und robust 1,1 / 2,3 cm (0 über 3 cm); PSNR mit Standard 16,67 dB (ohne Korrektur 14,52 dB). Entscheidung über den Standard erst nach `--pose-sweep 2` am echten Scan.
+
 Bei einem Kreis mit nur einem Schleifenschluss bleibt ein Teil der Drift unsichtbar (sie dreht sich mit der Kamera und hebt sich über den Kreis teilweise auf); die Szene wird trotzdem in sich stimmig, das zeigen PSNR und Freiraum. Dichter Gleichungslöser vorher 16,3 s für 300 Keyframes, mit Hüllen-Cholesky 3,0 s.
 
 ## Trainer (M4)

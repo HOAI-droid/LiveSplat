@@ -222,6 +222,34 @@ do {
             }
             print("")
         }
+        if options["pose-sweep"] == "2" {
+            // Fewer settings, judged by held-out PSNR of the instant splats (independent of the loops themselves).
+            print("| Einstellung | Schleifen | verworfen | Wiederbesuche Median / Max | PSNR | Freiraum gesenkt |")
+            print("| --- | ---: | ---: | ---: | ---: | ---: |")
+            let settings: [(String, Float, Float, Float, Float)?] = [nil, ("0,5 cm / 0,17°, Gate 3, robust", 0.5, 0.17, 3, 2),
+                ("0,5 cm / 0,17°, Gate 10, robust", 0.5, 0.17, 10, 2), ("1 cm / 0,5°, Gate 5, robust", 1, 0.5, 5, 2),
+                ("1 cm / 0,5°, Gate 10, robust", 1, 0.5, 10, 2), ("2 cm / 1°, Gate 3, ohne", 2, 1, 3, 0)]
+            for setting in settings {
+                var moved = frames
+                var loops = "–", rejected = "–"
+                if let (_, cm, deg, gate, robust) = setting {
+                    var q = poseParameters
+                    q.odometrySigma = (cm / 100, deg * .pi / 180)
+                    q.outlierGate = gate
+                    q.robustScale = robust > 0 ? robust : nil
+                    let r = PoseRefiner(parameters: q).refine(poseInputs)
+                    for i in moved.indices { moved[i].pose = r.poses[i] }
+                    loops = "\(r.loops.count)"
+                    rejected = "\(r.rejected)"
+                }
+                let v = PoseConsistency.check(moved).revisits.map(\.median).sorted()
+                let (res, _) = InstantBench.run(frames: moved, source: "", holdoutEvery: holdoutEvery,
+                                                edgeFilter: options["edge-filter"] == "0" ? nil : DepthEdgeFilter())
+                print(String(format: "| %@ | %@ | %@ | %.1f / %.1f cm | %.2f dB | %d |", setting?.0 ?? "ARKit, ohne Korrektur", loops, rejected,
+                             (v.isEmpty ? 0 : v[v.count / 2]) * 100, (v.last ?? 0) * 100, res.psnr ?? 0, res.carved))
+            }
+            print("")
+        }
         if options["refine-poses"] == "1" {
             let refined = PoseRefiner(parameters: poseParameters).refine(poseInputs)
             func meanError(_ poses: [Pose]) -> Float { zip(poses, truthPoses).map { $0.distance(to: $1) }.reduce(0, +) / Float(poses.count) }

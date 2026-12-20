@@ -56,8 +56,10 @@ public struct PoseRefiner: Sendable {
         /// The graph is solved densely (6 values per keyframe, envelope
         /// Cholesky): 600 keyframes take about 100 MB; longer scans keep ARKit's poses.
         public var maxFrames = 600
-        /// Loop edges with a normalized error above this after solving are dropped.
-        public var outlierGate: Float = 3
+        /// Loop edges with a normalized error above this after solving are
+        /// dropped. 10 rather than 3 (E61): on the 3 m scan, gate 3 threw out
+        /// 18 of 65 true loops (PSNR 16.68 against 17.26 dB).
+        public var outlierGate: Float = 10
         /// Cauchy scale (normalized error) for loop edges in the first solve:
         /// loops that disagree with the others lose weight instead of
         /// bending the graph; nil = plain least squares.

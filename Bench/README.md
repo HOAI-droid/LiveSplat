@@ -209,7 +209,18 @@ Einstellungen vergleichen: `--pose-sweep 1` bewertet 18 Kombinationen nur mit de
 | 1 cm / 0,5°, Gate 5, robust | 0,3 / 0,8 cm | 22,12 dB | 190 |
 | 2 cm / 1°, Gate 3, ohne | 0,2 / 0,8 cm | 21,83 dB | 1219 |
 
-Echter Scan 2026-12-19_10-43 mit `--pose-sweep 1`: Standard 2,4 / 8,2 cm (23 von 60 Wiederbesuchen über 3 cm), 1 cm / 0,5° mit Gate 5 und robust 1,1 / 2,3 cm (0 über 3 cm); PSNR mit Standard 16,67 dB (ohne Korrektur 14,52 dB). Entscheidung über den Standard erst nach `--pose-sweep 2` am echten Scan.
+Echter Scan 2026-12-19_10-43 mit `--pose-sweep 1`: Standard 2,4 / 8,2 cm (23 von 60 Wiederbesuchen über 3 cm), 1 cm / 0,5° mit Gate 5 und robust 1,1 / 2,3 cm (0 über 3 cm); PSNR mit Standard 16,67 dB (ohne Korrektur 14,52 dB). `--pose-sweep 2` an beiden echten Scans (20.12.2026, MacBook Air M4):
+
+| Einstellung | 10-43: Wiederbesuche | 10-43: PSNR | 09-01: Wiederbesuche | 09-01: PSNR |
+| --- | ---: | ---: | ---: | ---: |
+| ARKit, ohne Korrektur | 6,9 / 23,7 cm | 14,52 dB | 2,7 / 3,2 cm | 21,86 dB |
+| 0,5 cm / 0,17°, Gate 3, robust | 2,4 / 8,1 cm | 16,68 dB | 0,4 / 1,5 cm | 22,51 dB |
+| **0,5 cm / 0,17°, Gate 10, robust (neuer Standard)** | 1,7 / 4,5 cm | 17,26 dB | 0,4 / 1,5 cm | 22,42 dB |
+| 1 cm / 0,5°, Gate 5, robust | 1,1 / 2,3 cm | 17,55 dB | 0,4 / 1,6 cm | 22,19 dB |
+| 1 cm / 0,5°, Gate 10, robust | 1,0 / 2,7 cm | 17,53 dB | 0,3 / 1,6 cm | 22,12 dB |
+| 2 cm / 1°, Gate 3, ohne | 0,8 / 4,8 cm | 17,50 dB | 0,3 / 1,5 cm | 21,04 dB |
+
+Gate 3 verwirft beim langen Scan 18 von 65 Schleifen, die meisten davon echte. Gate 10 hilft dem langen Scan (+0,58 dB) und kostet den kurzen kaum (−0,09 dB); lockerere Nachbar-Gewichte helfen dem langen etwas mehr, kosten aber den kurzen und den synthetischen Raum. Gewählt an zwei Scans, der dritte (2026-12-20_23-29) dient als Prüfung.
 
 Bei einem Kreis mit nur einem Schleifenschluss bleibt ein Teil der Drift unsichtbar (sie dreht sich mit der Kamera und hebt sich über den Kreis teilweise auf); die Szene wird trotzdem in sich stimmig, das zeigen PSNR und Freiraum. Dichter Gleichungslöser vorher 16,3 s für 300 Keyframes, mit Hüllen-Cholesky 3,0 s.
 

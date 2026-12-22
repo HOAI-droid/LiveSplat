@@ -148,6 +148,10 @@ import Testing
         // Two millimeters per step; a single camera has next to no extent.
         p.positionInitial = 0.002 / SceneTrainer.sceneExtent(cameras: [camera])
         p.positionFinal = p.positionInitial
+        // Only the movement counts here: at the default rates a splat off the surface
+        // fades out before it arrives.
+        p.logitOpacity = 0.04
+        p.logScale = 0.005
         p.optimizePoses = false
         p.densifyEvery = .max
         let depth = DepthMap(width: 40, height: 30, meters: .init(repeating: 2, count: 1200))

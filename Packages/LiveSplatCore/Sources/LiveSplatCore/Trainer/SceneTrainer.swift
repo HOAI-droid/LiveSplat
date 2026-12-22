@@ -37,14 +37,15 @@ public enum SceneTrainerError: Error, CustomStringConvertible {
 public final class SceneTrainer {
     public struct Parameters: Sendable {
         /// Step sizes; positions scale with the scene extent and decay to
-        /// `positionFinal` at the end of the run.
-        public var positionInitial: Float = 0.000_16
-        public var positionFinal: Float = 0.000_003
-        public var logScale: Float = 0.005
-        public var rotation: Float = 0.001
-        public var logitOpacity: Float = 0.04
-        public var shDC: Float = 0.005
-        public var shRest: Float = 0.000_25
+        /// `positionFinal` at the end of the run. Much larger than in 3DGS: a phone
+        /// manages one to three thousand steps, not 30 000 (measured, Bench/README.md).
+        public var positionInitial: Float = 0.004
+        public var positionFinal: Float = 0.000_05
+        public var logScale: Float = 0.03
+        public var rotation: Float = 0.01
+        public var logitOpacity: Float = 0.2
+        public var shDC: Float = 0.04
+        public var shRest: Float = 0.004
         public var beta1: Float = 0.9
         public var beta2: Float = 0.999
 

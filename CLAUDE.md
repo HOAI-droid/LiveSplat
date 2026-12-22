@@ -59,6 +59,8 @@ cd Bench && swift run -c release livesplat-bench instant [--dataset <scan>] [--e
 cd Bench && swift run -c release livesplat-bench align --dataset <scan>
 # wie in der App: ausrichten, setzen, trainieren; --holdout 8 misst an nie gesehenen Bildern
 cd Bench && swift run -c release livesplat-bench refine --dataset <scan> [--seconds 300 | --steps 1000] [--width 960] [--holdout 8 --eval-width 960] [--preview <png>] [--set name=wert,...]
+# fertiges Modell weiter trainieren (Nachschärfen, E66)
+cd Bench && swift run -c release livesplat-bench refine --dataset <scan> --continue 1 --seconds 300
 cd Bench && swift run -c release livesplat-bench inspect --dataset <scan>
 cd Bench && swift run -c release livesplat-bench export [--file <splats>] [--budget 500000]
 cd Bench && swift run -c release livesplat-bench pick [--padding 950000]

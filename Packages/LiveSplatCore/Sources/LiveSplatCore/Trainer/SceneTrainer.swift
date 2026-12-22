@@ -85,9 +85,12 @@ public final class SceneTrainer {
         public var camera: RenderCamera
         /// LiDAR depth in meters (0 = no trustworthy measurement).
         public var depth: DepthMap?
-        public init(camera: RenderCamera, depth: DepthMap?) {
+        /// Exposure to start with (photo = gain * rendered).
+        public var gain: SIMD3<Float>
+        public init(camera: RenderCamera, depth: DepthMap?, gain: SIMD3<Float> = .one) {
             self.camera = camera
             self.depth = depth
+            self.gain = gain
         }
     }
 
@@ -168,7 +171,7 @@ public final class SceneTrainer {
         self.parameters = parameters
         cameras = views.map(\.camera)
         extent = Self.sceneExtent(cameras: views.map(\.camera))
-        gains = .init(repeating: .one, count: views.count)
+        gains = views.map(\.gain)
         poseCorrections = .init(repeating: .identity, count: views.count)
         poseMoments = .init(repeating: (.zero, .zero, .zero, .zero, 0), count: views.count)
         random = SplitMix64(seed: parameters.seed)
@@ -615,6 +618,29 @@ public final class SceneTrainer {
             let p = scratch["image"]!.contents().assumingMemoryBound(to: Float.self)
             return ColorImage(width: w, height: h, rgb: Array(UnsafeBufferPointer(start: p, count: w * h * 3)))
         }
+    }
+
+    /// PSNR of a keyframe's photo against the render at full width, after the
+    /// best exposure per channel: comparable between two states of the splats.
+    public func photoPSNR(_ v: Int) throws -> Double {
+        let picture = try render(camera(v)), n = picture.width * picture.height
+        let photo = photos.contents().assumingMemoryBound(to: UInt32.self) + photoOffsets[v].full
+        var sum = 0.0
+        for c in 0..<3 {
+            func target(_ i: Int) -> Double { Double(photo[i] >> UInt32(8 * c) & 255) / 255 }
+            var xy = 0.0, xx = 1e-9
+            for i in 0..<n {
+                let x = Double(picture.rgb[i * 3 + c])
+                xy += x * target(i)
+                xx += x * x
+            }
+            let gain = min(max(xy / xx, 0.4), 2.5)
+            for i in 0..<n {
+                let d = gain * Double(picture.rgb[i * 3 + c]) - target(i)
+                sum += d * d
+            }
+        }
+        return ScanReconstructor.psnr(sum / Double(3 * n))
     }
 
     /// Raw gradient of one view's loss (interleaved, scaled by `lossScale`)

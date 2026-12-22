@@ -30,6 +30,7 @@ SCANNEN
 BERECHNEN
 • Startet nach dem Scan von selbst, mit Vorschau; Dauer wählbar
 • Kamerapositionen werden aus den Bildern genau bestimmt, Belichtung wird ausgeglichen
+• Fertige Modelle lassen sich mit mehr Zeit nachschärfen
 
 MESSEN
 • Strecken durch Antippen messen, in Metern

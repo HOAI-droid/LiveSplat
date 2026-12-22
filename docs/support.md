@@ -20,6 +20,10 @@ LiveSplat erzeugt aus einem LiDAR-Scan mit dem iPhone fotorealistische 3D-Modell
 - Am Ende wieder am Anfang ankommen.
 - Nach dem Scan die App geöffnet lassen, bis das Modell berechnet ist. „Hoch (15 min)“ wird schärfer. Im Hintergrund pausiert die Berechnung.
 
+## Nachschärfen
+
+Ist das Modell noch zu weich, rechnet „Nachschärfen“ am fertigen Modell weiter (+2, +5 oder +15 min): im Viewer über den Zauberstab oben, oder den Scan in der Liste gedrückt halten. Das geht mehrmals, der Gewinn wird jedes Mal kleiner. Das bisherige Modell wird nur ersetzt, wenn das neue die Fotos besser trifft. Maße und gespeicherte Ansichten bleiben. Verwackelte Fotos und Stellen, die nicht aufgenommen wurden, verbessert es nicht.
+
 ## Ansehen
 
 Räume öffnen von innen: ein Finger zum Umsehen, zwei Finger zum Verschieben, Auf- und Zuziehen zum Vor- und Zurückgehen, Doppeltippen zurück zum Start. Der Knopf mit den Pfeilen wechselt zur Ansicht von außen.

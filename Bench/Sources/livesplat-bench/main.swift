@@ -21,6 +21,7 @@ usage:
   livesplat-bench refine --dataset <scan-dir> [--seconds 300 | --steps <n>] [--width 960] [--splats <n>] [--align 0]
                          [--holdout 8] [--eval-width 480] [--preview <file.png>] [--view <n>]
                          [--detail-limit 1] [--set name=value,...]
+                         [--continue 1 [--continue-from 0.5]]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
 eval      one method on one dataset
@@ -257,7 +258,9 @@ do {
         let reconstructor = ScanReconstructor(scan: directory(path), parameters: p)
         var lastPrint = -100.0, lastPhase: ScanReconstructor.Phase?
         let every = Double(options["print-every"] ?? "") ?? 15
-        let summary = try reconstructor.run { q in
+        if let v = options["continue-from"].flatMap(Double.init) { p.continueFrom = v }
+        reconstructor.parameters = p
+        let report: (ScanReconstructor.Progress) -> Bool = { q in
             if q.phase != lastPhase || (q.phase == .training && q.seconds - lastPrint >= every) {
                 lastPhase = q.phase
                 lastPrint = q.seconds
@@ -272,12 +275,18 @@ do {
             }
             return true
         }
+        // --continue 1 trains the finished model of an earlier run further.
+        let summary = options["continue"] == "1" ? try reconstructor.continueTraining(progress: report) : try reconstructor.run(progress: report)
         print("")
         print("| Berechnung | Wert |\n| --- | ---: |")
         if let a = summary.pixelsBefore, let b = summary.pixelsAfter, let m = summary.maxShift {
             print(String(format: "| Bildabgleich | %.2f → %.2f px, Kamera bis %.1f cm verschoben (%.0f s) |", a, b, m * 100, summary.alignSeconds ?? 0))
         }
         print(String(format: "| Schritte / Zeit | %d / %.0f s (%.1f je s) |", summary.steps, summary.seconds, Double(summary.steps) / max(summary.seconds, 0.01)))
+        if let a = summary.photosBefore, let b = summary.photosAfter {
+            print(String(format: "| Nachgeschärft | %.2f → %.2f dB an den Fotos, %@; insgesamt %d Schritte |", a, b,
+                         summary.keptOld == true ? "altes Modell behalten" : "Modell ersetzt", summary.totalSteps ?? 0))
+        }
         print("| Keyframes, Breite | \(summary.keyframes), \(summary.width) px |")
         print("| Splats vorher / nachher | \(summary.splatsBefore) / \(summary.splatsAfter) |")
         print("| Spitzenspeicher | \(MemoryFootprint.sample().map { String(format: "%.0f MB", Double($0.peakBytes) / 1_048_576) } ?? "–") |")

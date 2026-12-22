@@ -17,6 +17,8 @@ struct ScanHomeView: View {
     @State private var lastRecorded: ScanRequest?
     /// Viewer to open once the computation has closed.
     @State private var pendingView: SplatSource?
+    /// Sharpening asked for in the viewer; starts once the viewer has closed and freed its memory.
+    @State private var pendingSharpen: ReconstructRequest?
     @State private var sharing: ScanSummary?
     @AppStorage(ComputeQuality.storageKey) private var computeQuality = ComputeQuality.standard
 
@@ -52,9 +54,9 @@ struct ScanHomeView: View {
             }
         }
         .navigationDestination(item: $viewing) { source in
-            SplatViewerView(source: source)
+            SplatViewerView(source: source, onSharpen: sharpenAction(for: source))
         }
-        .onAppear(perform: reload)
+        .onAppear(perform: appeared)
         .fullScreenCover(item: $activeScan, onDismiss: scanClosed) { request in
             ScanView(request: request)
         }
@@ -173,6 +175,17 @@ struct ScanHomeView: View {
                     .disabled(scan.keyframes == nil)
                     .opacity(scan.keyframes == nil ? 0.5 : 1)
                     .contextMenu {
+                        if scan.canSharpen {
+                            Menu {
+                                ForEach(ComputeQuality.allCases) { quality in
+                                    Button(quality.sharpenTitle) {
+                                        computing = ReconstructRequest(scan: scan.url, title: scan.displayTitle, quality: quality, continuing: true)
+                                    }
+                                }
+                            } label: {
+                                Label("Nachschärfen", systemImage: "wand.and.stars")
+                            }
+                        }
                         Menu {
                             ForEach(ComputeQuality.allCases) { quality in
                                 Button(quality.title) {
@@ -180,7 +193,7 @@ struct ScanHomeView: View {
                                 }
                             }
                         } label: {
-                            Label(scan.isComputed ? "Neu berechnen" : "Berechnen", systemImage: "sparkles")
+                            Label(scan.isComputed ? "Neu berechnen (von vorn)" : "Berechnen", systemImage: "sparkles")
                         }
                         Button("Datensatz teilen (.zip)", systemImage: "doc.zipper") { sharing = scan }
                         Button("Löschen", systemImage: "trash", role: .destructive) { pendingDelete = scan }
@@ -203,6 +216,23 @@ struct ScanHomeView: View {
             viewing = SplatSource(url: file, title: scan.displayTitle)
         } else {
             computing = ReconstructRequest(scan: scan.url, title: scan.displayTitle, quality: computeQuality)
+        }
+    }
+
+    private func appeared() {
+        reload()
+        guard let request = pendingSharpen else { return }
+        pendingSharpen = nil
+        computing = request
+    }
+
+    /// Only finished scans can be trained further, not opened files.
+    private func sharpenAction(for source: SplatSource) -> ((ComputeQuality) -> Void)? {
+        let scan = source.url.deletingLastPathComponent()
+        guard !source.securityScoped, ScanReconstructor.canContinue(scan) else { return nil }
+        return { quality in
+            pendingSharpen = ReconstructRequest(scan: scan, title: source.title, quality: quality, continuing: true)
+            viewing = nil
         }
     }
 
@@ -259,6 +289,7 @@ struct ScanRequest: Identifiable {
 
 extension ScanSummary {
     var isComputed: Bool { ScanReconstructor.result(in: url) != nil }
+    var canSharpen: Bool { ScanReconstructor.canContinue(url) }
 
     /// "Raum" plus date, e.g. "Raum · 18. Dez., 14:30".
     var displayTitle: String {

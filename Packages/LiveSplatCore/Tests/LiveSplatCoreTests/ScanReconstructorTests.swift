@@ -56,7 +56,58 @@ import Testing
         #expect(throws: (any Error).self) { try ScanReconstructor(scan: scan, loadImage: loader).run() }
     }
 
+    /// Written, read and matched to its model; another model is refused.
+    @Test func trainingStateBelongsToItsModel() throws {
+        let scan = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: scan, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scan) }
+        var cloud = GaussianCloud(count: 50, shDegree: 2)
+        for i in 0..<150 { cloud.positions[i] = Float(i) * 0.013 - 1; cloud.logScales[i] = -3 }
+        let sharp = (0..<150).map { -6 - Float($0) * 0.01 }
+        let pose = Pose.lookAt(eye: [1, 2, 3], target: .zero)
+        try TrainingState(cameras: [.init(image: "images/a.jpg", pose: pose, gain: [0.9, 1, 1.1])], logScales: sharp, result: cloud,
+                          reached: 1, steps: 7, seconds: 3).write(to: scan)
+        let state = try TrainingState.read(from: scan)
+        let restored = try #require(state.restore(GaussianPLY.read(GaussianPLY.write(cloud))))
+        #expect(restored.logScales == sharp && restored.positions == cloud.positions)
+        let camera = try #require(state.cameras[0].values)
+        #expect(camera.pose == pose && camera.gain == [0.9, 1, 1.1])
+        cloud.positions[4] += 0.001
+        #expect(state.restore(cloud) == nil)
+        #expect(!ScanReconstructor.canContinue(scan))
+    }
+
     #if canImport(Metal)
+    /// More training starts from the finished model, and a run that brings
+    /// nothing leaves the files alone.
+    @Test func continuingImprovesOrKeepsTheModel() throws {
+        let room = TestRoom(count: 14, turns: 0.5)
+        let (scan, loader) = try room.scan(poses: room.poses)
+        defer { try? FileManager.default.removeItem(at: scan) }
+        var p = ScanReconstructor.Parameters()
+        p.workingWidth = 480
+        p.align = false
+        p.seconds = 1e9
+        p.maxSteps = 250
+        p.maxSplats = 60_000
+        let first = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).run()
+        #expect(ScanReconstructor.canContinue(scan) && first.keptOld == nil)
+        let file = scan.appendingPathComponent(ScanReconstructor.resultFile), old = try Data(contentsOf: file)
+
+        // Stopped after the first step: nothing gained, nothing touched.
+        let stopped = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).continueTraining { $0.phase != .training }
+        #expect(stopped.cancelled && stopped.keptOld == true)
+        #expect(try Data(contentsOf: file) == old)
+
+        let more = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).continueTraining()
+        let before = try #require(more.photosBefore), after = try #require(more.photosAfter)
+        #expect(more.keptOld == nil && after > before + 0.1, "\(before) -> \(after)")
+        #expect(more.totalSteps == 500 && more.splatsBefore == first.splatsAfter)
+        #expect(try Data(contentsOf: file) != old)
+        let state = try TrainingState.read(from: scan)
+        #expect(state.steps == 500 && state.cameras.count == 14)
+    }
+
     /// The whole way on a small drifted scan: aligned, sharp from an unseen camera.
     @Test func reconstructsADriftedRoom() throws {
         let room = TestRoom(count: 14, turns: 0.5)

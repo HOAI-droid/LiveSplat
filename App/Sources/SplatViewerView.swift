@@ -15,6 +15,8 @@ struct SplatSource: Identifiable, Hashable {
 
 struct SplatViewerView: View {
     let source: SplatSource
+    /// Trains the shown scan further; nil for files without their scan.
+    var onSharpen: ((ComputeQuality) -> Void)?
 
     @State private var cloud: GaussianCloud?
     @State private var errorMessage: String?
@@ -103,6 +105,19 @@ struct SplatViewerView: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .environment(\.colorScheme, .dark)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if cloud != nil, let onSharpen {
+                    Menu {
+                        Section("Nachschärfen") {
+                            ForEach(ComputeQuality.allCases) { quality in
+                                Button(quality.sharpenTitle) { onSharpen(quality) }
+                            }
+                        }
+                    } label: {
+                        Label("Nachschärfen", systemImage: "wand.and.stars")
+                    }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 if cloud != nil { viewsMenu }
             }

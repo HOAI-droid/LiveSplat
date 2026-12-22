@@ -5,6 +5,8 @@
 //   3. train on full images on the GPU (SceneTrainer) within a time budget
 //   4. write trained_splats.ply and refinement.json next to the dataset
 //
+// `continueTraining` picks up at step 3 with the splats of an earlier run (E66).
+//
 // There is no CPU trainer behind it: it would take hours on a phone. If the
 // GPU renders something else than the CPU reference, the run stops with an
 // error instead of delivering a broken model.
@@ -38,6 +40,11 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var beforeStep: (@Sendable () -> Void)?
         /// Widen splats finer than a training pixel at the end (DetailLimit); 0 = leave them.
         public var detailLimit: Float = 1
+        /// Where in the training schedule (0...1) `continueTraining` starts: late
+        /// enough to keep what is there, early enough to add new detail.
+        public var continueFrom = 0.5
+        /// Gain (dB on the photos) below which `continueTraining` keeps the old model.
+        public var minimumGain = 0.02
         /// Keep every n-th keyframe out of the training (measurements only, 0 = off).
         public var holdoutEvery = 0
         public init() {}
@@ -87,10 +94,19 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var placeSeconds: Double
         /// Why the training ended early although nobody stopped it.
         public var note: String?
+        /// Training of all runs together, if this one continued an earlier one.
+        public var totalSteps: Int?
+        public var totalSeconds: Double?
+        /// PSNR on a sample of the photos before and after continuing.
+        public var photosBefore: Double?
+        public var photosAfter: Double?
+
+        /// True if continuing brought nothing and the old model stayed.
+        public var keptOld: Bool?
     }
 
     public enum ReconstructError: Error, CustomStringConvertible {
-        case noFrames, noDepth, noSplats, imageUnreadable(String), noGPU, gpuMismatch(Float), cancelled
+        case noFrames, noDepth, noSplats, imageUnreadable(String), noGPU, gpuMismatch(Float), stateMismatch, cancelled
         public var description: String {
             switch self {
             case .noFrames: return "Der Scan hat keine Bilder."
@@ -99,6 +115,7 @@ public final class ScanReconstructor: @unchecked Sendable {
             case .imageUnreadable(let path): return "Bild nicht lesbar: \(path)"
             case .noGPU: return "Die Berechnung braucht eine Metal-GPU."
             case .gpuMismatch(let d): return "Die GPU rechnet nicht wie erwartet (Abweichung \(d))."
+            case .stateMismatch: return "Der gespeicherte Trainingsstand passt nicht zum Modell. Bitte neu berechnen."
             case .cancelled: return "Abgebrochen."
             }
         }
@@ -124,6 +141,11 @@ public final class ScanReconstructor: @unchecked Sendable {
     public static func result(in scan: URL) -> URL? {
         let url = scan.appendingPathComponent(resultFile)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// True if a finished model can be trained further.
+    public static func canContinue(_ scan: URL) -> Bool {
+        result(in: scan) != nil && FileManager.default.fileExists(atPath: scan.appendingPathComponent(TrainingState.file).path)
     }
 
     // MARK: Loading
@@ -240,15 +262,96 @@ public final class ScanReconstructor: @unchecked Sendable {
         guard start.count > 0 else { throw ReconstructError.noSplats }
         let placeSeconds = elapsed(began.duration(to: clock.now))
         let trainer = try makeTrainer(start: start, frames: frames)
-        var seconds = 0.0, cancelled = false, error = 0.0, samples = 0.0, lastReport = -1.0, lastPreview = 0.0, failures = 0, note: String?
-        let previewCamera = trainer.camera(frames.count / 2)
+        let end = try train(trainer, from: 0, progress: progress)
+        let summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.camera(0).intrinsics.width,
+                              splatsBefore: start.count, splatsAfter: trainer.count, psnr: end.psnr, cancelled: end.cancelled,
+                              pixelsBefore: alignment?.pixelsBefore, pixelsAfter: alignment?.pixelsAfter, maxShift: alignment?.maxShift,
+                              alignSeconds: alignment?.seconds, placeSeconds: placeSeconds, note: end.note)
+        try save(trainer, frames: frames, summary: summary, reached: end.reached, steps: trainer.step, seconds: end.seconds)
+        return summary
+        #else
+        throw ReconstructError.noGPU
+        #endif
+    }
+
+    // MARK: Continue
+
+    /// Trains the finished splats of an earlier run for `parameters.seconds`
+    /// more. The files are replaced only if the photos are matched better
+    /// than before (`Summary.keptOld`); a cancelled or failed run leaves the
+    /// old model as it was unless it already improved.
+    @discardableResult
+    public func continueTraining(progress: (Progress) -> Bool = { _ in true }) throws -> Summary {
+        #if canImport(Metal)
+        let clock = ContinuousClock(), began = clock.now
+        guard progress(Progress(phase: .placing, fraction: 0)) else { throw ReconstructError.cancelled }
+        guard let file = Self.result(in: scan) else { throw ReconstructError.noSplats }
+        let state = try TrainingState.read(from: scan)
+        guard let start = state.restore(try GaussianPLY.read(contentsOf: file)) else { throw ReconstructError.stateMismatch }
+        let stored = Dictionary(try ScanDatasetReader.frames(root: scan).map { ($0.imagePath, $0) }, uniquingKeysWith: { a, _ in a })
+        var frames: [ScanFrameInfo] = [], gains: [SIMD3<Float>] = []
+        for c in state.cameras {
+            guard var frame = stored[c.image], let (pose, gain) = c.values else { throw ReconstructError.stateMismatch }
+            frame.cameraToWorld = pose
+            frames.append(frame)
+            gains.append(gain)
+        }
+        guard progress(Progress(phase: .placing, fraction: 0.5)) else { throw ReconstructError.cancelled }
+        let trainer = try makeTrainer(start: start, frames: frames, gains: gains)
+        let sample = Array(stride(from: 0, to: frames.count, by: max(1, (frames.count + 11) / 12)))
+        func score() throws -> Double {
+            var sum = 0.0
+            for v in sample {
+                // As in training: iOS may refuse the GPU while the app leaves the screen.
+                var failures = 0
+                while true {
+                    parameters.beforeStep?()
+                    do { sum += try trainer.photoPSNR(v); break } catch {
+                        failures += 1
+                        if failures > 3 { throw error }
+                    }
+                }
+            }
+            return sum / Double(sample.count)
+        }
+        let before = try score()
+        let placeSeconds = elapsed(began.duration(to: clock.now))
+        let end = try train(trainer, from: min(state.reached, parameters.continueFrom), progress: progress)
+        let after = try score()
+        var summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.camera(0).intrinsics.width,
+                              splatsBefore: start.count, splatsAfter: trainer.count, psnr: end.psnr, cancelled: end.cancelled,
+                              placeSeconds: placeSeconds, note: end.note)
+        summary.totalSteps = state.steps + trainer.step
+        summary.totalSeconds = state.seconds + end.seconds
+        summary.photosBefore = before
+        summary.photosAfter = after
+        if after < before + parameters.minimumGain {
+            summary.keptOld = true
+        } else {
+            try save(trainer, frames: frames, summary: summary, reached: end.reached, steps: summary.totalSteps!, seconds: summary.totalSeconds!)
+        }
+        return summary
+        #else
+        throw ReconstructError.noGPU
+        #endif
+    }
+
+    #if canImport(Metal)
+    /// Trains until the time or step budget is used up. The schedule runs
+    /// from `first` to 1.
+    private func train(_ trainer: SceneTrainer, from first: Double, progress: (Progress) -> Bool) throws
+        -> (seconds: Double, reached: Double, psnr: Double?, cancelled: Bool, note: String?) {
+        let clock = ContinuousClock()
+        var seconds = 0.0, reached = first, error = 0.0, samples = 0.0, lastReport = -1.0, lastPreview = 0.0, failures = 0
+        var cancelled = false, note: String?
+        let previewCamera = trainer.camera(trainer.gains.count / 2)
         while trainer.step < parameters.maxSteps, seconds < parameters.seconds {
-            let fraction = max(seconds / parameters.seconds, Double(trainer.step) / Double(parameters.maxSteps))
+            let share = max(seconds / parameters.seconds, Double(trainer.step) / Double(parameters.maxSteps))
             parameters.beforeStep?()
             let stepBegan = clock.now
             var preview: ColorImage?
             do {
-                try trainer.trainStep(fraction: fraction)
+                try trainer.trainStep(fraction: first + (1 - first) * share)
                 if parameters.previewEvery > 0, seconds - lastPreview >= parameters.previewEvery || trainer.step == 1 {
                     lastPreview = seconds
                     preview = try trainer.render(previewCamera)
@@ -265,30 +368,34 @@ public final class ScanReconstructor: @unchecked Sendable {
             failures = 0
             Self.coolDown()
             seconds += elapsed(stepBegan.duration(to: clock.now))
+            reached = first + (1 - first) * share
             error = error * 0.98 + Double(trainer.lastStats.mse)
             samples = samples * 0.98 + 1
             if preview != nil || seconds - lastReport > 0.3 {
                 lastReport = seconds
-                if !progress(Progress(phase: .training, fraction: fraction, step: trainer.step, seconds: seconds, splats: trainer.count,
+                if !progress(Progress(phase: .training, fraction: share, step: trainer.step, seconds: seconds, splats: trainer.count,
                                       psnr: Self.psnr(error / samples), preview: preview,
                                       previewTurns: previewCamera.pose.uprightQuarterTurns)) { cancelled = true; break }
             }
         }
+        return (seconds, reached, samples > 0 ? Self.psnr(error / samples) : nil, cancelled, note)
+    }
+
+    /// Writes the splats, what more training needs, and the summary.
+    private func save(_ trainer: SceneTrainer, frames: [ScanFrameInfo], summary: Summary, reached: Double, steps: Int, seconds: Double) throws {
         var cloud = trainer.cloud
-        if parameters.detailLimit > 0 { DetailLimit.bake(&cloud, cameras: (0..<frames.count).map(trainer.camera), share: parameters.detailLimit) }
+        let scales = cloud.logScales
+        if parameters.detailLimit > 0 { DetailLimit.bake(&cloud, cameras: frames.indices.map(trainer.camera), share: parameters.detailLimit) }
         try GaussianPLY.write(cloud).write(to: scan.appendingPathComponent(Self.resultFile), options: .atomic)
-        let summary = Summary(steps: trainer.step, seconds: seconds, keyframes: frames.count, width: trainer.camera(0).intrinsics.width,
-                              splatsBefore: start.count, splatsAfter: cloud.count, psnr: samples > 0 ? Self.psnr(error / samples) : nil, cancelled: cancelled,
-                              pixelsBefore: alignment?.pixelsBefore, pixelsAfter: alignment?.pixelsAfter, maxShift: alignment?.maxShift,
-                              alignSeconds: alignment?.seconds, placeSeconds: placeSeconds, note: note)
+        // Without it the model is still complete, it just cannot be continued.
+        try? FileManager.default.removeItem(at: scan.appendingPathComponent(TrainingState.file))
+        let cameras = frames.indices.map { TrainingState.Camera(image: frames[$0].imagePath, pose: trainer.camera($0).pose, gain: trainer.gains[$0]) }
+        try? TrainingState(cameras: cameras, logScales: scales, result: cloud, reached: reached, steps: steps, seconds: seconds).write(to: scan)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(summary).write(to: scan.appendingPathComponent(Self.summaryFile), options: .atomic)
-        return summary
-        #else
-        throw ReconstructError.noGPU
-        #endif
     }
+    #endif
 
     /// Gives a hot phone a break instead of letting the system throttle everything.
     private static func coolDown() {
@@ -305,7 +412,7 @@ public final class ScanReconstructor: @unchecked Sendable {
 
     #if canImport(Metal)
     /// Trainer on `frames` at the working width, after a check against the CPU.
-    public func makeTrainer(start: GaussianCloud, frames: [ScanFrameInfo]) throws -> SceneTrainer {
+    public func makeTrainer(start: GaussianCloud, frames: [ScanFrameInfo], gains: [SIMD3<Float>]? = nil) throws -> SceneTrainer {
         guard let first = frames.first else { throw ReconstructError.noFrames }
         let budget = parameters.imageBudgetBytes ?? ScanImage.defaultBudget()
         let width = ScanImage.plannedWidth(fullWidth: first.intrinsics.width, fullHeight: first.intrinsics.height,
@@ -313,13 +420,14 @@ public final class ScanReconstructor: @unchecked Sendable {
                                            budgetBytes: budget, bytesPerPixel: 5)
         let probe = try image(first, width: width)
         let filter = DepthEdgeFilter(), maxDepth = mode.maxDepthMeters
-        let views = try frames.map { f -> SceneTrainer.View in
+        let views = try frames.enumerated().map { i, f -> SceneTrainer.View in
+            let gain = gains?[i] ?? .one
             let camera = RenderCamera(pose: f.cameraToWorld, intrinsics: f.intrinsics.scaled(toWidth: probe.width, height: probe.height), near: 0.05)
-            guard f.depthPath != nil else { return SceneTrainer.View(camera: camera, depth: nil) }
+            guard f.depthPath != nil else { return SceneTrainer.View(camera: camera, depth: nil, gain: gain) }
             let (raw, confidence) = try depth(f, maxDepth: maxDepth)
             var d = filter.apply(raw, confidence: confidence).0
             if let c = confidence { for i in d.meters.indices where c.values[i] < ConfidenceMap.high { d.meters[i] = 0 } }
-            return SceneTrainer.View(camera: camera, depth: d)
+            return SceneTrainer.View(camera: camera, depth: d, gain: gain)
         }
         var p = parameters.training
         p.densifier.maxSplats = splatLimit

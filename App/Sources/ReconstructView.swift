@@ -21,6 +21,14 @@ enum ComputeQuality: String, CaseIterable, Identifiable {
         case .high: "Hoch (15 min)"
         }
     }
+    /// Extra time for a finished model.
+    var sharpenTitle: LocalizedStringKey {
+        switch self {
+        case .quick: "+2 min"
+        case .standard: "+5 min"
+        case .high: "+15 min"
+        }
+    }
 }
 
 /// Lets the training thread pause (app in the background, where iOS refuses
@@ -67,7 +75,8 @@ final class ReconstructModel {
 
     init(scan: URL) { self.scan = scan }
 
-    func start(seconds: Double) {
+    /// `continuing`: train the finished model further instead of starting over.
+    func start(seconds: Double, continuing: Bool) {
         guard !started else { return }
         started = true
         let mode = ScanDatasetReader.mode(root: scan) ?? .room
@@ -79,11 +88,13 @@ final class ReconstructModel {
                 parameters.previewEvery = 6
                 parameters.beforeStep = { control.proceed() }
                 parameters.depth = .best(parameters: DepthUpsampler.Parameters(maxDepth: mode.maxDepthMeters))
-                let summary = try ScanReconstructor(scan: scan, parameters: parameters).run { progress in
+                let report: (ScanReconstructor.Progress) -> Bool = { progress in
                     let picture = progress.preview.flatMap { UIImage($0, quarterTurns: progress.previewTurns) }
                     Task { @MainActor [weak self] in self?.report(progress, picture) }
                     return control.proceed()
                 }
+                let reconstructor = ScanReconstructor(scan: scan, parameters: parameters)
+                let summary = continuing ? try reconstructor.continueTraining(progress: report) : try reconstructor.run(progress: report)
                 await self?.finish(.finished(summary))
             } catch {
                 await self?.finish(.failed(String(describing: error)))
@@ -107,7 +118,7 @@ final class ReconstructModel {
     }
 
     private func finish(_ phase: Phase) {
-        if case .finished = phase, let data = preview?.jpegData(compressionQuality: 0.85) {
+        if case .finished(let summary) = phase, summary.keptOld != true, let data = preview?.jpegData(compressionQuality: 0.85) {
             try? data.write(to: scan.appendingPathComponent(ScanSummary.previewFile), options: .atomic)
         }
         self.phase = phase
@@ -119,6 +130,7 @@ final class ReconstructModel {
 struct ReconstructView: View {
     let title: String
     let quality: ComputeQuality
+    let continuing: Bool
     /// Called with the finished file, or nil when nothing was computed.
     var onDone: (URL?) -> Void
 
@@ -129,6 +141,7 @@ struct ReconstructView: View {
     init(request: ReconstructRequest, onDone: @escaping (URL?) -> Void) {
         title = request.title
         quality = request.quality
+        continuing = request.continuing
         self.onDone = onDone
         _model = State(initialValue: ReconstructModel(scan: request.scan))
     }
@@ -137,7 +150,7 @@ struct ReconstructView: View {
         VStack(spacing: 20) {
             VStack(spacing: 2) {
                 Text(title).font(.headline)
-                Text("Splats berechnen").font(.subheadline).foregroundStyle(.secondary)
+                Text(continuing ? "Modell nachschärfen" : "Splats berechnen").font(.subheadline).foregroundStyle(.secondary)
             }
             .padding(.top, 12)
             picture
@@ -154,7 +167,7 @@ struct ReconstructView: View {
         .environment(\.colorScheme, .dark)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            model.start(seconds: quality.seconds)
+            model.start(seconds: quality.seconds, continuing: continuing)
         }
         .onDisappear {
             model.stop()
@@ -165,7 +178,7 @@ struct ReconstructView: View {
         .onChange(of: model.phase) { _, phase in
             UIApplication.shared.isIdleTimerDisabled = phase == .running
             // Without a problem to report, go straight to the result.
-            if case .finished(let summary) = phase, summary.note == nil { done() }
+            if case .finished(let summary) = phase, summary.note == nil, summary.keptOld != true { done() }
         }
         .sensoryFeedback(.success, trigger: model.phase) { _, phase in
             if case .finished = phase { true } else { false }
@@ -196,9 +209,14 @@ struct ReconstructView: View {
 
     private var running: some View {
         VStack(alignment: .leading, spacing: 16) {
-            stage(.aligning, "Kamerapositionen aus den Bildern bestimmen")
-            stage(.placing, "Splats auf die gemessenen Flächen setzen")
-            stage(.training, "Splats an den Fotos trainieren")
+            if continuing {
+                stage(.placing, "Fertiges Modell und Fotos laden")
+                stage(.training, "Splats weiter an den Fotos trainieren")
+            } else {
+                stage(.aligning, "Kamerapositionen aus den Bildern bestimmen")
+                stage(.placing, "Splats auf die gemessenen Flächen setzen")
+                stage(.training, "Splats an den Fotos trainieren")
+            }
             ProgressView(value: min(max(model.progress.fraction, 0), 1))
                 .tint(Theme.accent)
             HStack {
@@ -218,7 +236,7 @@ struct ReconstructView: View {
                     .buttonStyle(.bordered)
                     .disabled(model.stopping)
             } else {
-                Button("Später berechnen") {
+                Button(continuing ? "Abbrechen" : "Später berechnen") {
                     model.stop()
                     onDone(nil)
                     dismiss()
@@ -252,8 +270,15 @@ struct ReconstructView: View {
 
     private func finished(_ summary: ScanReconstructor.Summary) -> some View {
         VStack(spacing: 12) {
+            if summary.keptOld == true {
+                Text("Nicht schärfer geworden").font(.headline)
+                Text(summary.cancelled ? "Die Zeit war zu kurz für eine Verbesserung. Das bisherige Modell bleibt erhalten."
+                                       : "Mehr Rechenzeit bringt hier nichts mehr. Das bisherige Modell bleibt erhalten.")
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
             if let note = summary.note {
-                Text("Vorzeitig beendet, der Stand bis dahin ist gespeichert.").font(.headline).multilineTextAlignment(.center)
+                Text(summary.keptOld == true ? "Vorzeitig beendet." : "Vorzeitig beendet, der Stand bis dahin ist gespeichert.")
+                    .font(.headline).multilineTextAlignment(.center)
                 Text(note).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             PrimaryActionButton(title: "Ergebnis ansehen", action: done)
@@ -288,6 +313,8 @@ struct ReconstructRequest: Identifiable {
     var scan: URL
     var title: String
     var quality: ComputeQuality
+    /// Train the finished model further instead of starting over.
+    var continuing = false
 }
 
 extension UIImage {

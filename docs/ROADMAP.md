@@ -10,6 +10,7 @@ Stand: 22.12.2026 – Umbau auf Qualität des Endergebnisses (E63–E65). Als N�
 - [x] Posen aus Bildmerkmalen und LiDAR (`SceneAligner`, E63), an echten LiDAR-Räumen gemessen
 - [x] Neuer GPU-Trainer (`SceneTrainer`, E64), Kernels unter Linux als C++ gegen die CPU-Referenz geprüft
 - [x] App-Ablauf: scannen, automatisch berechnen, von innen ansehen (E65)
+- [x] Nachschärfen: fertiges Modell weiter trainieren (E66)
 - [ ] Bauen in Xcode, Kern-Tests auf dem Mac (`swift test`), eigenen Scan mit `refine` rechnen
 - [ ] Erster Lauf auf dem iPhone: Zeit je Schritt, Speicher, Wärme bei 5 und 15 min
 - [ ] Bildqualität eigener Scans gegen Brush auf dem Mac (gleiche Posen aus `align`)

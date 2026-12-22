@@ -227,6 +227,25 @@ Mehr Schritte helfen weiter, ohne dass die nie gesehenen Bilder schlechter werde
 
 Ohne messbaren Gewinn (Unterschied unter 0,15 dB, Basis zweite Zeile mit 25,13 dB): doppelt so viele neue Splats (25,12), ohne Abbau von Deckkraft und Größe (25,09), ohne Nachführen der Kameras (25,13; nach `align` ist dort nichts mehr zu holen). Gewicht der LiDAR-Tiefe 0,2 oder 1 statt 0,5: 22,82 und 22,79 gegen 22,83 dB. Die Verbreiterung feiner Splats am Ende (`--detail-limit`) kostet nichts: 25,94 / 0,886 mit, 25,86 / 0,887 ohne; sie verhindert Nadeln beim Herangehen.
 
+### Nachschärfen (E66)
+
+```bash
+swift run -c release livesplat-bench refine --dataset ~/Downloads/<scan> --continue 1 --seconds 300 --preview ~/Desktop/vergleich.png
+```
+
+Trainiert ein fertiges Modell weiter. Gemessen im Raum 45260920 (320 px, je Lauf 900 Schritte, 26 nie gesehene Bilder in 480 px):
+
+| Lauf | Schritte zusammen | PSNR / SSIM | schlechtestes Bild |
+| --- | ---: | ---: | ---: |
+| erster Lauf | 900 | 26,44 dB / 0,889 | 19,08 dB |
+| nachgeschärft, Einstieg bei 0,3 des Lernplans | 1800 | 27,47 dB / 0,908 | 19,68 dB |
+| **nachgeschärft, Einstieg bei 0,5 (Standard)** | 1800 | 27,59 dB / 0,911 | 19,71 dB |
+| nachgeschärft, Einstieg bei 0,7 | 1800 | 27,56 dB / 0,909 | 19,59 dB |
+| zum Vergleich: von vorn mit doppelter Zeit | 1800 | 27,76 dB / 0,913 | 19,96 dB |
+| zweimal nachgeschärft (0,5) | 2700 | 28,16 dB / 0,917 | 19,95 dB |
+
+Ob das Modell ersetzt wird, entscheidet der Vergleich an zwölf Trainingsfotos. Er zeigt mehr Gewinn, als nie gesehene Bilder bestätigen (2,3 statt 1,2 dB), die Richtung stimmte in allen Läufen.
+
 **Berichtigung.** Bis zum 21.12.2026 stand hier, ARKits Posen seien nach der Korrektur über die LiDAR-Tiefe „deckungsgleich“ und der Rest liege an zu wenig Training. Beides war falsch. Der Abgleich der Tiefe misst nur Flächenabstände, eine Verschiebung entlang einer Wand sieht er nicht. Auch 8548 statt 1985 Schritte brachten darum nichts. Die alten Messreihen (Posen-Graph E61, Kachel-Batches E38, Farb-Löser E40, Live-Training E48) stehen im Branch `backup/2026-12-22-vor-umbau`.
 
 ## Export (M8)

@@ -25,9 +25,9 @@ usage:
   livesplat-bench chunks [--size 1]
   livesplat-bench live [--rate 4] [--shares 0.4] [--threads 2] [--colors 0,1]
   livesplat-bench pick [--picks 200] [--padding <n>]
-  livesplat-bench poses --dataset <scan-dir>
-  livesplat-bench refine --dataset <scan-dir> [--seconds 300] [--steps <n>] [--width 960] [--gpu 0] [--refine-poses 0] [--preview <png>] [--view <n>] [--eval 0] [--eval-every 8]
-                         [--preview <file.png>] [--view <n>]
+  livesplat-bench align --dataset <scan-dir>
+  livesplat-bench refine --dataset <scan-dir> [--seconds 300 | --steps <n>] [--width 960] [--splats <n>] [--align 0]
+                         [--holdout 8] [--eval-width 480] [--preview <file.png>] [--view <n>] [--set name=value,...]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
 eval      one method on one dataset
@@ -45,10 +45,10 @@ live      live training during a simulated scan (M6): keyframes at --rate per se
           training with each share of the time in --shares (comma separated), against none
 pick      measuring tool (M8): surface hits on the synthetic room against the true distance;
           --padding adds n splats behind the walls for timing at scene size
-poses     loop closure on the scan's depth (E61), corrected poses written to its transforms.json
+align     camera poses from image features and LiDAR depth (E63), written to the scan's transforms.json
           (ARKit's kept as arkit_transform_matrix), e.g. before training with Brush
-refine    the app's Feinschliff on this machine: poses, splats set again, training (Metal after
-          its self-check), result in <scan>/trained_splats.ply
+refine    what the app does after a scan: align, start splats, training on the GPU (macOS); result in
+          <scan>/trained_splats.ply; --holdout n keeps every n-th keyframe out and judges on it
 export    export (M8): alignment, thinning, time and size per format; instant splats of the
           synthetic room without --file, random splats with --splats
 """
@@ -412,99 +412,81 @@ do {
             print("written: \(out)")
         }
 
-    case "poses":
-        // Corrected poses into the scan's transforms.json (ARKit's kept as arkit_transform_matrix), e.g. for Brush.
-        guard let path = options["dataset"] else { fail("poses needs --dataset <scan-dir>") }
-        let refiner = ScanRefiner(scan: directory(path))
-        let r = try refiner.correctPoses()
-        print(String(format: "Posen-Korrektur: %d von %d Schleifen angenommen, %d verworfen, Kamera verschoben max %.1f cm / Median %.1f cm, %.1f s",
-                     r.loops.count, r.candidates, r.rejected, r.maxShift * 100, r.medianShift * 100, r.seconds))
-        print("written: \(directory(path).appendingPathComponent("transforms.json").path)")
+    case "align":
+        // Pose alignment on image features (E63), written to the scan's transforms.json.
+        guard let path = options["dataset"] else { fail("align needs --dataset <scan-dir>") }
+        var p = ScanReconstructor.Parameters()
+        if let v = options["motion-sigma"].flatMap(Double.init) { p.aligner.motionSigma = v }
+        if let v = options["intrinsics"] { p.aligner.refineIntrinsics = v != "0" }
+        guard let r = try ScanReconstructor(scan: directory(path), parameters: p).align() else { fail("too few matches") }
+        print(String(format: "Bildabgleich: %d Bildpaare, %d Punkte, %d Beobachtungen, %d von %d Bildern gebunden", r.pairs, r.tracks, r.observations, r.constrained, r.poses.count))
+        print(String(format: "Reprojektionsfehler (Median, 960 px): ARKit %.2f px, danach %.2f px", r.pixelsBefore, r.pixelsAfter))
+        print(String(format: "Kamera verschoben: Median %.1f cm, max %.1f cm; Brennweite × %.4f, Verzeichnung %.4f; %.1f s",
+                     r.medianShift * 100, r.maxShift * 100, r.focalScale, r.radial, r.seconds))
 
     case "refine":
-        // The app's Feinschliff on this machine: pose correction, splats set again at the working width, training on the GPU.
+        // What the app does after a scan: align, place start splats, train on the GPU.
         guard let path = options["dataset"] else { fail("refine needs --dataset <scan-dir>") }
-        var p = ScanRefiner.Parameters()
+        var p = ScanReconstructor.Parameters()
         p.seconds = Double(options["seconds"] ?? "") ?? 300
-        p.maxSteps = Int(options["steps"] ?? "") ?? 100_000
-        if let w = options["width"].flatMap(Int.init) { p.workingWidth = w }
-        if options["gpu"] == "0" { p.useGPU = false }
-        if options["refine-poses"] == "0" { p.refinePoses = false }
-        // The splats before training, for the before/after comparison below.
-        let startURL = FileManager.default.temporaryDirectory.appendingPathComponent("livesplat-refine-start-\(ProcessInfo.processInfo.processIdentifier).ply")
-        p.startCloudURL = startURL
-        defer { try? FileManager.default.removeItem(at: startURL) }
-        let refiner = ScanRefiner(scan: directory(path), parameters: p)
-        var lastPrint = -10.0
-        let summary = try refiner.run { progress in
-            if progress.seconds - lastPrint >= 10 || progress.phase == .aligning {
-                lastPrint = progress.seconds
-                switch progress.phase {
-                case .aligning: print("Kamerapositionen abgleichen …")
-                case .rebuilding:
-                    let memory = MemoryFootprint.sample().map { Double($0.currentBytes) / 1_048_576 } ?? 0
-                    print(String(format: "Splats neu setzen … %.0f %%, Speicher %.0f MB", progress.fraction * 100, memory))
-                case .training:
-                    let memory = MemoryFootprint.sample().map { Double($0.currentBytes) / 1_048_576 } ?? 0
-                    // The GPU trainer does not read its loss back (0); only the CPU reports it.
-                    let loss = progress.backend == .metal ? "" : String(format: ", Fehler %.4f", progress.loss)
-                    print(String(format: "Training: Schritt %d, %.0f s%@, %@, Speicher %.0f MB", progress.step, progress.seconds,
-                                 loss, progress.backend == .metal ? "GPU" : "CPU", memory))
+        if let v = options["steps"].flatMap(Int.init) { p.maxSteps = v; if options["seconds"] == nil { p.seconds = 1e9 } }
+        p.workingWidth = options["width"].flatMap(Int.init)
+        p.align = options["align"] != "0"
+        if let v = options["place-width"].flatMap(Int.init) { p.placementWidth = v }
+        p.maxSplats = options["splats"].flatMap(Int.init)
+        p.holdoutEvery = Int(options["holdout"] ?? "") ?? 0
+        #if canImport(Metal)
+        try tune(&p.training, options)
+        #endif
+        let reconstructor = ScanReconstructor(scan: directory(path), parameters: p)
+        var lastPrint = -100.0, lastPhase: ScanReconstructor.Phase?
+        let every = Double(options["print-every"] ?? "") ?? 15
+        let summary = try reconstructor.run { q in
+            if q.phase != lastPhase || (q.phase == .training && q.seconds - lastPrint >= every) {
+                lastPhase = q.phase
+                lastPrint = q.seconds
+                let memory = MemoryFootprint.sample().map { Double($0.currentBytes) / 1_048_576 } ?? 0
+                switch q.phase {
+                case .aligning: print("Kamerapositionen aus den Bildern bestimmen …")
+                case .placing: print("Start-Splats setzen …")
+                case .training: print(String(format: "Training %3.0f %%: Schritt %d, %.0f s, %d Splats, %.2f dB, Speicher %.0f MB",
+                                             q.fraction * 100, q.step, q.seconds, q.splats, q.psnr ?? 0, memory))
                 }
+                fflush(nil)
             }
             return true
         }
         print("")
-        print("| Feinschliff | Wert |\n| --- | ---: |")
-        print("| Posen-Korrektur | \(summary.poseLoops.map { "\($0) Schleifen" } ?? "aus"), max \(String(format: "%.1f cm", (summary.poseShift ?? 0) * 100)) |")
-        print("| Arbeitsbreite | \(summary.workingWidth.map { "\($0) px" } ?? "–"), neu gesetzt: \(summary.rebuilt == true ? "ja" : "nein")\(summary.rebuildSeconds.map { String(format: " (%.0f s)", $0) } ?? "") |")
-        print("| Rechner | \(summary.backend == .metal ? "GPU (Metal)" : "CPU")\(summary.gpuNote.map { ", \($0)" } ?? "") |")
-        print(String(format: "| Schritte / Zeit | %d / %.0f s |", summary.steps, summary.seconds))
+        print("| Berechnung | Wert |\n| --- | ---: |")
+        if let a = summary.pixelsBefore, let b = summary.pixelsAfter, let m = summary.maxShift {
+            print(String(format: "| Bildabgleich | %.2f → %.2f px, Kamera bis %.1f cm verschoben (%.0f s) |", a, b, m * 100, summary.alignSeconds ?? 0))
+        }
+        print(String(format: "| Schritte / Zeit | %d / %.0f s (%.1f je s) |", summary.steps, summary.seconds, Double(summary.steps) / max(summary.seconds, 0.01)))
+        print("| Keyframes, Breite | \(summary.keyframes), \(summary.width) px |")
         print("| Splats vorher / nachher | \(summary.splatsBefore) / \(summary.splatsAfter) |")
         print("| Spitzenspeicher | \(MemoryFootprint.sample().map { String(format: "%.0f MB", Double($0.peakBytes) / 1_048_576) } ?? "–") |")
-        let result = directory(path).appendingPathComponent(ScanRefiner.resultFile)
-        print("written: \(result.path)")
+        let result = directory(path).appendingPathComponent(ScanReconstructor.resultFile)
         let trained = try GaussianPLY.read(contentsOf: result)
-        let before = FileManager.default.fileExists(atPath: startURL.path) ? try GaussianPLY.read(contentsOf: startURL) : nil
-        // Training views only (the Feinschliff trains on all keyframes): a training view that
-        // stays blurry means the optimization does not converge, not missing data.
-        if let before, options["eval"] != "0" {
-            let views = try refiner.views(width: 480)
-            let every = Int(options["eval-every"] ?? "") ?? 8
-            var a: [Double] = [], b: [Double] = []
-            for i in stride(from: 0, to: views.count, by: max(1, every)) {
-                let v = views[i]
-                a.append(refinePSNR(CPURasterizer.render(before, camera: v.camera).pixels, v.image.rgb))
-                b.append(refinePSNR(CPURasterizer.render(trained, camera: v.camera).pixels, v.image.rgb))
+        let all = try ScanDatasetReader.frames(root: directory(path))
+        let evalWidth = Int(options["eval-width"] ?? "") ?? 480
+        if options["eval"] != "0" {
+            let h = p.holdoutEvery
+            let held = h > 1 ? all.enumerated().filter { $0.offset % h == h / 2 }.map(\.element) : []
+            let seen = stride(from: 0, to: all.count, by: max(1, all.count / 16)).filter { h <= 1 || $0 % h != h / 2 }.map { all[$0] }
+            for (name, frames) in [("nie gesehene Bilder", held), ("Trainingsbilder", seen)] where !frames.isEmpty {
+                let s = try SceneBench.score(trained, frames: frames, reconstructor: reconstructor, width: evalWidth)
+                print(String(format: "| PSNR / SSIM, %@ (%d, %d px) | %.2f dB / %.3f, schlechtestes %.2f dB |", name, s.views, evalWidth, s.psnr, s.ssim, s.worst))
             }
-            let mean = { (x: [Double]) in x.reduce(0, +) / Double(max(1, x.count)) }
-            print("")
-            print("| PSNR Trainingsansichten (480 px, \(a.count) Keyframes) | vor Training | nach Training |\n| --- | ---: | ---: |")
-            print(String(format: "| Mittel | %.2f dB | %.2f dB |", mean(a), mean(b)))
-            print(String(format: "| schlechteste | %.2f dB | %.2f dB |", a.min() ?? 0, b.min() ?? 0))
-            print(String(format: "| beste | %.2f dB | %.2f dB |", a.max() ?? 0, b.max() ?? 0))
         }
+        print("written: \(result.path)")
         if let preview = options["preview"] {
-            // One keyframe: camera image, splats before training, trained splats, at 960 px.
-            let views = try refiner.views(width: 960)
-            let index = Int(options["view"] ?? "") ?? views.count / 2
-            let view = views[min(index, views.count - 1)]
-            let panels = [view.image.rgb] + (before.map { [CPURasterizer.render($0, camera: view.camera).pixels] } ?? [])
-                + [CPURasterizer.render(trained, camera: view.camera).pixels]
-            let w = view.image.width, h = view.image.height, gap = 8
-            let total = w * panels.count + gap * (panels.count - 1)
-            var pixels = [UInt8](repeating: 255, count: total * h * 3)
-            for (n, panel) in panels.enumerated() {
-                for y in 0..<h {
-                    for x in 0..<w {
-                        for c in 0..<3 {
-                            pixels[(y * total + n * (w + gap) + x) * 3 + c] = UInt8(min(max(panel[(y * w + x) * 3 + c], 0), 1) * 255)
-                        }
-                    }
-                }
+            // Photos above, renders below; --view n shows one keyframe in full width.
+            var picks: [ScanFrameInfo] = []
+            if let n = options["view"].flatMap(Int.init) { picks = [all[min(n, all.count - 1)]] } else {
+                for q in [1, 3, 5, 7] { picks.append(all[q * all.count / 8]) }
             }
-            try PNGEncoder.rgb8(width: total, height: h, pixels: pixels).write(to: URL(fileURLWithPath: preview))
-            print("written: \(preview) (Foto | vor Training | nach Training)")
+            try SceneBench.sheet([trained], frames: picks, reconstructor: reconstructor, width: 960).write(to: URL(fileURLWithPath: preview))
+            print("written: \(preview) (Foto oben, Splats unten)")
         }
 
     case "colors":
@@ -658,12 +640,38 @@ do {
 }
 
 /// PSNR of two RGB float images in [0, 1].
-func refinePSNR(_ a: [Float], _ b: [Float]) -> Double {
-    var sum = 0.0
-    for i in 0..<min(a.count, b.count) {
-        let d = Double(min(max(a[i], 0), 1) - min(max(b[i], 0), 1))
-        sum += d * d
+#if canImport(Metal)
+/// Training parameters by name, for experiments: --set name=value,name=value
+func tune(_ p: inout SceneTrainer.Parameters, _ options: [String: String]) throws {
+    for pair in (options["set"] ?? "").split(separator: ",") {
+        let parts = pair.split(separator: "=").map(String.init)
+        guard parts.count == 2, let v = Double(parts[1]) else { fail("--set expects name=value") }
+        switch parts[0] {
+        case "position": p.positionInitial = Float(v)
+        case "positionFinal": p.positionFinal = Float(v)
+        case "scale": p.logScale = Float(v)
+        case "rotation": p.rotation = Float(v)
+        case "opacity": p.logitOpacity = Float(v)
+        case "dc": p.shDC = Float(v)
+        case "rest": p.shRest = Float(v)
+        case "ssim": p.ssimWeight = Float(v)
+        case "depth": p.depthWeight = Float(v)
+        case "depthFinal": p.depthWeightFinal = Float(v)
+        case "opacityDecay": p.opacityDecay = Float(v)
+        case "scaleDecay": p.scaleDecay = Float(v)
+        case "degree": p.shDegree = Int(v)
+        case "coarse": p.coarseUntil = v
+        case "densifyEvery": p.densifyEvery = Int(v)
+        case "densifyUntil": p.densifyUntil = v
+        case "growth": p.densifier.growth = Float(v)
+        case "threshold": p.densifier.gradientThreshold = Float(v)
+        case "minOpacity": p.densifier.minOpacity = Float(v)
+        case "poses": p.optimizePoses = v != 0
+        case "poseRotation": p.poseRotation = Float(v)
+        case "poseTranslation": p.poseTranslation = Float(v)
+        case "exposure": p.optimizeExposure = v != 0
+        default: fail("unknown training parameter \(parts[0])")
+        }
     }
-    let mse = sum / Double(max(1, min(a.count, b.count)))
-    return mse > 0 ? 10 * log10(1 / mse) : 99
 }
+#endif

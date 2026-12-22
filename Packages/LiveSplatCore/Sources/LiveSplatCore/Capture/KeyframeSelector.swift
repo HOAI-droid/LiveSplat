@@ -28,7 +28,7 @@ public struct KeyframePolicy: Hashable, Sendable {
     /// be seen in the result, so a stricter limit only slows the scan down.
     public static func forCapture(width captureWidth: Int, mode: ScanMode) -> KeyframePolicy {
         var p = KeyframePolicy()
-        let working = min(captureWidth, ScanRefiner.workingWidth(for: mode))
+        let working = min(captureWidth, ScanImage.workingWidth(for: mode))
         p.maxBlurPixels = 2 * Float(captureWidth) / Float(max(1, working))
         return p
     }

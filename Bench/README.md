@@ -248,6 +248,48 @@ Ob das Modell ersetzt wird, entscheidet der Vergleich an zwölf Trainingsfotos. 
 
 **Berichtigung.** Bis zum 21.12.2026 stand hier, ARKits Posen seien nach der Korrektur über die LiDAR-Tiefe „deckungsgleich“ und der Rest liege an zu wenig Training. Beides war falsch. Der Abgleich der Tiefe misst nur Flächenabstände, eine Verschiebung entlang einer Wand sieht er nicht. Auch 8548 statt 1985 Schritte brachten darum nichts. Die alten Messreihen (Posen-Graph E61, Kachel-Batches E38, Farb-Löser E40, Live-Training E48) stehen im Branch `backup/2026-12-22-vor-umbau`.
 
+### Verwackelte Fotos und schwebende Splats (E69)
+
+```bash
+swift run -c release livesplat-bench score --dataset ~/Downloads/<scan> --file <splats> --eval-width 960
+swift run -c release livesplat-bench score --dataset ~/Downloads/<scan> --file <splats> --preview ~/Desktop/vergleich.png --views 3,40,80
+```
+
+`refine` und `score` geben drei zusätzliche Werte aus:
+
+- **ruhige Hälfte:** nur die Testbilder mit der geringsten Verwacklung (`livesplat_blur_px`). Ein verwackeltes Foto ist kein fairer Maßstab: Ein scharfes Modell schneidet daran schlechter ab.
+- **feine Kanten:** Anteil der feinsten Details eines Fotos, die im Modell an derselben Stelle ankommen. 100 % heißt so scharf wie das Foto. Rauschen und verschobene Details zählen nicht.
+- **Schleier:** mittlere Deckkraft der Splats, die mehr als 5 cm + 5 % vor der LiDAR-Fläche hängen.
+
+Ein Schärfemaß allein aus dem Foto taugt nicht zum Gewichten: Es hielt einen ruhigen Holzboden für unscharf und längs verwackelte Stuckleisten für scharf. Benutzt wird deshalb die Schätzung aus Belichtungszeit und Kamerabewegung, die die App ohnehin speichert. Für die ARKitScenes-Räume ist sie aus der Kamerabahn nachgerechnet, mit angenommenen 1/120 s Belichtung.
+
+Alle Läufe 320 px, 900 Schritte, je 26 bzw. 29 nie gesehene Bilder in 480 px; zwei Startwerte zeigen das Rauschen:
+
+| Variante | 45260920 alle | ruhige Hälfte | Schleier | 41069021 alle | ruhige Hälfte | Schleier |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| bisher | 26,35 dB | 26,52 dB | 0,80 % | 27,19 dB | 27,29 dB | 1,53 % |
+| bisher, anderer Startwert | 26,53 | 26,57 | 0,85 | 27,21 | 27,25 | 1,38 |
+| verwackelte seltener (1,5 px) | 26,31 | 27,06 | 0,77 | 27,11 | 27,71 | 1,52 |
+| verwackelte seltener (0,75 px) | 26,12 | 27,05 | 0,78 | 26,86 | 27,65 | 1,48 |
+| verwackelte seltener (3 px) | 26,37 | 26,78 | 0,81 | 27,24 | 27,33 | 1,41 |
+| verwackelte schwächer (1,5 px) | 26,27 | 26,91 | 0,65 | 27,13 | 27,47 | 1,09 |
+| **seltener (1,5 px) und schwächer (3 px)** | 26,31 | **27,14** | 0,75 | 27,21 | **27,73** | 1,33 |
+| Schwebende entfernt bei 60 % | 26,30 | 26,38 | 0,45 | 27,01 | 27,04 | 0,56 |
+| **Schwebende entfernt bei 30 und 60 %** | 26,35 | 26,47 | **0,43** | 27,22 | 27,44 | **0,45** |
+| … nur wenn über 50 % der Fotos widersprechen | 26,44 | 26,58 | 0,62 | 27,18 | 27,25 | 0,84 |
+| **LiDAR-Gewicht am Ende 0,15 statt 0,05** | 26,42 | 26,57 | 0,66 | 27,29 | 27,44 | 1,10 |
+
+Bei der Auflösung der App (45260920, 960 px, 1000 Schritte, bewertet bei 960 px; neu = seltener 1,5 px, Entfernen bei 30 und 60 %, LiDAR-Gewicht 0,15, noch ohne „schwächer“):
+
+| | alle | ruhige Hälfte | feine Kanten (ruhig) | Schleier |
+| --- | ---: | ---: | ---: | ---: |
+| bisher | 26,36 dB / 0,890 | 26,51 dB / 0,878 | 17 % | 1,09 % |
+| neu | 26,00 dB / 0,888 | 26,98 dB / 0,886 | 20 % | 0,48 % |
+
+Die Verbreiterung zu feiner Splats am Ende (`DetailLimit`) kostet keine Schärfe: ohne sie 26,55 statt 26,51 dB, feine Kanten gleich.
+
+Schwebende Splats erst **nach** dem Training zu löschen kostet 0,2 bis 0,4 dB, weil die Splats dahinter auf sie abgestimmt sind. Splats zu löschen, die weniger als 3 Kameras sehen, kostet rund 2 dB: Sie sind kein Müll, sondern der Rand des Scans.
+
 ### Personen ausblenden (E67)
 
 ```bash

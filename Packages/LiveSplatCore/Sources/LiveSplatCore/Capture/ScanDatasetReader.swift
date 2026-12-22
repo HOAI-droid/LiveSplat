@@ -13,6 +13,8 @@ public struct ScanFrameInfo: Sendable {
     public var confidencePath: String? = nil
     /// People to leave out (E67); nil if there are none in this image.
     public var maskPath: String? = nil
+    /// Motion blur estimated while capturing (pixels of the stored image), nil if unknown.
+    public var blurPixels: Float? = nil
 }
 
 public enum ScanDatasetReader {
@@ -53,7 +55,8 @@ public enum ScanDatasetReader {
                                  intrinsics: CameraIntrinsics(fx: fx, fy: fy, cx: cx, cy: cy, width: Int(w), height: Int(h)),
                                  depthPath: entry["depth_file_path"] as? String,
                                  confidencePath: entry["confidence_file_path"] as? String,
-                                 maskPath: (entry["mask_path"] as? String).flatMap { $0 == blankMask ? nil : $0 })
+                                 maskPath: (entry["mask_path"] as? String).flatMap { $0 == blankMask ? nil : $0 },
+                                 blurPixels: number(entry, "livesplat_blur_px"))
         }
         .sorted { $0.imagePath < $1.imagePath }
     }

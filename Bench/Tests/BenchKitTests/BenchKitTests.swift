@@ -9,6 +9,29 @@ func temporaryDirectory() throws -> URL {
 }
 
 @Suite struct MetricsTests {
+    /// Fine detail: 1 for the photo itself, less for a softened copy, 0 for detail elsewhere.
+    @Test func detailMeasuresSharpness() {
+        let w = 64, h = 48
+        func image(_ value: (Int, Int) -> Float) -> [Float] {
+            var out: [Float] = []
+            for y in 0..<h { for x in 0..<w { let v = value(x, y); out += [v, v, v] } }
+            return out
+        }
+        /// Hash without a linear pattern, or a shifted copy would correlate.
+        func noise(_ x: Int, _ y: Int, _ seed: Int) -> Float {
+            var v = UInt64(x &* 7919 &+ y &* 104_729 &+ seed) &* 0x9E37_79B9_7F4A_7C15
+            v = (v ^ (v >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            v = (v ^ (v >> 27)) &* 0x94D0_49BB_1331_11EB
+            return Float((v ^ (v >> 31)) % 1000) / 1000
+        }
+        let photo = image { noise($0, $1, 1) }
+        let soft = image { x, y in 0.5 * noise(x, y, 1) + 0.25 }
+        #expect(abs(SceneBench.detail(photo, photo, width: w, height: h) - 1) < 1e-6)
+        #expect(abs(SceneBench.detail(soft, photo, width: w, height: h) - 0.5) < 1e-3)
+        #expect(abs(SceneBench.detail(image { noise($0 + 13, $1 + 5, 1) }, photo, width: w, height: h)) < 0.2)
+        #expect(abs(SceneBench.detail(image { _, _ in 0.5 }, photo, width: w, height: h)) < 1e-3)
+    }
+
     /// Same formulas as the NumPy reference used to produce the expected values
     /// (direct 11x11 window, zero padding, as in graphdeco-inria/gaussian-splatting).
     static let width = 23

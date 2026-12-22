@@ -52,7 +52,7 @@ public final class SceneTrainer {
         public var ssimWeight: Float = 0.2
         /// LiDAR term: weight at the start and at the end of the run.
         public var depthWeight: Float = 0.5
-        public var depthWeightFinal: Float = 0.05
+        public var depthWeightFinal: Float = 0.15
         /// Free play around the measured surface: constant (m) and per meter.
         public var depthTolerance: Float = 0.015
         public var depthToleranceRelative: Float = 0.01
@@ -65,10 +65,19 @@ public final class SceneTrainer {
         /// Half resolution until this share of the run (0 = never).
         public var coarseUntil = 0.25
 
+        /// Blur (pixels) at which a photo counts half in the loss / is visited half as often; 0 = off.
+        public var blurLoss: Float = 3
+        public var blurSampling: Float = 1.5
+        /// No photo counts less than this: some areas are only in blurred ones.
+        public var blurFloor: Float = 0.2
+
         public var densifyEvery = 150
         public var densifyFrom = 0.04
         public var densifyUntil = 0.6
         public var densifier = SplatDensifier()
+        /// Shares of the run after which floating splats are removed.
+        public var clearAt: [Double] = [0.3, 0.6]
+        public var floating = FloatingSplats()
 
         public var optimizeExposure = true
         public var optimizePoses = true
@@ -87,10 +96,13 @@ public final class SceneTrainer {
         public var depth: DepthMap?
         /// Exposure to start with (photo = gain * rendered).
         public var gain: SIMD3<Float>
-        public init(camera: RenderCamera, depth: DepthMap?, gain: SIMD3<Float> = .one) {
+        /// Motion blur of the photo in its pixels, 0 if unknown.
+        public var blur: Float
+        public init(camera: RenderCamera, depth: DepthMap?, gain: SIMD3<Float> = .one, blur: Float = 0) {
             self.camera = camera
             self.depth = depth
             self.gain = gain
+            self.blur = blur
         }
     }
 
@@ -151,6 +163,10 @@ public final class SceneTrainer {
     private var screen: any MTLBuffer
     private var scratch: [String: any MTLBuffer] = [:]
     private var order: [Int] = []
+    private var clearings = 0
+    private let blurs: [Float]
+    /// Visits a view is owed; it comes up when there is a whole one.
+    private var credit: [Float]
     private var random: SplitMix64
     private var poseMoments: [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>, SIMD3<Float>, Int)]
     private var lastDensify = 0
@@ -173,6 +189,8 @@ public final class SceneTrainer {
         cameras = views.map(\.camera)
         extent = Self.sceneExtent(cameras: views.map(\.camera))
         gains = views.map(\.gain)
+        blurs = views.map(\.blur)
+        credit = .init(repeating: 1, count: views.count) // everyone is in the first round
         poseCorrections = .init(repeating: .identity, count: views.count)
         poseMoments = .init(repeating: (.zero, .zero, .zero, .zero, 0), count: views.count)
         random = SplitMix64(seed: parameters.seed)
@@ -413,8 +431,9 @@ public final class SceneTrainer {
         let position = p.positionInitial * pow(p.positionFinal / p.positionInitial, f) * extent
         let fade = 1 - 0.8 * max(0, (f - 0.7) / 0.3) // calmer end of the run
         var source = SIMD4<UInt32>.zero
-        var gain = SIMD3<Float>.one
+        var gain = SIMD3<Float>.one, weight: Float = 1
         if let v {
+            weight = Self.blurWeight(blurs[v], half: p.blurLoss, floor: p.blurFloor)
             source.x = UInt32(half ? photoOffsets[v].half : photoOffsets[v].full)
             let d = depthOffsets[v]
             source.y = UInt32(d.offset); source.z = UInt32(d.width); source.w = UInt32(d.height)
@@ -423,7 +442,7 @@ public final class SceneTrainer {
         return Uniforms(
             view: (m.c0, m.c1, m.c2, m.c3), intrinsics: SIMD4(k.fx, k.fy, k.cx, k.cy), cameraNear: SIMD4(camera.position, camera.near),
             sizes: SIMD4(UInt32(k.width), UInt32(k.height), UInt32(count), UInt32(stride)),
-            tiles: SIMD4(UInt32((k.width + 15) / 16), UInt32((k.height + 15) / 16), UInt32(degree), 0),
+            tiles: SIMD4(UInt32((k.width + 15) / 16), UInt32((k.height + 15) / 16), UInt32(degree), weight.bitPattern),
             source: source, counts: .zero,
             loss: SIMD4(p.ssimWeight, p.depthWeight * pow(p.depthWeightFinal / max(p.depthWeight, 1e-6), f), p.depthTolerance, p.depthToleranceRelative),
             gain: SIMD4(gain, Self.lossScale),
@@ -520,18 +539,41 @@ public final class SceneTrainer {
     /// well as a step budget.
     public func trainStep(fraction: Double) throws {
         try drainingPool {
-            if order.isEmpty { order = Array(cameras.indices).shuffled(using: &random) }
+            if order.isEmpty { order = nextRound() }
             let v = order.removeLast()
             var u = uniforms(camera: camera(v), view: v, half: fraction < parameters.coarseUntil, train: true, fraction: fraction)
             try rasterize(&u, then: encodeTraining)
             step += 1
             finishStep(view: v, u, fraction: fraction)
             let p = parameters
+            let due = p.clearAt.count { fraction >= $0 }
+            if due > clearings {
+                clearings = due
+                clearFloating()
+                lastDensify = step - p.densifyEvery
+            }
             if step - lastDensify >= p.densifyEvery, fraction >= p.densifyFrom {
                 lastDensify = step
                 try densify(grow: fraction < p.densifyUntil, half: fraction < p.coarseUntil)
             }
         }
+    }
+
+    /// Weight of a photo with `blur`, 0.5 at `half`.
+    static func blurWeight(_ blur: Float, half: Float, floor: Float) -> Float {
+        half > 0 ? max(floor, 1 / (1 + (blur / half) * (blur / half))) : 1
+    }
+
+    /// Views of the next round over the scan, blurred ones not in every round.
+    func nextRound() -> [Int] {
+        var round: [Int] = []
+        while round.isEmpty {
+            for v in cameras.indices {
+                credit[v] += Self.blurWeight(blurs[v], half: parameters.blurSampling, floor: parameters.blurFloor)
+                if credit[v] >= 1 { credit[v] -= 1; round.append(v) }
+            }
+        }
+        return round.shuffled(using: &random)
     }
 
     private func finishStep(view v: Int, _ u: Uniforms, fraction: Double) {
@@ -580,6 +622,20 @@ public final class SceneTrainer {
             -rate * fade * (m / c1) / ((s / c2).squareRoot() + 1e-12)
         }
         poseCorrections[v] = Pose.exp(rotation: delta(mr, vr, parameters.poseRotation), translation: delta(mt, vt, parameters.poseTranslation)) * poseCorrections[v]
+    }
+
+    /// Makes splats in measured free space invisible; `densify` then removes them.
+    private func clearFloating() {
+        let p = params.contents().assumingMemoryBound(to: Float.self), z = depths.contents().assumingMemoryBound(to: Float16.self)
+        let surfaces = cameras.indices.compactMap { v -> FloatingSplats.Surface? in
+            let d = depthOffsets[v]
+            guard d.width > 0 else { return nil }
+            let map = DepthMap(width: d.width, height: d.height, meters: (0..<(d.width * d.height)).map { Float(z[d.offset + $0]) })
+            return FloatingSplats.Surface(camera: camera(v), depth: map)
+        }
+        var positions = [Float](repeating: 0, count: count * 3)
+        for i in 0..<count { for k in 0..<3 { positions[i * 3 + k] = p[i * stride + k] } }
+        for (i, floats) in parameters.floating.find(positions: positions, surfaces: surfaces).enumerated() where floats { p[i * stride + 10] = -20 }
     }
 
     /// Prunes and adds splats; the optimizer state moves along.

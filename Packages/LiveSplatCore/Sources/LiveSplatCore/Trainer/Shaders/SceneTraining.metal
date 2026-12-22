@@ -334,7 +334,7 @@ kernel void scene_loss_prepare(device const float* image [[buffer(0)]],
     uint n = w * h, o = gid.y * w + gid.x;
     float3 target = photoColor(photos[u.source.x + o]);
     bool used = photoUsed(photos[u.source.x + o]);
-    float l1Scale = (1.0f - u.loss.x) * u.gain.w / float(n * 3);
+    float l1Scale = (1.0f - u.loss.x) * u.gain.w * as_type<float>(u.tiles.w) / float(n * 3);
     for (uint c = 0; c < 3; ++c) {
         // An unused pixel is its own target, so it does not disturb the SSIM of its neighbors.
         float x = u.gain[c] * image[o * 3 + c], y = used ? target[c] : x;
@@ -415,7 +415,7 @@ kernel void scene_ssim_terms(device const float* moments [[buffer(0)]],
     if (gid.x >= u.sizes.x || gid.y >= u.sizes.y) return;
     uint n = u.sizes.x * u.sizes.y, o = gid.y * u.sizes.x + gid.x;
     const float c1 = 0.0001f, c2 = 0.0009f;
-    float scale = -u.loss.x * u.gain.w / float(n * 3);
+    float scale = -u.loss.x * u.gain.w * as_type<float>(u.tiles.w) / float(n * 3);
     for (uint c = 0; c < 3; ++c) {
         float ux = moments[(c * 5 + 0) * n + o], uy = moments[(c * 5 + 1) * n + o];
         float sxx = moments[(c * 5 + 2) * n + o] - ux * ux;

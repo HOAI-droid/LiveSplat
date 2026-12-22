@@ -208,7 +208,7 @@ public extension GaussianCloud {
     }
 
     /// The given splats in the given order.
-    func subset(_ indices: [Int]) -> GaussianCloud {
+    public func subset(_ indices: [Int]) -> GaussianCloud {
         var out = GaussianCloud(count: indices.count, shDegree: shDegree)
         out.antialiased = antialiased
         let n = restCoefficients

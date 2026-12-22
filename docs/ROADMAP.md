@@ -13,6 +13,7 @@ Stand: 22.12.2026 – Umbau auf Qualität des Endergebnisses (E63–E65). Als N�
 - [x] Nachschärfen: fertiges Modell weiter trainieren (E66)
 - [x] Personen ausblenden (E67). **Offen:** Erkennung mit echten Personen auf iPhone oder Mac prüfen
 - [x] COLMAP-Export (E68)
+- [x] Verwackelte Fotos schwächer, schwebende Splats entfernen (E69)
 - [ ] Bauen in Xcode, Kern-Tests auf dem Mac (`swift test`), eigenen Scan mit `refine` rechnen
 - [ ] Erster Lauf auf dem iPhone: Zeit je Schritt, Speicher, Wärme bei 5 und 15 min
 - [ ] Bildqualität eigener Scans gegen Brush auf dem Mac (gleiche Posen aus `align`)

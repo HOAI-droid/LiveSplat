@@ -169,7 +169,7 @@ public final class ScanReconstructor: @unchecked Sendable {
     }
 
     /// Stored LiDAR depth (meters, 0 beyond `maxDepth` and on people) and confidence.
-    func depth(_ frame: ScanFrameInfo, maxDepth: Float) throws -> (DepthMap, ConfidenceMap?) {
+    public func depth(_ frame: ScanFrameInfo, maxDepth: Float) throws -> (DepthMap, ConfidenceMap?) {
         guard let path = frame.depthPath else { throw ReconstructError.noDepth }
         let stored = try StoredPNGReader.gray16(Data(contentsOf: scan.appendingPathComponent(path)))
         let scale = Float(NerfstudioDatasetWriter.depthUnitScaleFactor)
@@ -505,11 +505,12 @@ public final class ScanReconstructor: @unchecked Sendable {
         let views = try frames.enumerated().map { i, f -> SceneTrainer.View in
             let gain = gains?[i] ?? .one
             let camera = RenderCamera(pose: f.cameraToWorld, intrinsics: f.intrinsics.scaled(toWidth: probe.width, height: probe.height), near: 0.05)
-            guard f.depthPath != nil else { return SceneTrainer.View(camera: camera, depth: nil, gain: gain) }
+            let blur = (f.blurPixels ?? 0) * Float(probe.width) / Float(f.intrinsics.width)
+            guard f.depthPath != nil else { return SceneTrainer.View(camera: camera, depth: nil, gain: gain, blur: blur) }
             let (raw, confidence) = try depth(f, maxDepth: maxDepth)
             var d = filter.apply(raw, confidence: confidence).0
             if let c = confidence { for i in d.meters.indices where c.values[i] < ConfidenceMap.high { d.meters[i] = 0 } }
-            return SceneTrainer.View(camera: camera, depth: d, gain: gain)
+            return SceneTrainer.View(camera: camera, depth: d, gain: gain, blur: blur)
         }
         var p = parameters.training
         p.densifier.maxSplats = splatLimit

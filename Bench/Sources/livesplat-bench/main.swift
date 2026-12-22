@@ -17,6 +17,7 @@ usage:
                           [--sigma 0.65] [--opacity 0.95] [--min-tile 2] [--lift 0] [--out <file.ply>] [--preview <file.png>]
   livesplat-bench chunks [--size 1]
   livesplat-bench pick [--picks 200] [--padding <n>]
+  livesplat-bench score --dataset <scan-dir> --file <splats> [--holdout 8] [--preview <png> [--views 3,40]]
   livesplat-bench people --dataset <scan-dir>
   livesplat-bench colmap --dataset <scan-dir> --out <dir|file.zip>
   livesplat-bench align --dataset <scan-dir>
@@ -38,6 +39,8 @@ pick      measuring tool (M8): surface hits on the synthetic room against the tr
           --padding adds n splats behind the walls for timing at scene size
 align     camera poses from image features and LiDAR depth (E63), written to the scan's transforms.json
           (ARKit's kept as arkit_transform_matrix), e.g. before training with Brush
+score     PSNR/SSIM of a splat file on held-out photos, on the half with the least motion blur,
+          and the share of the image veiled by floating splats
 people    finds people in the photos and writes masks (macOS); refine does it by itself
 colmap    the scan as a COLMAP dataset (images, sparse/0, masks)
 refine    what the app does after a scan: align, start splats, training on the GPU (macOS); result in
@@ -336,13 +339,7 @@ do {
         let all = try ScanDatasetReader.frames(root: directory(path))
         let evalWidth = Int(options["eval-width"] ?? "") ?? 480
         if options["eval"] != "0" {
-            let h = p.holdoutEvery
-            let held = h > 1 ? all.enumerated().filter { $0.offset % h == h / 2 }.map(\.element) : []
-            let seen = stride(from: 0, to: all.count, by: max(1, all.count / 16)).filter { h <= 1 || $0 % h != h / 2 }.map { all[$0] }
-            for (name, frames) in [("nie gesehene Bilder", held), ("Trainingsbilder", seen)] where !frames.isEmpty {
-                let s = try SceneBench.score(trained, frames: frames, reconstructor: reconstructor, width: evalWidth)
-                print(String(format: "| PSNR / SSIM, %@ (%d, %d px) | %.2f dB / %.3f, schlechtestes %.2f dB |", name, s.views, evalWidth, s.psnr, s.ssim, s.worst))
-            }
+            try printQuality(trained, all, holdout: p.holdoutEvery, width: evalWidth, reconstructor)
         }
         print("written: \(result.path)")
         if let preview = options["preview"] {
@@ -353,6 +350,20 @@ do {
             }
             try SceneBench.sheet([trained], frames: picks, reconstructor: reconstructor, width: 960).write(to: URL(fileURLWithPath: preview))
             print("written: \(preview) (Foto oben, Splats unten)")
+        }
+
+    case "score":
+        // Judges a splat file on the held-out photos of a scan; --preview draws it (--views 3,40,80).
+        guard let path = options["dataset"], let file = options["file"] else { fail("score needs --dataset <scan-dir> --file <splats>") }
+        let cloud = try GaussianPLY.read(contentsOf: URL(fileURLWithPath: file)), scan = ScanReconstructor(scan: directory(path))
+        let all = try ScanDatasetReader.frames(root: directory(path))
+        if let preview = options["preview"] {
+            let views = (options["views"] ?? "").split(separator: ",").compactMap { Int($0) }.filter(all.indices.contains)
+            let picks = views.isEmpty ? [1, 3, 5, 7].map { all[$0 * all.count / 8] } : views.map { all[$0] }
+            try SceneBench.sheet([cloud], frames: picks, reconstructor: scan, width: 960).write(to: URL(fileURLWithPath: preview))
+            print("written: \(preview) (Foto oben, Splats unten)")
+        } else {
+            try printQuality(cloud, all, holdout: Int(options["holdout"] ?? "") ?? 8, width: Int(options["eval-width"] ?? "") ?? 480, scan)
         }
 
     case "chunks":
@@ -478,7 +489,20 @@ do {
     fail("\(error)")
 }
 
-/// PSNR of two RGB float images in [0, 1].
+/// Quality on photos the training never saw, and on some it did.
+func printQuality(_ cloud: GaussianCloud, _ all: [ScanFrameInfo], holdout h: Int, width: Int, _ reconstructor: ScanReconstructor) throws {
+    let held = h > 1 ? all.enumerated().filter { $0.offset % h == h / 2 }.map(\.element) : []
+    let seen = stride(from: 0, to: all.count, by: max(1, all.count / 16)).filter { h <= 1 || $0 % h != h / 2 }.map { all[$0] }
+    var groups = [("nie gesehene Bilder", held), ("Trainingsbilder", seen)]
+    let calm = SceneBench.calm(held)
+    if calm.count < held.count { groups.insert(("davon ruhige Hälfte", calm), at: 1) }
+    for (name, frames) in groups where !frames.isEmpty {
+        let s = try SceneBench.score(cloud, frames: frames, reconstructor: reconstructor, width: width)
+        print(String(format: "| PSNR / SSIM, %@ (%d, %d px) | %.2f dB / %.3f, schlechtestes %.2f dB, feine Kanten %.0f %% |", name, s.views, width, s.psnr, s.ssim, s.worst, s.detail * 100))
+    }
+    print(String(format: "| Schleier vor den Flächen | %.2f %% |", try SceneBench.veil(cloud, frames: held.isEmpty ? seen : held, reconstructor: reconstructor, width: 320) * 100))
+}
+
 #if canImport(Metal)
 /// Training parameters by name, for experiments: --set name=value,name=value
 func tune(_ p: inout SceneTrainer.Parameters, _ options: [String: String]) throws {
@@ -504,7 +528,15 @@ func tune(_ p: inout SceneTrainer.Parameters, _ options: [String: String]) throw
         case "densifyUntil": p.densifyUntil = v
         case "growth": p.densifier.growth = Float(v)
         case "threshold": p.densifier.gradientThreshold = Float(v)
+        case "splitScale": p.densifier.splitScale = Float(v)
         case "minOpacity": p.densifier.minOpacity = Float(v)
+        case "clear": p.clearAt = v > 0 ? [v / 2, v] : [] // 0 = never
+        case "clearShare": p.floating.share = Float(v)
+        case "clearTolerance": p.floating.tolerance = Float(v)
+        case "seed": p.seed = UInt64(v)
+        case "blurLoss": p.blurLoss = Float(v)
+        case "blurSampling": p.blurSampling = Float(v)
+        case "blurFloor": p.blurFloor = Float(v)
         case "poses": p.optimizePoses = v != 0
         case "poseRotation": p.poseRotation = Float(v)
         case "poseTranslation": p.poseTranslation = Float(v)

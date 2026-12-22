@@ -70,7 +70,6 @@ import Testing
         }
     }
 
-    /// Camera and higher SH bands against central differences of the loss.
     /// Whatever a photo shows where it is masked changes nothing, at full and at half size.
     @Test(.enabled(if: device != nil)) func maskedPixelsDoNotTrain() throws {
         let (cloud, views) = scene()
@@ -93,6 +92,67 @@ import Testing
         }
     }
 
+    /// A photo with half the weight pulls half as hard on the splats.
+    @Test(.enabled(if: device != nil)) func blurredPhotosCountLess() throws {
+        let (cloud, views) = scene()
+        func gradient(_ blur: Float) throws -> [Float] {
+            var p = SceneTrainer.Parameters()
+            p.coarseUntil = 0
+            p.blurLoss = 1.5
+            p.opacityDecay = 0
+            p.scaleDecay = 0
+            return try SceneTrainer(cloud: cloud, views: views.map { .init(camera: $0.camera, depth: nil, blur: blur) }, parameters: p, device: Self.device) { views[$0].image }
+                .gradients(view: 0, fraction: 0.5).splats
+        }
+        let sharp = try gradient(0), blurred = try gradient(1.5)
+        for i in sharp.indices { #expect(approx(blurred[i], sharp[i] * 0.5, 1e-3 * abs(sharp[i]) + 1e-6)) }
+        #expect(sharp.contains { $0 != 0 })
+    }
+
+    /// Sampling: every photo in the first round, blurred ones rarer afterwards, none never.
+    @Test(.enabled(if: device != nil)) func blurredPhotosComeRarer() throws {
+        let (cloud, views) = scene()
+        var p = SceneTrainer.Parameters()
+        p.blurSampling = 1.5
+        let blurs: [Float] = [0, 1.5, 30]
+        let own = (0..<3).map { SceneTrainer.View(camera: views[$0].camera, depth: nil, blur: blurs[$0]) }
+        let gpu = try SceneTrainer(cloud: cloud, views: own, parameters: p, device: Self.device) { views[$0].image }
+        #expect(gpu.nextRound().sorted() == [0, 1, 2])
+        var visits = [0, 0, 0]
+        for _ in 0..<100 { for v in gpu.nextRound() { visits[v] += 1 } }
+        #expect(visits[0] == 100 && abs(visits[1] - 50) <= 1 && abs(visits[2] - 20) <= 1, "\(visits)")
+    }
+
+    /// Splats in front of the measured surface leave during the training.
+    @Test(.enabled(if: device != nil)) func floatingSplatsAreCleared() throws {
+        let k = CameraIntrinsics(fx: 60, fy: 60, cx: 40, cy: 30, width: 80, height: 60)
+        let wall = DepthMap(width: 40, height: 30, meters: .init(repeating: 3, count: 1200))
+        let views = (0..<4).map { i -> SceneTrainer.View in
+            var pose = Pose.identity
+            pose.translation = SIMD3(Float(i) * 0.05, 0, 0)
+            return .init(camera: RenderCamera(pose: pose, intrinsics: k, near: 0.05), depth: wall)
+        }
+        var cloud = randomCloud(200, degree: 0, seed: 3)
+        for i in 0..<200 {
+            for a in 0..<2 { cloud.positions[i * 3 + a] = min(max(cloud.positions[i * 3 + a] * 0.1, -0.3), 0.3) } // in every view
+            cloud.positions[i * 3 + 2] = i < 150 ? -3 : -1.2 // 50 in the middle of the room
+            for a in 0..<3 { cloud.logScales[i * 3 + a] = -3.5 }
+            cloud.logitOpacities[i] = 1
+        }
+        var p = SceneTrainer.Parameters()
+        p.clearAt = [0.5]
+        p.positionInitial = 1e-6
+        p.positionFinal = 1e-6
+        let gpu = try SceneTrainer(cloud: cloud, views: views, parameters: p, device: Self.device) { _ in ColorImage(width: 80, height: 60, fill: [0.5, 0.5, 0.5]) }
+        try gpu.trainStep(fraction: 0.4)
+        #expect(gpu.count == 200)
+        try gpu.trainStep(fraction: 0.6)
+        let left = gpu.cloud
+        #expect((0..<left.count).allSatisfy { left.position($0).z < -2.5 })
+        #expect(left.count >= 150)
+    }
+
+    /// Camera and higher SH bands against central differences of the loss.
     @Test(.enabled(if: device != nil)) func cameraAndHarmonicsMatchFiniteDifferences() throws {
         let (cloud, views) = scene(degree: 2)
         let v = 0, k = views[v].camera.intrinsics

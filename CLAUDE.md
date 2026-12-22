@@ -5,7 +5,7 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 ## Aktueller Stand
 
 - 22.12.2026: **Umbau auf Qualität des fertigen Modells (E63–E65).** Der Stand davor liegt im Branch `backup/2026-12-22-vor-umbau`. Ablauf jetzt: scannen mit Abdeckungspunkten → Berechnung startet von selbst (Posen aus Bildmerkmalen, Splats auf LiDAR-Flächen, GPU-Training mit ganzen Bildern, 2/5/15 min) → Viewer öffnet Räume von innen. Keine Splats und kein Training mehr während des Scans. Unter Linux gemessen mit ARKitScenes-Räumen, Metal-Kernels dort als C++ übersetzt; Zahlen in `Bench/README.md`.
-- Vorher fertig und weiter gültig: Aufnahme (ARKit, Keyframes, Ebenen, Nerfstudio-Export), Dateiformate (.ply, .spz v2–v4, glTF), Metal-Renderer, Export mit Ausrichtung, Messen, Schnittbox, Ansichten, Scan-Hinweise, Store-Texte. Seit 22.12.2026 auch Nachschärfen (E66), Personen ausblenden (E67) und COLMAP-Export (E68).
+- Vorher fertig und weiter gültig: Aufnahme (ARKit, Keyframes, Ebenen, Nerfstudio-Export), Dateiformate (.ply, .spz v2–v4, glTF), Metal-Renderer, Export mit Ausrichtung, Messen, Schnittbox, Ansichten, Scan-Hinweise, Store-Texte. Seit 22.12.2026 auch Nachschärfen (E66), Personen ausblenden (E67), COLMAP-Export (E68), verwackelte Fotos schwächer und schwebende Splats entfernen (E69).
 - **Offen:** Xcode-Build und Lauf des Umbaus auf Mac und iPhone (App-Code nur gegen Attrappen der Apple-Bibliotheken typgeprüft), Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
@@ -61,6 +61,8 @@ cd Bench && swift run -c release livesplat-bench align --dataset <scan>
 cd Bench && swift run -c release livesplat-bench refine --dataset <scan> [--seconds 300 | --steps 1000] [--width 960] [--holdout 8 --eval-width 960] [--preview <png>] [--set name=wert,...]
 # fertiges Modell weiter trainieren (Nachschärfen, E66)
 cd Bench && swift run -c release livesplat-bench refine --dataset <scan> --continue 1 --seconds 300
+# fertiges Modell bewerten: dB, ruhige Hälfte, feine Kanten, Schleier; oder mit --preview <png> zeichnen
+cd Bench && swift run -c release livesplat-bench score --dataset <scan> --file <splats> [--eval-width 960]
 cd Bench && swift run -c release livesplat-bench inspect --dataset <scan>
 # Personen suchen und Masken schreiben (macOS; refine macht das selbst, aus mit --people 0)
 cd Bench && swift run -c release livesplat-bench people --dataset <scan>

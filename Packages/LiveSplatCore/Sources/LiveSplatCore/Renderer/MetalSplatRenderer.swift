@@ -11,15 +11,24 @@ import Metal
 public final class FrameTimer: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Double] = []
+    private var perPixel = 0.0
     private let window: Int
 
     public init(window: Int = 60) { self.window = window }
 
-    public func record(seconds: Double) {
+    public func record(seconds: Double, pixels: Int = 0) {
         lock.lock()
         defer { lock.unlock() }
+        if pixels > 0 { perPixel = seconds / Double(pixels) }
         samples.append(seconds)
         if samples.count > window { samples.removeFirst(samples.count - window) }
+    }
+
+    /// GPU time of the latest frame per rendered pixel, 0 before the first.
+    public var secondsPerPixel: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return perPixel
     }
 
     /// Mean GPU time per frame in milliseconds over the window.
@@ -145,10 +154,10 @@ public final class MetalSplatRenderer {
 
     /// Encodes preprocessing, sorting and drawing. The caller presents and commits.
     public func encode(into commandBuffer: any MTLCommandBuffer, pass: MTLRenderPassDescriptor, camera: RenderCamera) {
-        let timer = self.timer
+        let timer = self.timer, pixels = camera.intrinsics.width * camera.intrinsics.height
         commandBuffer.addCompletedHandler { cb in
             let t = cb.gpuEndTime - cb.gpuStartTime
-            if t > 0 { timer.record(seconds: t) }
+            if t > 0 { timer.record(seconds: t, pixels: pixels) }
         }
         var table: [UInt32] = []
         var n = splatCount

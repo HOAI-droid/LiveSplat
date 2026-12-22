@@ -212,6 +212,26 @@ import Testing
         #expect(failed.peopleNote != nil && failed.imagesWithPeople == nil && failed.steps == 5)
     }
 
+    /// A scan that does not fit gets coarser splats everywhere, not a bare end.
+    @Test func placementFitsTheWholeScan() throws {
+        let room = TestRoom(count: 14, turns: 0.5)
+        let (scan, loader) = try room.scan(poses: room.poses)
+        defer { try? FileManager.default.removeItem(at: scan) }
+        let frames = try ScanDatasetReader.frames(root: scan)
+        var p = ScanReconstructor.Parameters()
+        p.placementWidth = 640
+        p.maxSplats = 1_000_000
+        let free = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).place(frames)
+        p.maxSplats = free.count / 2
+        var steps: [Double] = []
+        let limited = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).place(frames) { steps.append($0); return true }
+        #expect(limited.count < free.count / 2 && limited.count > free.count / 10, "\(limited.count) of \(free.count)")
+        #expect(steps == steps.sorted() && steps.last == 1)
+        #expect(ScanReconstructor.coarserPlacement(960, reached: 0.25) == 480)
+        #expect(ScanReconstructor.coarserPlacement(960, reached: 0.98) == 768)
+        #expect(ScanReconstructor.coarserPlacement(400, reached: 0.1) == ScanReconstructor.coarsestPlacement)
+    }
+
     @Test func cancelKeepsTheResultSoFar() throws {
         let room = TestRoom(count: 6, turns: 0.25)
         let (scan, loader) = try room.scan(poses: room.poses)

@@ -440,13 +440,20 @@ struct FrameTimeBadge: View {
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
             let ms = timer.meanMilliseconds
             GlassCapsule {
-                Text("\(splats.formatted(.number.notation(.compactName))) Splats")
+                Text(Self.short(splats))
                 Rectangle().fill(.white.opacity(0.3)).frame(width: 1, height: 16)
-                Text(String(format: "%.1f ms", ms))
+                Text(String(format: "%.0f ms", ms))
                     .foregroundStyle(ms > 16.7 ? Theme.warning : .primary)
             }
+            .lineLimit(1)
+            .fixedSize()
             .accessibilityLabel(Text("\(splats) Splats, \(String(format: "%.1f", ms)) Millisekunden GPU-Zeit pro Bild"))
         }
+    }
+
+    /// Fits beside the buttons: German has no short form below a million.
+    private static func short(_ n: Int) -> String {
+        n < 100_000 ? n.formatted() : "\((Double(n) / 1_000_000).formatted(.number.precision(.fractionLength(2)))) Mio."
     }
 }
 
@@ -484,6 +491,7 @@ struct MetalSplatView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         guard coordinator.orbit != orbit || coordinator.version != version || coordinator.upscale != upscale else { return }
+        if coordinator.orbit != orbit { coordinator.moved(view) }
         coordinator.orbit = orbit
         coordinator.version = version
         coordinator.upscale = upscale
@@ -499,6 +507,9 @@ struct MetalSplatView: UIViewRepresentable {
         var version = 0
         var upscale = false
         private var upscaler: MetalFXUpscaler?
+        private var motion = MotionResolution()
+        private var moving = false
+        private var settle: Task<Void, Never>?
 
         init(_ parent: MetalSplatView) {
             self.parent = parent
@@ -569,6 +580,18 @@ struct MetalSplatView: UIViewRepresentable {
 
         // MARK: Drawing
 
+        /// Coarser while the camera moves, sharp again shortly after it rests.
+        func moved(_ view: MTKView) {
+            moving = true
+            settle?.cancel()
+            settle = Task { [weak self, weak view] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self else { return }
+                moving = false
+                view?.setNeedsDisplay()
+            }
+        }
+
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
             view.setNeedsDisplay() // rotation or resize: draw once at the new size
         }
@@ -578,14 +601,13 @@ struct MetalSplatView: UIViewRepresentable {
                   let commandBuffer = queue.makeCommandBuffer() else { return }
             let size = view.drawableSize
             let width = Int(size.width), height = Int(size.height)
-            if upscale {
-                if upscaler?.outputSize.width != width || upscaler?.outputSize.height != height {
-                    upscaler = MetalFXUpscaler(device: renderer.device, output: (width, height))
-                }
-            } else {
-                upscaler = nil
+            motion.update(secondsPerPixel: renderer.timer.secondsPerPixel, fullPixels: width * height)
+            var factor: Float = upscale ? MetalFXUpscaler.defaultFactor : 1
+            if moving { factor = min(factor, motion.factor) }
+            if factor < 1, upscaler?.outputSize.width != width || upscaler?.outputSize.height != height || upscaler?.factor != factor {
+                upscaler = MetalFXUpscaler(device: renderer.device, output: (width, height), factor: factor)
             }
-            if let upscaler {
+            if factor < 1, let upscaler {
                 upscaler.encode(into: commandBuffer, renderer: renderer, orbit: orbit, clearColor: view.clearColor, target: drawable.texture)
             } else {
                 // Without MetalFX (or when it is unavailable) render at full size.

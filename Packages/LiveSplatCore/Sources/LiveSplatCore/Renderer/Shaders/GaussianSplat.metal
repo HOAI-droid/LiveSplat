@@ -168,9 +168,17 @@ kernel void splat_preprocess(device const uint* core [[buffer(0)]],  // 8 words 
     uint restCount = (degree + 1) * (degree + 1) - 1;
     float3 color = shColor(float3(float(dcRG.x), float(dcRG.y), float(dcB.x)), shRest, i, degree, restCount, dir);
 
-    records[slot].centerRadiusOpacity = float4(center, radius, opacity);
-    records[slot].conic = float4(c / det, -b / det, a / det, 0.0f);
-    records[slot].color = float4(color, 1.0f);
+    // The quad is turned along the ellipse and ends where the splat falls
+    // below 1/255 (E70): most splats are thin, and a square around them
+    // is mostly empty pixels that still cost fill rate.
+    float reach = opacity * 255.0f > 1.0f ? sqrt(2.0f * log(opacity * 255.0f)) : 0.0f;
+    if (reach == 0.0f) return;
+    float major = mid + sqrt(max(0.0f, mid * mid - det));
+    float angle = abs(b) + abs(a - c) > 1e-6f ? 0.5f * atan2(2.0f * b, a - c) : 0.0f;
+
+    records[slot].centerRadiusOpacity = float4(center, reach * sqrt(major) + 0.5f, opacity);
+    records[slot].conic = float4(c / det, -b / det, a / det, reach * sqrt(det / major) + 0.5f);
+    records[slot].color = float4(color, angle);
     keys[slot] = ~as_type<uint>(depth); // far first
 }
 
@@ -257,8 +265,10 @@ vertex SplatVertexOut splat_vertex(uint vid [[vertex_id]],
                                    constant float2& viewport [[buffer(2)]]) {
     SplatRecord r = records[order[instance]];
     float2 corner = float2(float(vid & 1u), float((vid >> 1) & 1u)) * 2.0f - 1.0f;
-    float radius = r.centerRadiusOpacity.z;
-    float2 offset = corner * radius;
+    float2 axis = float2(cos(r.color.w), sin(r.color.w));
+    float2 along = corner.x * r.centerRadiusOpacity.z * axis;
+    float2 across = corner.y * r.conic.w * float2(-axis.y, axis.x);
+    float2 offset = along + across;
     float2 pixel = r.centerRadiusOpacity.xy + offset;
     SplatVertexOut out;
     out.position = float4(pixel.x / viewport.x * 2.0f - 1.0f, 1.0f - pixel.y / viewport.y * 2.0f, 0.0f, 1.0f);

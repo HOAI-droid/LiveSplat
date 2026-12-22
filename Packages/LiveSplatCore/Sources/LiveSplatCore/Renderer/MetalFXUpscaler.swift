@@ -14,6 +14,7 @@ public final class MetalFXUpscaler {
     public let device: any MTLDevice
     public let inputSize: (width: Int, height: Int)
     public let outputSize: (width: Int, height: Int)
+    public let factor: Float
     private let scaler: any MTLFXSpatialScaler
     private let input: any MTLTexture
     private let output: any MTLTexture
@@ -48,6 +49,7 @@ public final class MetalFXUpscaler {
         self.device = device
         self.inputSize = inputSize
         self.outputSize = output
+        self.factor = factor
         self.scaler = scaler
         self.input = input
         self.output = outputTexture

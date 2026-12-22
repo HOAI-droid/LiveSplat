@@ -30,8 +30,8 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var personDetector = PersonDetector.system
         public var align = true
         public var aligner = SceneAligner.Parameters()
-        /// Width at which the start splats are set; training adds detail.
-        public var placementWidth = 480
+        /// Largest width at which the start splats are set; training adds detail.
+        public var placementWidth = 960
         public var maxSplats: Int?
         /// Depth upsampling for the start splats (the app passes the GPU backend).
         public var depth: DepthBackend?
@@ -268,8 +268,33 @@ public final class ScanReconstructor: @unchecked Sendable {
 
     // MARK: 2. Place
 
-    /// Start splats from color and LiDAR depth, one keyframe at a time.
+    /// Start splats from color and LiDAR depth, one keyframe at a time: as
+    /// fine as the splat limit allows for the whole scan (E71).
     public func place(_ frames: [ScanFrameInfo], progress: (Double) -> Bool = { _ in true }) throws -> GaussianCloud {
+        var width = parameters.placementWidth, shown = 0.0
+        while true {
+            let (cloud, reached) = try place(frames, width: width, last: width <= Self.coarsestPlacement) {
+                shown = max(shown, $0)
+                return progress(shown)
+            }
+            if let cloud { return cloud }
+            width = Self.coarserPlacement(width, reached: reached)
+        }
+    }
+
+    static let coarsestPlacement = 360
+    /// Share of the splat limit for the start; the rest is for new detail in training.
+    static let placementShare = 0.85
+
+    /// Next width after the limit was reached at this share of the scan. The
+    /// number of splats grows at most with the area of the image.
+    static func coarserPlacement(_ width: Int, reached: Double) -> Int {
+        max(coarsestPlacement, min(width * 4 / 5, Int(Double(width) * max(0, reached).squareRoot())))
+    }
+
+    /// nil and the share of the scan reached when the splats do not fit
+    /// (never with `last`: then later keyframes only fill what is left).
+    private func place(_ frames: [ScanFrameInfo], width: Int, last: Bool, progress: (Double) -> Bool) throws -> (GaussianCloud?, Double) {
         let maxDepth = mode.maxDepthMeters
         let backend = parameters.depth ?? .cpu(parameters: DepthUpsampler.Parameters(maxDepth: maxDepth))
         var p = InstantSplatter.Parameters()
@@ -278,9 +303,10 @@ public final class ScanReconstructor: @unchecked Sendable {
         // The points of the capture come from ARKit's poses and may show people.
         var points = StartPointCloud()
         let filter = DepthEdgeFilter()
+        let room = last ? .max : Int(Double(splatLimit) * Self.placementShare)
         for (i, frame) in frames.enumerated() {
             let go = try drainingPool { () throws -> Bool in
-                let image = try self.image(frame, width: parameters.placementWidth)
+                let image = try self.image(frame, width: width)
                 let (depth, confidence) = try self.depth(frame, maxDepth: maxDepth)
                 var dense = backend.upsample(filter.apply(depth, confidence: confidence).0, confidence, image.luma)
                 // Upsampling fills small gaps, also those the people left.
@@ -295,11 +321,12 @@ public final class ScanReconstructor: @unchecked Sendable {
                 return progress(Double(i + 1) / Double(frames.count))
             }
             if !go { throw ReconstructError.cancelled }
+            if splatter.cloud.count >= room { return (nil, Double(i) / Double(frames.count)) }
         }
         if !points.points.isEmpty {
             try PLYWriter.pointCloud(points.points).write(to: scan.appendingPathComponent(NerfstudioDatasetWriter.startPointsFile), options: .atomic)
         }
-        return splatter.cloud
+        return (splatter.cloud, 1)
     }
 
     /// Splats the memory allows, at most what the mode profits from.

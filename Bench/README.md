@@ -288,6 +288,17 @@ Bei der Auflösung der App (45260920, 960 px, 1000 Schritte, bewertet bei 960 px
 
 Die Verbreiterung zu feiner Splats am Ende (`DetailLimit`) kostet keine Schärfe: ohne sie 26,55 statt 26,51 dB, feine Kanten gleich.
 
+**Feiner setzen** (E71; 960 px, 1000 Schritte, bewertet bei 960 px, mit E69):
+
+| Variante | Raum | ruhige Hälfte | feine Kanten | Splats am Ende |
+| --- | --- | ---: | ---: | ---: |
+| Start 480 px | 45260920 | 26,98 dB | 20 % | 425 662 |
+| **Start 960 px** | 45260920 | 27,27 | **24 %** | 909 633 |
+| Start 480 px, stärker verdichtet (`growth=0.3,threshold=0.0001`) | 45260920 | 27,30 | 22 % | 596 456 |
+| Start 960 px, stärker verdichtet | 45260920 | 27,27 | 24 % | 1 090 974 |
+| Start 480 px | 41069021 | 27,23 | 10 % | 368 021 |
+| **Start 960 px** | 41069021 | 27,25 | **13 %** | 660 289 |
+
 Schwebende Splats erst **nach** dem Training zu löschen kostet 0,2 bis 0,4 dB, weil die Splats dahinter auf sie abgestimmt sind. Splats zu löschen, die weniger als 3 Kameras sehen, kostet rund 2 dB: Sie sind kein Müll, sondern der Rand des Scans.
 
 ### Personen ausblenden (E67)

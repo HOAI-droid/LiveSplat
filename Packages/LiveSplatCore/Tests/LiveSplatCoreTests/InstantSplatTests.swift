@@ -316,28 +316,3 @@ func coverage(_ cloud: GaussianCloud, camera: RenderCamera) -> (color: [Float], 
         }
     }
 }
-
-@Suite struct LiveInstantSplatsTests {
-    @Test func processesKeyframesAndSkipsWhenBusy() async throws {
-        let scene = SyntheticScene.wall(color: SyntheticScene.checker(size: 0.2))
-        let k = testIntrinsics
-        let (color, _) = scene.render(pose: .identity, intrinsics: k)
-        let depth = scene.lidar(pose: .identity, intrinsics: k, width: 48, height: 36)
-        let updates = Counter()
-        let live = LiveInstantSplats { snapshot in updates.add(snapshot.cloud.count) }
-        let input = LiveInstantSplats.Input(color: color, depth: depth, confidence: nil, intrinsics: k, cameraToWorld: .identity)
-        var accepted = 0
-        for _ in 0..<5 where live.submit(input) { accepted += 1 }
-        let cloud = live.finish()
-        #expect(accepted >= 1 && accepted < 5) // busy: later submissions are skipped
-        #expect(updates.values.count == accepted)
-        #expect(cloud.count > 100 && updates.values.last == cloud.count)
-    }
-}
-
-final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [Int] = []
-    func add(_ v: Int) { lock.lock(); stored.append(v); lock.unlock() }
-    var values: [Int] { lock.lock(); defer { lock.unlock() }; return stored }
-}

@@ -166,7 +166,7 @@ public final class SceneTrainer {
         self.queue = queue
         self.parameters = parameters
         cameras = views.map(\.camera)
-        extent = SplatTrainer.sceneExtent(cameras: views.map(\.camera))
+        extent = Self.sceneExtent(cameras: views.map(\.camera))
         gains = .init(repeating: .one, count: views.count)
         poseCorrections = .init(repeating: .identity, count: views.count)
         poseMoments = .init(repeating: (.zero, .zero, .zero, .zero, 0), count: views.count)
@@ -239,7 +239,7 @@ public final class SceneTrainer {
         stats = try make(count * 16)
         screen = try make(count * 40)
         var start = cloud
-        SplatTrainer.normalizeRotations(&start)
+        start.normalizeRotations()
         Self.interleave(start, degree: shDegree, into: params.contents().bindMemory(to: Float.self, capacity: max(1, count * stride)), stride: stride)
     }
 
@@ -487,6 +487,12 @@ public final class SceneTrainer {
         each(e, "scene_update", v, [.buffer(params), .buffer(moment1), .buffer(moment2), .buffer(records), .buffer(screen), .buffer(stats),
                                     .buffer(try work("visible-0", 0)), .buffer(poseGradients), .uniforms(u)])
         each(e, "scene_pose_reduce", (v + 255) / 256, [.buffer(poseGradients), .buffer(poseSums), .uniforms(u)])
+    }
+
+    /// 3DGS: 1.1 x the largest camera distance from the camera centroid.
+    static func sceneExtent(cameras: [RenderCamera]) -> Float {
+        let centroid = cameras.map(\.position).reduce(SIMD3<Float>.zero, +) / Float(max(1, cameras.count))
+        return max(1.1 * (cameras.map { length($0.position - centroid) }.max() ?? 0), 0.1)
     }
 
     // MARK: Steps

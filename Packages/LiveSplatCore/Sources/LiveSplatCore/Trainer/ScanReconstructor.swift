@@ -32,6 +32,12 @@ public final class ScanReconstructor: @unchecked Sendable {
         #if canImport(Metal)
         public var training = SceneTrainer.Parameters()
         #endif
+        /// Seconds of training between two preview pictures (0 = none).
+        public var previewEvery = 0.0
+        /// Called before every GPU step; may block (app in the background).
+        public var beforeStep: (@Sendable () -> Void)?
+        /// Widen splats finer than a training pixel at the end (DetailLimit).
+        public var limitDetail = true
         /// Keep every n-th keyframe out of the training (measurements only, 0 = off).
         public var holdoutEvery = 0
         public init() {}
@@ -46,6 +52,22 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var splats = 0
         /// Image error of the last steps as PSNR (dB), if training.
         public var psnr: Double?
+        /// The scene as it looks now, from one of the keyframes, and the
+        /// clockwise quarter turns that put it upright.
+        public var preview: ColorImage?
+        public var previewTurns = 0
+
+        public init(phase: Phase, fraction: Double, step: Int = 0, seconds: Double = 0, splats: Int = 0, psnr: Double? = nil,
+                    preview: ColorImage? = nil, previewTurns: Int = 0) {
+            self.phase = phase
+            self.fraction = fraction
+            self.step = step
+            self.seconds = seconds
+            self.splats = splats
+            self.psnr = psnr
+            self.preview = preview
+            self.previewTurns = previewTurns
+        }
     }
 
     public struct Summary: Codable, Hashable, Sendable {
@@ -63,6 +85,8 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var maxShift: Float?
         public var alignSeconds: Double?
         public var placeSeconds: Double
+        /// Why the training ended early although nobody stopped it.
+        public var note: String?
     }
 
     public enum ReconstructError: Error, CustomStringConvertible {
@@ -159,7 +183,7 @@ public final class ScanReconstructor: @unchecked Sendable {
     /// Start splats from color and LiDAR depth, one keyframe at a time.
     public func place(_ frames: [ScanFrameInfo], progress: (Double) -> Bool = { _ in true }) throws -> GaussianCloud {
         let maxDepth = mode.maxDepthMeters
-        let backend = parameters.depth ?? .cpu(parameters: LiveInstantSplats.depthParameters(maxDepth: maxDepth))
+        let backend = parameters.depth ?? .cpu(parameters: DepthUpsampler.Parameters(maxDepth: maxDepth))
         var p = InstantSplatter.Parameters()
         p.maxSplats = splatLimit
         var splatter = InstantSplatter(parameters: p)
@@ -189,7 +213,9 @@ public final class ScanReconstructor: @unchecked Sendable {
 
     /// Runs all stages. `progress` is called between chunks of work on the
     /// calling thread; returning false ends the training early (the result so
-    /// far is written) or, before it started, throws `cancelled`.
+    /// far is written) or, before it started, throws `cancelled`. It may block
+    /// (app in the background, where the GPU is off limits); that time does
+    /// not count.
     @discardableResult
     public func run(progress: (Progress) -> Bool = { _ in true }) throws -> Summary {
         #if canImport(Metal)
@@ -212,34 +238,65 @@ public final class ScanReconstructor: @unchecked Sendable {
         let began = clock.now
         let start = try place(frames) { progress(Progress(phase: .placing, fraction: $0)) }
         guard start.count > 0 else { throw ReconstructError.noSplats }
-        let placeSeconds = PoseRefiner.seconds(began.duration(to: clock.now))
+        let placeSeconds = elapsed(began.duration(to: clock.now))
         let trainer = try makeTrainer(start: start, frames: frames)
-        let trainingBegan = clock.now
-        var seconds = 0.0, cancelled = false, error = 0.0, samples = 0.0, lastReport = -1.0
+        var seconds = 0.0, cancelled = false, error = 0.0, samples = 0.0, lastReport = -1.0, lastPreview = 0.0, failures = 0, note: String?
+        let previewCamera = trainer.camera(frames.count / 2)
         while trainer.step < parameters.maxSteps, seconds < parameters.seconds {
             let fraction = max(seconds / parameters.seconds, Double(trainer.step) / Double(parameters.maxSteps))
-            try trainer.trainStep(fraction: fraction)
-            seconds = PoseRefiner.seconds(trainingBegan.duration(to: clock.now))
+            parameters.beforeStep?()
+            let stepBegan = clock.now
+            var preview: ColorImage?
+            do {
+                try trainer.trainStep(fraction: fraction)
+                if parameters.previewEvery > 0, seconds - lastPreview >= parameters.previewEvery || trainer.step == 1 {
+                    lastPreview = seconds
+                    preview = try trainer.render(previewCamera)
+                }
+            } catch {
+                // iOS refuses GPU work in the background: wait and go on.
+                failures += 1
+                if failures <= 3 { continue }
+                // An error late in the run must not cost the whole result.
+                guard trainer.step > 200 else { throw error }
+                note = String(describing: error)
+                break
+            }
+            Self.coolDown()
+            seconds += elapsed(stepBegan.duration(to: clock.now))
             error = error * 0.98 + Double(trainer.lastStats.mse)
             samples = samples * 0.98 + 1
-            if seconds - lastReport > 0.3 {
+            if preview != nil || seconds - lastReport > 0.3 {
                 lastReport = seconds
                 if !progress(Progress(phase: .training, fraction: fraction, step: trainer.step, seconds: seconds, splats: trainer.count,
-                                      psnr: Self.psnr(error / samples))) { cancelled = true; break }
+                                      psnr: Self.psnr(error / samples), preview: preview,
+                                      previewTurns: previewCamera.pose.uprightQuarterTurns)) { cancelled = true; break }
             }
         }
-        let cloud = trainer.cloud
+        var cloud = trainer.cloud
+        if parameters.limitDetail { DetailLimit.bake(&cloud, cameras: (0..<frames.count).map(trainer.camera)) }
         try GaussianPLY.write(cloud).write(to: scan.appendingPathComponent(Self.resultFile), options: .atomic)
         let summary = Summary(steps: trainer.step, seconds: seconds, keyframes: frames.count, width: trainer.camera(0).intrinsics.width,
                               splatsBefore: start.count, splatsAfter: cloud.count, psnr: samples > 0 ? Self.psnr(error / samples) : nil, cancelled: cancelled,
                               pixelsBefore: alignment?.pixelsBefore, pixelsAfter: alignment?.pixelsAfter, maxShift: alignment?.maxShift,
-                              alignSeconds: alignment?.seconds, placeSeconds: placeSeconds)
+                              alignSeconds: alignment?.seconds, placeSeconds: placeSeconds, note: note)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(summary).write(to: scan.appendingPathComponent(Self.summaryFile), options: .atomic)
         return summary
         #else
         throw ReconstructError.noGPU
+        #endif
+    }
+
+    /// Gives a hot phone a break instead of letting the system throttle everything.
+    private static func coolDown() {
+        #if canImport(Darwin)
+        switch ProcessInfo.processInfo.thermalState {
+        case .critical: Thread.sleep(forTimeInterval: 0.25)
+        case .serious: Thread.sleep(forTimeInterval: 0.02)
+        default: break
+        }
         #endif
     }
 
@@ -279,7 +336,7 @@ public final class ScanReconstructor: @unchecked Sendable {
         small.intrinsics = camera.intrinsics.scaled(toWidth: 160, height: max(1, 160 * camera.intrinsics.height / camera.intrinsics.width))
         let gpu = try trainer.render(small)
         var normalized = start
-        SplatTrainer.normalizeRotations(&normalized)
+        normalized.normalizeRotations()
         let cpu = CPURasterizer.render(normalized, camera: small).pixels
         guard cpu.count == gpu.rgb.count else { return 1 }
         var sum: Float = 0

@@ -16,23 +16,22 @@ final class CaptureController {
     private(set) var recordingStarted: Date?
 
     @ObservationIgnored private(set) var capture: ARCaptureSession!
-    /// Draws the instant splats over the camera image; nil without Metal.
-    @ObservationIgnored let splatRenderer = try? MetalSplatRenderer()
-    /// Newest splat update; older ones still being prepared are dropped.
-    @ObservationIgnored private var splatGeneration = 0
+    /// Draws the coverage dots over the camera image; nil without Metal.
+    @ObservationIgnored let dotRenderer = try? MetalSplatRenderer()
+    /// Newest update; older ones still being prepared are dropped.
+    @ObservationIgnored private var generation = 0
 
     init() {
         capture = ARCaptureSession(onStatus: { [weak self] status in
             Task { @MainActor [weak self] in self?.status = status }
-        }, onSplats: { [weak self] cloud in
+        }, onCoverage: { [weak self] cloud in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                splatGeneration += 1
-                let generation = splatGeneration
-                // Chunking and packing take milliseconds per 100k splats: not on the main thread.
+                generation += 1
+                let current = generation
                 let prepared = await Task.detached(priority: .utility) { PreparedSplats(cloud) }.value
-                guard generation == splatGeneration else { return }
-                try? splatRenderer?.load(prepared)
+                guard current == generation else { return }
+                try? dotRenderer?.load(prepared)
             }
         })
     }
@@ -43,14 +42,14 @@ struct ScanView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var controller = CaptureController()
     @State private var startError: String?
-    @State private var showSplats = true
+    @State private var showCoverage = true
 
     var body: some View {
         ZStack {
             ARCameraView(session: controller.capture.session)
                 .ignoresSafeArea()
-            if showSplats, let renderer = controller.splatRenderer {
-                ARSplatOverlay(session: controller.capture.session, renderer: renderer)
+            if showCoverage, let renderer = controller.dotRenderer {
+                CoverageOverlay(session: controller.capture.session, renderer: renderer)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
                     .transition(.opacity)
@@ -97,12 +96,12 @@ struct ScanView: View {
             }
             .animation(.snappy, value: controller.status.keyframes)
             Spacer()
-            GlassIconButton(symbol: showSplats ? "cube.transparent.fill" : "cube.transparent",
-                            label: showSplats ? "Splats ausblenden" : "Splats einblenden",
-                            isOn: showSplats) {
-                withAnimation(.easeInOut(duration: 0.2)) { showSplats.toggle() }
+            GlassIconButton(symbol: showCoverage ? "circle.grid.3x3.fill" : "circle.grid.3x3",
+                            label: showCoverage ? "Abdeckung ausblenden" : "Abdeckung einblenden",
+                            isOn: showCoverage) {
+                withAnimation(.easeInOut(duration: 0.2)) { showCoverage.toggle() }
             }
-            .disabled(controller.splatRenderer == nil)
+            .disabled(controller.dotRenderer == nil)
         }
     }
 
@@ -132,18 +131,13 @@ struct ScanView: View {
             VStack(spacing: 22) {
                 HStack(spacing: 10) {
                     MetricCard(value: "\(controller.status.keyframes)", label: "Keyframes", symbol: "photo.stack")
-                    MetricCard(value: controller.status.splats.formatted(.number.notation(.compactName)), label: "Splats", symbol: "circle.hexagongrid")
-                    if request.liveTraining {
-                        MetricCard(value: "\(controller.status.trainingSteps)", label: "Training", symbol: "sparkles")
-                    }
+                    MetricCard(value: "\(Int(controller.status.coverage * 100)) %", label: "gut erfasst", progress: Double(controller.status.coverage))
                 }
-                if let note = controller.status.depthBackendNote {
-                    // Shown so a device test reveals when the GPU path is not used.
-                    Text("Tiefe auf der CPU: \(note)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
+                Text("Orange Punkte aus einer weiteren Richtung aufnehmen, bis sie grün werden.")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .multilineTextAlignment(.center)
+                    .shadow(radius: 4)
                 ShutterStopButton { controller.capture.stop() }
                     .disabled(controller.status.phase != .recording)
             }
@@ -194,8 +188,7 @@ struct ScanView: View {
         UIApplication.shared.isIdleTimerDisabled = true
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         do {
-            try controller.capture.start(mode: request.mode, quality: request.quality, directory: request.directory, appVersion: version,
-                                         liveTraining: request.liveTraining)
+            try controller.capture.start(mode: request.mode, quality: request.quality, directory: request.directory, appVersion: version)
         } catch {
             startError = error.localizedDescription
         }
@@ -242,10 +235,11 @@ private struct RecordingDot: View {
     }
 }
 
-/// Instant splats over the camera image. Each frame takes the camera of the
-/// current ARFrame for the screen orientation, so splats stay locked to the
+/// Coverage dots over the camera image: green where the surface has enough
+/// photos, amber where it needs more. Each frame takes the camera of the
+/// current ARFrame for the screen orientation, so dots stay locked to the
 /// scene. Transparent background; the camera view lies underneath.
-struct ARSplatOverlay: UIViewRepresentable {
+struct CoverageOverlay: UIViewRepresentable {
     let session: ARSession
     let renderer: MetalSplatRenderer
 

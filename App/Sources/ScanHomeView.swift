@@ -12,13 +12,13 @@ struct ScanHomeView: View {
     @State private var importing = false
     @State private var viewing: SplatSource?
     @State private var pendingDelete: ScanSummary?
-    @State private var refining: RefineRequest?
-    /// The scan just recorded; offered for refinement when its sheet closes.
+    @State private var computing: ReconstructRequest?
+    /// The scan just recorded; computed as soon as the camera closes.
     @State private var lastRecorded: ScanRequest?
-    /// Viewer to open once the refinement sheet is gone.
+    /// Viewer to open once the computation has closed.
     @State private var pendingView: SplatSource?
     @State private var sharing: ScanSummary?
-    @AppStorage("scan.liveTraining") private var liveTraining = false
+    @AppStorage(ComputeQuality.storageKey) private var computeQuality = ComputeQuality.standard
 
     var body: some View {
         ScrollView {
@@ -62,11 +62,10 @@ struct ScanHomeView: View {
             DatasetShareView(scan: scan)
                 .presentationDetents([.medium])
         }
-        .sheet(item: $refining, onDismiss: refineClosed) { request in
-            RefineView(scan: request.scan, title: request.title) { result in
-                pendingView = SplatSource(url: result, title: request.title)
+        .fullScreenCover(item: $computing, onDismiss: computeClosed) { request in
+            ReconstructView(request: request) { result in
+                pendingView = result.map { SplatSource(url: $0, title: request.title) }
             }
-            .presentationDetents([.medium, .large])
         }
         .confirmationDialog("Scan löschen?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
             Button("Löschen", role: .destructive) {
@@ -126,14 +125,21 @@ struct ScanHomeView: View {
                 }
                 .accessibilityLabel("Videoformat")
             }
-            Toggle(isOn: $liveTraining) {
+            Divider()
+            HStack {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Training während des Scans")
+                    Text("Berechnung nach dem Scan")
                         .font(.subheadline)
-                    Text("Experimentell. Kürzerer Feinschliff, das iPhone wird wärmer.")
+                    Text("Länger heißt schärfer. Das iPhone wird dabei warm.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Spacer(minLength: 8)
+                Picker("Berechnung nach dem Scan", selection: $computeQuality) {
+                    ForEach(ComputeQuality.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .font(.caption)
             }
         }
         .padding(16)
@@ -161,23 +167,22 @@ struct ScanHomeView: View {
                         open(scan)
                     } label: {
                         ScanCard(title: scan.displayTitle, subtitle: scan.subtitle, preview: scan.previewImage,
-                                 badge: scan.isRefined ? "sparkles" : nil)
+                                 badge: scan.isComputed ? "sparkles" : nil)
                     }
                     .buttonStyle(.plain)
                     .disabled(scan.keyframes == nil)
                     .opacity(scan.keyframes == nil ? 0.5 : 1)
                     .contextMenu {
-                        if scan.hasInstantSplats {
-                            Button(scan.isRefined ? "Erneut verfeinern" : "Feinschliff", systemImage: "sparkles") {
-                                refining = RefineRequest(scan: scan.url, title: scan.displayTitle)
+                        Menu {
+                            ForEach(ComputeQuality.allCases) { quality in
+                                Button(quality.title) {
+                                    computing = ReconstructRequest(scan: scan.url, title: scan.displayTitle, quality: quality)
+                                }
                             }
+                        } label: {
+                            Label(scan.isComputed ? "Neu berechnen" : "Berechnen", systemImage: "sparkles")
                         }
                         Button("Datensatz teilen (.zip)", systemImage: "doc.zipper") { sharing = scan }
-                        if scan.isRefined {
-                            Button("Ohne Feinschliff ansehen", systemImage: "eye") {
-                                viewing = SplatSource(url: scan.instantSplats, title: scan.displayTitle)
-                            }
-                        }
                         Button("Löschen", systemImage: "trash", role: .destructive) { pendingDelete = scan }
                     }
                 }
@@ -192,15 +197,16 @@ struct ScanHomeView: View {
 
     // MARK: Actions
 
-    /// Opens the refined splats of a scan, else its instant splats, else its
-    /// start points for scans recorded before M3.
+    /// Opens the splats of a scan, or computes them first.
     private func open(_ scan: ScanSummary) {
-        let file = ScanRefiner.result(in: scan.url)
-            ?? (scan.hasInstantSplats ? scan.instantSplats : scan.url.appendingPathComponent(NerfstudioDatasetWriter.startPointsFile))
-        viewing = SplatSource(url: file, title: scan.displayTitle)
+        if let file = ScanReconstructor.result(in: scan.url) {
+            viewing = SplatSource(url: file, title: scan.displayTitle)
+        } else {
+            computing = ReconstructRequest(scan: scan.url, title: scan.displayTitle, quality: computeQuality)
+        }
     }
 
-    private func refineClosed() {
+    private func computeClosed() {
         reload()
         if let pendingView {
             viewing = pendingView
@@ -208,14 +214,14 @@ struct ScanHomeView: View {
         }
     }
 
-    /// After a finished scan, offer the refinement right away.
+    /// After a finished scan the computation starts by itself.
     private func scanClosed() {
         reload()
         guard let request = lastRecorded else { return }
         lastRecorded = nil
         guard let scan = scans.first(where: { $0.url.standardizedFileURL == request.directory.standardizedFileURL }),
-              scan.hasInstantSplats, !scan.isRefined else { return }
-        refining = RefineRequest(scan: scan.url, title: scan.displayTitle)
+              scan.keyframes ?? 0 >= 3 else { return }
+        computing = ReconstructRequest(scan: scan.url, title: scan.displayTitle, quality: computeQuality)
     }
 
     private func startScan() {
@@ -226,7 +232,7 @@ struct ScanHomeView: View {
                 return
             }
             let directory = try storage.newScanDirectory(mode: mode)
-            activeScan = ScanRequest(mode: mode, quality: quality, directory: directory, liveTraining: liveTraining)
+            activeScan = ScanRequest(mode: mode, quality: quality, directory: directory)
             lastRecorded = activeScan
         } catch {
             errorMessage = error.localizedDescription
@@ -249,20 +255,10 @@ struct ScanRequest: Identifiable {
     var mode: ScanMode
     var quality: CaptureQuality
     var directory: URL
-    /// Train the splats already during the scan (M6, experimental).
-    var liveTraining = false
-}
-
-struct RefineRequest: Identifiable {
-    var id: URL { scan }
-    var scan: URL
-    var title: String
 }
 
 extension ScanSummary {
-    var instantSplats: URL { url.appendingPathComponent(NerfstudioDatasetWriter.instantSplatsFile) }
-    var hasInstantSplats: Bool { FileManager.default.fileExists(atPath: instantSplats.path) }
-    var isRefined: Bool { ScanRefiner.result(in: url) != nil }
+    var isComputed: Bool { ScanReconstructor.result(in: url) != nil }
 
     /// "Raum" plus date, e.g. "Raum · 18. Dez., 14:30".
     var displayTitle: String {
@@ -271,7 +267,8 @@ extension ScanSummary {
     }
 
     var subtitle: LocalizedStringKey {
-        if let keyframes { "\(keyframes) Keyframes" } else { "unvollständig" }
+        guard let keyframes else { return "unvollständig" }
+        return isComputed ? "\(keyframes) Keyframes" : "\(keyframes) Keyframes, noch nicht berechnet"
     }
 }
 
@@ -293,7 +290,7 @@ extension ScanMode {
     var hint: LocalizedStringKey {
         switch self {
         case .component: "Bauteil in zwei bis drei Höhen umrunden, nah herangehen."
-        case .room: "Eine geschlossene Runde an den Wänden entlang, dann durch die Mitte."
+        case .room: "Langsam seitwärts an den Wänden entlang gehen, Kamera zur Raummitte und zurück, am Ende wieder am Anfang ankommen. Nicht nur auf der Stelle drehen."
         case .facade: "Parallel zur Fassade abschreiten, dann eine zweite, versetzte Bahn. Tiefe zählt nur bis etwa 5 m."
         }
     }

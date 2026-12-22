@@ -15,15 +15,7 @@ usage:
   livesplat-bench viewer [--splats 1000000] [--file <splats.ply|.spz>]
   livesplat-bench instant [--dataset <scan-dir>] [--frames 120] [--holdout-every 8]
                           [--sigma 0.65] [--opacity 0.95] [--min-tile 2] [--lift 0] [--out <file.ply>] [--preview <file.png>]
-  livesplat-bench train [--dataset <scan-dir>] [--frames 120] [--steps 1000] [--seconds <s>] [--eval-every 100]
-                        [--eval-views <n>] [--patches 16] [--patch-size 64] [--flatness 0] [--threads <n>]
-                        [--compare full] [--color-passes 0] [--error-sampling 0] [--coarse-steps 0] [--coarse-factor 2]
-                        [--pose-noise <m>] [--angle-noise <deg>] [--exposure-noise <log>] [--optimize poses,exposure]
-                        [--pose-lr 0.0001] [--exposure-lr 0.001] [--correction-warmup 500]
-                        [--out <file.ply>]
-  livesplat-bench colors [--dataset <scan-dir>] [--passes 5] [--omega 1] [--adam-lr 0.025] [--eval-views <n>]
   livesplat-bench chunks [--size 1]
-  livesplat-bench live [--rate 4] [--shares 0.4] [--threads 2] [--colors 0,1]
   livesplat-bench pick [--picks 200] [--padding <n>]
   livesplat-bench align --dataset <scan-dir>
   livesplat-bench refine --dataset <scan-dir> [--seconds 300 | --steps <n>] [--width 960] [--splats <n>] [--align 0]
@@ -36,13 +28,8 @@ selftest  synthetic dataset, checks the pipeline end to end
 inspect   checks a scan from the capture app (completeness, spacing, blur)
 overlay   LiDAR depth over the color image of one keyframe (registration check)
 viewer    CPU reference times of the viewer: loading, projection, radix sort, tiles
-instant   instant splats (M3): time to first splats, time per keyframe, held-out PSNR;
+instant   start splats (M3): time per keyframe, held-out PSNR before any training;
           synthetic room without --dataset, a capture app scan with it (macOS)
-train     trainer (M4) from the instant splats: held-out PSNR/SSIM against steps and time;
-          --patches 0 trains on one full image per step, --compare full adds that run
-colors    color solver (T3, M5) against Adam on the base color, geometry fixed
-live      live training during a simulated scan (M6): keyframes at --rate per second,
-          training with each share of the time in --shares (comma separated), against none
 pick      measuring tool (M8): surface hits on the synthetic room against the true distance;
           --padding adds n splats behind the walls for timing at scene size
 align     camera poses from image features and LiDAR depth (E63), written to the scan's transforms.json
@@ -173,7 +160,7 @@ do {
 
     case "instant":
         let count = Int(options["frames"] ?? "")
-        var frames: [InstantBench.Frame]
+        let frames: [InstantBench.Frame]
         let source: String
         if let path = options["dataset"] {
             frames = try InstantBench.loadScan(directory(path), limit: count, maxWidth: 480)
@@ -184,90 +171,6 @@ do {
             let exact = SyntheticRoom.frames(count: count ?? 120, cabinet: mixed || options["cabinet"] == "1")
             frames = mixed ? SyntheticRoom.mixEdges(exact) : exact
             source = "synthetischer Raum (\(frames.count) Bilder\(mixed ? ", Schrank, LiDAR-Kanten gemischt" : options["cabinet"] == "1" ? ", Schrank" : ""))"
-        }
-        // --drift <mm>: ARKit-like drift per keyframe on the synthetic room (plus 0.05° yaw per mm).
-        let truthPoses = frames.map(\.pose)
-        if let mm = options["drift"].flatMap(Float.init), mm > 0 {
-            var drift = Pose.identity
-            for i in frames.indices.dropFirst() {
-                drift = Pose(axis: [0, 1, 0], angle: 0.05 * mm * .pi / 180, translation: [mm * 0.001, 0, mm * 0.0005]) * drift
-                frames[i].pose = drift * frames[i].pose
-            }
-        }
-        // --refine-poses 1: loop closure on the LiDAR depth before setting splats (E61).
-        var poseParameters = PoseRefiner.Parameters()
-        if let v = options["odo-cm"].flatMap(Float.init) { poseParameters.odometrySigma.meters = v / 100 }
-        if let v = options["odo-deg"].flatMap(Float.init) { poseParameters.odometrySigma.radians = v * .pi / 180 }
-        if let v = options["loop-gate"].flatMap(Float.init) { poseParameters.outlierGate = v }
-        if let v = options["robust"].flatMap(Float.init) { poseParameters.robustScale = v > 0 ? v : nil }
-        let poseInputs = frames.map {
-            PoseRefiner.Input(depth: $0.depth, confidence: $0.confidence, intrinsics: $0.intrinsics, cameraToWorld: $0.pose)
-        }
-        if options["pose-sweep"] == "1" {
-            // Settings side by side, judged by the pose check (depth agreement of revisits and neighbors).
-            print("| Nachbar σ | Gate | robust | Schleifen | verworfen | Nachbarn Median / Max | Wiederbesuche Median / Max | über 3 cm |")
-            print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
-            for (cm, deg) in [(Float(0.5), Float(0.17)), (1, 0.5), (2, 1)] {
-                for gate in [Float(3), 5, 10] {
-                    for robust in [Float(0), 2] {
-                        var q = poseParameters
-                        q.odometrySigma = (cm / 100, deg * .pi / 180)
-                        q.outlierGate = gate
-                        q.robustScale = robust > 0 ? robust : nil
-                        let r = PoseRefiner(parameters: q).refine(poseInputs)
-                        var moved = frames
-                        for i in moved.indices { moved[i].pose = r.poses[i] }
-                        let check = PoseConsistency.check(moved)
-                        func med(_ a: [Float]) -> Float { a.isEmpty ? 0 : a.sorted()[a.count / 2] }
-                        let c = check.consecutive.map(\.median), v = check.revisits.map(\.median)
-                        print(String(format: "| %.1f cm / %.2f° | %.0f | %@ | %d | %d | %.1f / %.1f cm | %.1f / %.1f cm | %d von %d |",
-                                     cm, deg, gate, robust > 0 ? "an" : "aus", r.loops.count, r.rejected,
-                                     med(c) * 100, (c.max() ?? 0) * 100, med(v) * 100, (v.max() ?? 0) * 100,
-                                     v.filter { $0 > 0.03 }.count, v.count))
-                    }
-                }
-            }
-            print("")
-        }
-        if options["pose-sweep"] == "2" {
-            // Fewer settings, judged by held-out PSNR of the instant splats (independent of the loops themselves).
-            print("| Einstellung | Schleifen | verworfen | Wiederbesuche Median / Max | PSNR | Freiraum gesenkt |")
-            print("| --- | ---: | ---: | ---: | ---: | ---: |")
-            let settings: [(String, Float, Float, Float, Float)?] = [nil, ("0,5 cm / 0,17°, Gate 3, robust", 0.5, 0.17, 3, 2),
-                ("0,5 cm / 0,17°, Gate 10, robust", 0.5, 0.17, 10, 2), ("1 cm / 0,5°, Gate 5, robust", 1, 0.5, 5, 2),
-                ("1 cm / 0,5°, Gate 10, robust", 1, 0.5, 10, 2), ("2 cm / 1°, Gate 3, ohne", 2, 1, 3, 0)]
-            for setting in settings {
-                var moved = frames
-                var loops = "–", rejected = "–"
-                if let (_, cm, deg, gate, robust) = setting {
-                    var q = poseParameters
-                    q.odometrySigma = (cm / 100, deg * .pi / 180)
-                    q.outlierGate = gate
-                    q.robustScale = robust > 0 ? robust : nil
-                    let r = PoseRefiner(parameters: q).refine(poseInputs)
-                    for i in moved.indices { moved[i].pose = r.poses[i] }
-                    loops = "\(r.loops.count)"
-                    rejected = "\(r.rejected)"
-                }
-                let v = PoseConsistency.check(moved).revisits.map(\.median).sorted()
-                let (res, _) = InstantBench.run(frames: moved, source: "", holdoutEvery: holdoutEvery,
-                                                edgeFilter: options["edge-filter"] == "0" ? nil : DepthEdgeFilter())
-                print(String(format: "| %@ | %@ | %@ | %.1f / %.1f cm | %.2f dB | %d |", setting?.0 ?? "ARKit, ohne Korrektur", loops, rejected,
-                             (v.isEmpty ? 0 : v[v.count / 2]) * 100, (v.last ?? 0) * 100, res.psnr ?? 0, res.carved))
-            }
-            print("")
-        }
-        if options["refine-poses"] == "1" {
-            let refined = PoseRefiner(parameters: poseParameters).refine(poseInputs)
-            func meanError(_ poses: [Pose]) -> Float { zip(poses, truthPoses).map { $0.distance(to: $1) }.reduce(0, +) / Float(poses.count) }
-            let before = meanError(frames.map(\.pose))
-            for i in frames.indices { frames[i].pose = refined.poses[i] }
-            print(String(format: "Posen-Korrektur: %d von %d Schleifen angenommen, %d verworfen, Kamera verschoben max %.1f cm / Median %.1f cm, %.1f s",
-                         refined.loops.count, refined.candidates, refined.rejected, refined.maxShift * 100, refined.medianShift * 100, refined.seconds))
-            if options["dataset"] == nil {
-                print(String(format: "Posenfehler gegen Wahrheit: vorher %.2f cm, nachher %.2f cm", before * 100, meanError(frames.map(\.pose)) * 100))
-            }
-            print("")
         }
         // Edge filter on by default, as in the app (E59); --edge-filter 0 turns it off.
         var edgeParameters = DepthEdgeFilter.Parameters()
@@ -321,95 +224,6 @@ do {
             }
             try PNGEncoder.rgb8(width: color.width * 2 + 8, height: color.height, pixels: pixels).write(to: URL(fileURLWithPath: preview))
             print("written: \(preview)")
-        }
-
-    case "train":
-        let count = Int(options["frames"] ?? "")
-        // Working width of instant splats and training (E60), and the width
-        // the held-out views are judged at (default: the working width).
-        let width = Int(options["width"] ?? "") ?? 480
-        let evalWidth = Int(options["eval-width"] ?? "") ?? width
-        let truth: [InstantBench.Frame]
-        if let path = options["dataset"] {
-            truth = try InstantBench.loadScan(directory(path), limit: count, maxWidth: max(width, evalWidth))
-        } else {
-            let w = max(width, evalWidth)
-            truth = SyntheticRoom.frames(count: count ?? 120, colorWidth: w, colorHeight: w * 3 / 4)
-        }
-        var noise = TrainBench.Noise()
-        if let v = options["pose-noise"].flatMap(Float.init) { noise.translation = v }
-        if let v = options["angle-noise"].flatMap(Float.init) { noise.angleDegrees = v }
-        if let v = options["exposure-noise"].flatMap(Float.init) { noise.exposure = v }
-        let frames = TrainBench.perturb(truth, holdoutEvery: holdoutEvery, noise: noise)
-        var instantParameters = InstantSplatter.Parameters()
-        if let v = options["max-tile"].flatMap(Int.init) { instantParameters.maxTile = v }
-        if let v = options["min-tile"].flatMap(Int.init) { instantParameters.minTile = v }
-        var (instant, start) = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery, workingWidth: width,
-                                                parameters: instantParameters, edgeFilter: DepthEdgeFilter())
-        var views = TrainBench.views(frames: frames, holdoutEvery: holdoutEvery, workingWidth: width)
-        if evalWidth != width {
-            views.heldOut = TrainBench.views(frames: frames, holdoutEvery: holdoutEvery, workingWidth: evalWidth).heldOut
-            instant.psnr = TrainBench.evaluate(start, on: views.heldOut).psnr
-        }
-        print(String(format: "Start: %d Instant-Splats, %.2f dB (Arbeitsbreite %d px, Bewertung %d px)",
-                     start.count, instant.psnr ?? 0, width, evalWidth))
-        if let passes = options["color-passes"].flatMap(Int.init), passes > 0 {
-            var p = ColorSolver.Parameters()
-            p.passes = passes
-            let begin = ContinuousClock.now
-            ColorSolver.solve(&start, views: views.training, parameters: p)
-            let seconds = InstantBench.milliseconds(begin.duration(to: .now)) / 1000
-            instant.psnr = TrainBench.evaluate(start, on: views.heldOut).psnr
-            print(String(format: "Farb-Löser: %d Durchgänge, %.1f s, danach %.2f dB", passes, seconds, instant.psnr ?? 0))
-        }
-        var parameters = SplatTrainer.Parameters()
-        if let v = options["patches"].flatMap(Int.init) { parameters.patchesPerStep = v }
-        if let v = options["patch-size"].flatMap(Int.init) { parameters.patchSize = v }
-        if let v = options["flatness"].flatMap(Float.init) { parameters.flatness = v }
-        if let v = options["error-sampling"].flatMap(Float.init) { parameters.errorSampling = v }
-        if let v = options["coarse-steps"].flatMap(Int.init) { parameters.coarseSteps = v }
-        if let v = options["coarse-factor"].flatMap(Int.init) { parameters.coarseFactor = v }
-        if let v = options["optimize"] {
-            parameters.optimizePoses = v.contains("poses")
-            parameters.optimizeExposure = v.contains("exposure")
-        }
-        if let v = options["pose-lr"].flatMap(Float.init) { parameters.poseRotation = v; parameters.poseTranslation = v }
-        if let v = options["exposure-lr"].flatMap(Float.init) { parameters.exposure = v }
-        if let v = options["correction-warmup"].flatMap(Int.init) { parameters.correctionWarmup = v }
-        if let v = options["threads"].flatMap(Int.init) { parameters.threads = v }
-        if let v = options["luma"].flatMap(Float.init) { parameters.lumaWeight = v }
-        if let v = options["densify-every"].flatMap(Int.init) { parameters.densifyEvery = v }
-        if let v = options["densify-error"].flatMap(Float.init) { parameters.densifyError = v }
-        if let v = options["densify-max"].flatMap(Int.init) { parameters.densifyMax = v }
-        if let v = options["freeze-after"].flatMap(Int.init) { parameters.freezeAfter = v }
-        if let v = options["freeze-ratio"].flatMap(Float.init) { parameters.freezeRatio = v }
-        let steps = Int(options["steps"] ?? "") ?? 1000
-        let seconds = Double(options["seconds"] ?? "") ?? .infinity
-        let evalEvery = Int(options["eval-every"] ?? "") ?? 100
-        let evalViews = options["eval-views"].flatMap(Int.init)
-        var runs: [(String, SplatTrainer.Parameters)] = [(parameters.patchesPerStep == 0 ? "Vollbilder" : "Kachel-Batches (T5)", parameters)]
-        if options["compare"] == "full" && parameters.patchesPerStep > 0 {
-            var full = parameters
-            full.patchesPerStep = 0
-            runs.append(("Vollbilder (3DGS)", full))
-        }
-        var results: [TrainBench.Result] = []
-        for (label, p) in runs {
-            let r = TrainBench.run(start: start, views: views, parameters: p, label: label, steps: steps,
-                                   seconds: seconds, evalEvery: evalEvery, evalViews: evalViews)
-            results.append(r)
-            print(TrainBench.markdown([r], platform: BenchReport.currentPlatform()))
-            if !noise.isZero {
-                let before = TrainBench.poseError(views: views.training, corrections: nil, truth: truth, holdoutEvery: holdoutEvery)
-                let after = TrainBench.poseError(views: views.training, corrections: r.corrections, truth: truth, holdoutEvery: holdoutEvery)
-                print(String(format: "Posenfehler Training: vorher %.2f cm / %.3f°, nachher %.2f cm / %.3f°",
-                             before.centimeters, before.degrees, after.centimeters, after.degrees))
-            }
-            print("")
-        }
-        if let out = options["out"] {
-            try GaussianPLY.write(results[0].cloud).write(to: URL(fileURLWithPath: out))
-            print("written: \(out)")
         }
 
     case "align":
@@ -488,33 +302,6 @@ do {
             try SceneBench.sheet([trained], frames: picks, reconstructor: reconstructor, width: 960).write(to: URL(fileURLWithPath: preview))
             print("written: \(preview) (Foto oben, Splats unten)")
         }
-
-    case "colors":
-        let count = Int(options["frames"] ?? "")
-        let frames = try options["dataset"].map { try InstantBench.loadScan(directory($0), limit: count, maxWidth: 480) }
-            ?? SyntheticRoom.frames(count: count ?? 120)
-        let (_, start) = InstantBench.run(frames: frames, source: "", holdoutEvery: holdoutEvery)
-        let views = TrainBench.views(frames: frames, holdoutEvery: holdoutEvery)
-        let rows = TrainBench.colorComparison(
-            start: start, views: views, passes: Int(options["passes"] ?? "") ?? 5,
-            omega: Float(options["omega"] ?? "") ?? 1, adamLearningRate: Float(options["adam-lr"] ?? "") ?? 0.025,
-            evalViews: options["eval-views"].flatMap(Int.init))
-        print(TrainBench.colorMarkdown(rows, platform: BenchReport.currentPlatform()))
-
-    case "live":
-        let frames = SyntheticRoom.frames(count: 120)
-        let rate = Double(options["rate"] ?? "") ?? 4
-        let threads = Int(options["threads"] ?? "") ?? 2
-        let shares = (options["shares"] ?? "0.4").split(separator: ",").compactMap { Float($0) }
-        let colorPasses = (options["colors"] ?? "0").split(separator: ",").compactMap { Int($0) }
-        var rows: [LiveBench.Row] = []
-        for passes in colorPasses {
-            rows.append(LiveBench.run(frames: frames, holdoutEvery: holdoutEvery, rate: rate, share: nil, threads: threads, colorPasses: passes))
-            for share in shares {
-                rows.append(LiveBench.run(frames: frames, holdoutEvery: holdoutEvery, rate: rate, share: share, threads: threads, colorPasses: passes))
-            }
-        }
-        print(LiveBench.markdown(rows, rate: rate, platform: BenchReport.currentPlatform()))
 
     case "chunks":
         // R3: share of splats the viewer still projects and sorts after chunk

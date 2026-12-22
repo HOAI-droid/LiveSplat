@@ -14,3 +14,23 @@ func chunks(_ count: Int, parts: Int = max(1, ProcessInfo.processInfo.activeProc
     let n = max(1, min(parts, count))
     return (0..<n).map { (count * $0 / n)..<(count * ($0 + 1) / n) }
 }
+
+/// One slot per parallel job; each index is written by exactly one job.
+final class Slots<T>: @unchecked Sendable {
+    private let base: UnsafeMutablePointer<T?>
+    let count: Int
+    init(count: Int) {
+        self.count = count
+        base = .allocate(capacity: count)
+        base.initialize(repeating: nil, count: count)
+    }
+    deinit {
+        base.deinitialize(count: count)
+        base.deallocate()
+    }
+    subscript(i: Int) -> T? {
+        get { base[i] }
+        set { base[i] = newValue }
+    }
+    var values: [T?] { (0..<count).map { base[$0] } }
+}

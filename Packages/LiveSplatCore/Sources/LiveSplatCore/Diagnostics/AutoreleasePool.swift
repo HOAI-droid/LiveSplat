@@ -11,3 +11,8 @@ func drainingPool<Result>(_ body: () throws -> Result) rethrows -> Result {
     return try body()
     #endif
 }
+
+/// Duration in seconds.
+func elapsed(_ d: Duration) -> Double {
+    Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
+}

@@ -173,7 +173,7 @@ struct ScanCard: View {
     let title: String
     let subtitle: LocalizedStringKey
     let preview: URL?
-    /// Optional SF Symbol in the corner, e.g. for refined scans.
+    /// Optional SF Symbol in the corner, e.g. for computed scans.
     var badge: String? = nil
 
     @State private var thumbnail: UIImage?
@@ -198,7 +198,7 @@ struct ScanCard: View {
                             .padding(6)
                             .glassEffect(.regular, in: .circle)
                             .padding(6)
-                            .accessibilityLabel("Verfeinert")
+                            .accessibilityLabel("Berechnet")
                     }
                 }
             VStack(alignment: .leading, spacing: 1) {

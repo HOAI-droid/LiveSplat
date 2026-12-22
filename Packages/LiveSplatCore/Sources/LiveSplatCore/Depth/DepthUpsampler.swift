@@ -141,7 +141,7 @@ public struct DepthUpsampler: Sendable {
         /// Depths beyond this are dropped (scan mode limit).
         public var maxDepth: Float = .infinity
 
-        public init() {}
+        public init(maxDepth: Float = .infinity) { self.maxDepth = maxDepth }
     }
 
     public var parameters: Parameters

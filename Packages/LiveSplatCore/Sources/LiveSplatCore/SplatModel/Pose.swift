@@ -162,3 +162,14 @@ public extension CameraIntrinsics {
     }
 }
 #endif
+
+public extension Pose {
+    /// Clockwise quarter turns that show an image of this camera upright. The
+    /// sensor image is landscape however the phone was held; in portrait the
+    /// camera's x axis points to the ground.
+    var uprightQuarterTurns: Int {
+        let right = c0.y, up = c1.y
+        if abs(right) > abs(up) { return right < 0 ? 1 : 3 }
+        return up < 0 ? 2 : 0
+    }
+}

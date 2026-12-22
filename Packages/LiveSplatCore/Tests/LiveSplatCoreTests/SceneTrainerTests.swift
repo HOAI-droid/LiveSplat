@@ -9,25 +9,30 @@ import Testing
 @Suite struct SceneTrainerTests {
     static let device = MTLCreateSystemDefaultDevice()
 
-    private func scene(degree: Int = 0) -> (GaussianCloud, [TrainingView]) {
+    struct Photo {
+        var image: ColorImage
+        var camera: RenderCamera
+    }
+
+    private func scene(degree: Int = 0) -> (GaussianCloud, [Photo]) {
         var cloud = randomCloud(300, degree: degree, seed: 21)
         for i in 0..<cloud.count {
             cloud.positions[i * 3 + 2] *= 0.3
             cloud.logitOpacities[i] = min(cloud.logitOpacities[i], 2)
         }
-        SplatTrainer.normalizeRotations(&cloud)
+        cloud.normalizeRotations()
         let k = CameraIntrinsics(fx: 50, fy: 50, cx: 40, cy: 30, width: 80, height: 60)
-        let views = (0..<3).map { v -> TrainingView in
+        let views = (0..<3).map { v -> Photo in
             let camera = RenderCamera(pose: Pose.lookAt(eye: [Float(v) - 1, 0.3, 9], target: .zero), intrinsics: k)
             var rng = SplitMix(seed: UInt64(v) + 5)
             // The GPU stores photos in 8 bits.
             let image = ColorImage(width: 80, height: 60, rgb: (0..<(80 * 60 * 3)).map { _ in (rng.uniform(0, 1) * 255).rounded() / 255 })
-            return TrainingView(image: image, camera: camera)
+            return Photo(image: image, camera: camera)
         }
         return (cloud, views)
     }
 
-    private func trainer(_ cloud: GaussianCloud, _ views: [TrainingView], _ change: (inout SceneTrainer.Parameters) -> Void = { _ in }) throws -> SceneTrainer {
+    private func trainer(_ cloud: GaussianCloud, _ views: [Photo], _ change: (inout SceneTrainer.Parameters) -> Void = { _ in }) throws -> SceneTrainer {
         var p = SceneTrainer.Parameters()
         p.coarseUntil = 0
         p.depthWeight = 0
@@ -54,10 +59,7 @@ import Testing
         let (cloud, views) = scene()
         let gpu = try trainer(cloud, views) { $0.shDegree = 0 }
         let g = try gpu.gradients(view: 2, fraction: 0.5).splats
-        var p = SplatTrainer.Parameters()
-        p.threads = 1
-        p.errorSampling = 0
-        let c = SplatTrainer.gradients(cloud: cloud, views: views, batch: [(2, [.full(views[2].camera.intrinsics)])], parameters: p).gradients
+        let c = ReferenceGradient.evaluate(cloud, camera: views[2].camera, photo: views[2].image, ssimWeight: 0.2).gradients
         let s = gpu.floatsPerSplat
         func column(_ from: Int, _ n: Int) -> [Float] { (0..<cloud.count).flatMap { i in (0..<n).map { g[i * s + from + $0] / SceneTrainer.lossScale } } }
         for (name, a, b) in [("position", column(0, 3), c.positions), ("scale", column(3, 3), c.logScales), ("rotation", column(6, 4), c.rotations),
@@ -111,9 +113,9 @@ import Testing
     @Test(.enabled(if: device != nil)) func trainingLowersTheError() throws {
         // Photos rendered from a target cloud, start with shifted colors.
         let (target, base) = scene()
-        let views = base.map { v -> TrainingView in
+        let views = base.map { v -> Photo in
             let p = CPURasterizer.render(target, camera: v.camera).pixels
-            return TrainingView(image: ColorImage(width: 80, height: 60, rgb: p.map { min(max($0, 0), 1) }), camera: v.camera)
+            return Photo(image: ColorImage(width: 80, height: 60, rgb: p.map { min(max($0, 0), 1) }), camera: v.camera)
         }
         var start = target
         for i in start.shDC.indices { start.shDC[i] += i % 2 == 0 ? 0.8 : -0.8 }
@@ -144,7 +146,7 @@ import Testing
         p.depthWeight = 1
         p.depthWeightFinal = 1
         // Two millimeters per step; a single camera has next to no extent.
-        p.positionInitial = 0.002 / SplatTrainer.sceneExtent(cameras: [camera])
+        p.positionInitial = 0.002 / SceneTrainer.sceneExtent(cameras: [camera])
         p.positionFinal = p.positionInitial
         p.optimizePoses = false
         p.densifyEvery = .max
@@ -159,9 +161,9 @@ import Testing
     @Test(.enabled(if: device != nil)) func exposureIsRecovered() throws {
         let (cloud, base) = scene()
         // The middle photo is 20 % darker than the scene.
-        let views = base.enumerated().map { n, v -> TrainingView in
+        let views = base.enumerated().map { n, v -> Photo in
             let p = CPURasterizer.render(cloud, camera: v.camera).pixels, gain: Float = n == 1 ? 0.8 : 1
-            return TrainingView(image: ColorImage(width: 80, height: 60, rgb: p.map { min(max($0 * gain, 0), 1) }), camera: v.camera)
+            return Photo(image: ColorImage(width: 80, height: 60, rgb: p.map { min(max($0 * gain, 0), 1) }), camera: v.camera)
         }
         let gpu = try trainer(cloud, views) { $0.optimizePoses = false }
         for i in 0..<60 { try gpu.trainStep(fraction: Double(i) / 60) }

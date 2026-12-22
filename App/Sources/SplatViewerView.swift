@@ -1,4 +1,5 @@
-// Viewer for splat files (M2). STATUS: untested on a device so far.
+// Viewer for splat files. Scans of rooms and facades open from inside, at one
+// of the recorded camera positions; objects and imported files from outside.
 import LiveSplatCore
 import MetalKit
 import SwiftUI
@@ -18,9 +19,11 @@ struct SplatViewerView: View {
     @State private var cloud: GaussianCloud?
     @State private var errorMessage: String?
     @State private var orbit = OrbitCamera(target: .zero, distance: 2)
-    @State private var dragStart: OrbitCamera?
-    @State private var zoomStart: OrbitCamera?
-    @State private var initialOrbit = OrbitCamera(target: .zero, distance: 2)
+    /// Start views from inside (scans with camera poses only) and outside.
+    @State private var insideStart: OrbitCamera?
+    @State private var outsideStart = OrbitCamera(target: .zero, distance: 2)
+    /// One finger looks around from where the camera stands instead of circling the scene.
+    @State private var inside = false
     @State private var renderer: MetalSplatRenderer?
     /// Bumped after every upload, so the paused view draws once more (R5).
     @State private var renderVersion = 0
@@ -46,12 +49,9 @@ struct SplatViewerView: View {
             Color.black.ignoresSafeArea()
             if let renderer, cloud != nil {
                 GeometryReader { geometry in
-                    MetalSplatView(renderer: renderer, orbit: orbit, version: renderVersion, upscale: upscale)
-                        .gesture(orbitGesture.simultaneously(with: zoomGesture))
-                        .onTapGesture(count: 2) { withAnimation { orbit = initialOrbit } }
-                        .onTapGesture { location in
-                            if measuring { pick(at: location, size: geometry.size) }
-                        }
+                    MetalSplatView(renderer: renderer, orbit: $orbit, version: renderVersion, upscale: upscale, inside: inside,
+                                   onTap: { if measuring { pick(at: $0, size: geometry.size) } },
+                                   onDoubleTap: resetView)
                         .overlay {
                             if measuring || !measurements.segments.isEmpty {
                                 MeasureOverlay(set: measurements, pending: pendingPoint, orbit: orbit, size: geometry.size)
@@ -79,9 +79,14 @@ struct SplatViewerView: View {
                                 if cutting { measuring = false }
                             }
                         }
-                        GlassIconButton(symbol: "scope", label: "Ansicht zurücksetzen") {
-                            withAnimation { orbit = initialOrbit }
+                        if insideStart != nil {
+                            GlassIconButton(symbol: inside ? "rotate.3d" : "figure.stand",
+                                            label: inside ? "Von außen ansehen" : "Im Raum umsehen") {
+                                inside.toggle()
+                                resetView()
+                            }
                         }
+                        GlassIconButton(symbol: "scope", label: "Ansicht zurücksetzen") { resetView() }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -128,48 +133,28 @@ struct SplatViewerView: View {
         .onChange(of: notes) { saveNotes() }
     }
 
-    private var orbitGesture: some Gesture {
-        DragGesture(minimumDistance: 4)
-            .onChanged { value in
-                let start = dragStart ?? orbit
-                if dragStart == nil { dragStart = orbit }
-                var next = start
-                // A full drag across 300 pt turns by about 180°.
-                next.orbit(deltaYaw: -Float(value.translation.width) / 300 * .pi,
-                           deltaPitch: Float(value.translation.height) / 300 * .pi)
-                orbit = next
-            }
-            .onEnded { _ in dragStart = nil }
-    }
-
-    private var zoomGesture: some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                let start = zoomStart ?? orbit
-                if zoomStart == nil { zoomStart = orbit }
-                var next = orbit
-                next.distance = start.distance
-                next.zoom(factor: Float(value.magnification))
-                orbit = next
-            }
-            .onEnded { _ in zoomStart = nil }
-    }
-
     private func load() async {
         let source = self.source
         do {
-            let (loaded, prepared) = try await Task.detached(priority: .userInitiated) {
+            let (loaded, prepared, start) = try await Task.detached(priority: .userInitiated) {
                 let scoped = source.securityScoped && source.url.startAccessingSecurityScopedResource()
                 defer { if scoped { source.url.stopAccessingSecurityScopedResource() } }
                 let cloud = try SplatFile.load(contentsOf: source.url)
-                return (cloud, PreparedSplats(cloud))
+                let root = source.url.deletingLastPathComponent()
+                var start: OrbitCamera?
+                if !source.securityScoped, ScanDatasetReader.mode(root: root).map({ $0 != .component }) == true,
+                   let frames = try? ScanDatasetReader.frames(root: root) {
+                    start = OrbitCamera.start(in: cloud, cameras: frames.map(\.cameraToWorld))
+                }
+                return (cloud, PreparedSplats(cloud), start)
             }.value
             let renderer = try MetalSplatRenderer()
             try renderer.load(prepared)
-            let framing = OrbitCamera.framing(loaded)
             self.renderer = renderer
-            self.initialOrbit = framing
-            self.orbit = framing
+            insideStart = start
+            outsideStart = OrbitCamera.framing(loaded)
+            inside = start != nil
+            resetView()
             self.cloud = loaded
             self.shown = loaded
             self.sceneBox = ClipBox.around(loaded)
@@ -180,6 +165,12 @@ struct SplatViewerView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+extension SplatViewerView {
+    private func resetView() {
+        orbit = (inside ? insideStart : nil) ?? outsideStart
     }
 }
 
@@ -353,10 +344,10 @@ extension SplatViewerView {
         Task {
             let box = await Task.detached(priority: .userInitiated) { ClipBox.floorPlan(cloud) }.value
             notes.clip = box
-            withAnimation(.snappy) {
-                orbit.pitch = 1.5
-                orbit.target = (box.min + box.max) / 2
-            }
+            inside = false
+            orbit = outsideStart
+            orbit.pitch = 1.5
+            orbit.target = (box.min + box.max) / 2
         }
     }
 
@@ -448,12 +439,15 @@ struct FrameTimeBadge: View {
 /// (R5): a still view costs no GPU time.
 struct MetalSplatView: UIViewRepresentable {
     let renderer: MetalSplatRenderer
-    let orbit: OrbitCamera
+    @Binding var orbit: OrbitCamera
     var version = 0
     /// R4: render at two thirds of the resolution and upscale with MetalFX.
     var upscale = false
+    var inside = false
+    var onTap: (CGPoint) -> Void = { _ in }
+    var onDoubleTap: () -> Void = {}
 
-    func makeCoordinator() -> Coordinator { Coordinator(renderer: renderer) }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView(frame: .zero, device: renderer.device)
@@ -467,11 +461,13 @@ struct MetalSplatView: UIViewRepresentable {
         context.coordinator.orbit = orbit
         context.coordinator.version = version
         context.coordinator.upscale = upscale
+        context.coordinator.addGestures(to: view)
         return view
     }
 
     func updateUIView(_ view: MTKView, context: Context) {
         let coordinator = context.coordinator
+        coordinator.parent = self
         guard coordinator.orbit != orbit || coordinator.version != version || coordinator.upscale != upscale else { return }
         coordinator.orbit = orbit
         coordinator.version = version
@@ -480,7 +476,8 @@ struct MetalSplatView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, @preconcurrency MTKViewDelegate {
+    final class Coordinator: NSObject, @preconcurrency MTKViewDelegate, UIGestureRecognizerDelegate {
+        var parent: MetalSplatView
         let renderer: MetalSplatRenderer
         let queue: (any MTLCommandQueue)?
         var orbit = OrbitCamera(target: .zero, distance: 2)
@@ -488,10 +485,74 @@ struct MetalSplatView: UIViewRepresentable {
         var upscale = false
         private var upscaler: MetalFXUpscaler?
 
-        init(renderer: MetalSplatRenderer) {
-            self.renderer = renderer
-            self.queue = renderer.device.makeCommandQueue()
+        init(_ parent: MetalSplatView) {
+            self.parent = parent
+            renderer = parent.renderer
+            queue = parent.renderer.device.makeCommandQueue()
         }
+
+        // MARK: Gestures
+
+        /// One finger turns, two fingers shift, pinching walks (inside) or zooms.
+        func addGestures(to view: UIView) {
+            let turn = UIPanGestureRecognizer(target: self, action: #selector(turn(_:)))
+            turn.maximumNumberOfTouches = 1
+            let shift = UIPanGestureRecognizer(target: self, action: #selector(shift(_:)))
+            shift.minimumNumberOfTouches = 2
+            shift.maximumNumberOfTouches = 2
+            shift.delegate = self
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:)))
+            pinch.delegate = self
+            let double = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
+            double.numberOfTapsRequired = 2
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
+            tap.require(toFail: double)
+            for gesture in [turn, shift, pinch, double, tap] { view.addGestureRecognizer(gesture) }
+        }
+
+        /// Shifting and pinching belong together.
+        func gestureRecognizer(_ a: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool {
+            a.view === b.view && a.numberOfTouches >= 2 && !(b is UITapGestureRecognizer)
+        }
+
+        @objc private func turn(_ gesture: UIPanGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let d = gesture.translation(in: view)
+            gesture.setTranslation(.zero, in: view)
+            let dx = Float(d.x), dy = Float(d.y)
+            if parent.inside {
+                // The picture follows the finger, a little faster.
+                let angle = 1.4 * parent.orbit.fieldOfView / Float(max(1, view.bounds.height))
+                parent.orbit.look(deltaYaw: dx * angle, deltaPitch: -dy * angle)
+            } else {
+                // A full drag across 300 pt turns by about 180°.
+                parent.orbit.orbit(deltaYaw: -dx / 300 * .pi, deltaPitch: dy / 300 * .pi)
+            }
+        }
+
+        @objc private func shift(_ gesture: UIPanGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let d = gesture.translation(in: view)
+            gesture.setTranslation(.zero, in: view)
+            let meters = parent.orbit.metersPerPoint(height: Float(view.bounds.height))
+            parent.orbit.move(right: -Float(d.x) * meters, up: Float(d.y) * meters)
+        }
+
+        @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
+            let factor = Float(gesture.scale)
+            gesture.scale = 1
+            guard factor > 0 else { return }
+            if parent.inside {
+                parent.orbit.move(forward: log(factor) * 2)
+            } else {
+                parent.orbit.zoom(factor: factor)
+            }
+        }
+
+        @objc private func doubleTap(_ gesture: UITapGestureRecognizer) { parent.onDoubleTap() }
+        @objc private func tap(_ gesture: UITapGestureRecognizer) { parent.onTap(gesture.location(in: gesture.view)) }
+
+        // MARK: Drawing
 
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
             view.setNeedsDisplay() // rotation or resize: draw once at the new size

@@ -82,6 +82,14 @@ public struct GaussianCloud: Equatable, Sendable {
         return (lo, hi)
     }
 
+    /// Unit quaternions (the identity where one has collapsed).
+    public mutating func normalizeRotations() {
+        for i in 0..<count {
+            let q = rotation(i), n = (q * q).sum().squareRoot(), u = n > 1e-12 ? q / n : SIMD4(0, 0, 0, 1)
+            for k in 0..<4 { rotations[i * 4 + k] = u[k] }
+        }
+    }
+
     /// Checks that all arrays fit `count` and `shDegree`.
     public var isConsistent: Bool {
         positions.count == count * 3 && logScales.count == count * 3 && rotations.count == count * 4

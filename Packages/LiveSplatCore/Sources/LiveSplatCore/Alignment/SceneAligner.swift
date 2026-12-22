@@ -135,7 +135,7 @@ public struct SceneAligner: Sendable {
                       observations: tracks.reduce(0) { $0 + $1.count }, constrained: perFrame.filter { $0 >= 10 }.count,
                       pixelsBefore: medianError(frames, arkit, tracks), pixelsAfter: Float(solution.medianAfter),
                       maxShift: shifts.last!, medianShift: shifts[shifts.count / 2],
-                      seconds: PoseRefiner.seconds(began.duration(to: clock.now)))
+                      seconds: elapsed(began.duration(to: clock.now)))
     }
 
     // MARK: Pairs
@@ -174,10 +174,10 @@ public struct SceneAligner: Sendable {
             var out: [(Int, Int)] = []
             for j in (i + 1)..<max(i + 1, min(n, i + 1 + p.neighbors)) { out.append((i, j)) }
             var scored: [(Int, Float)] = []
-            let fi = PoseRefiner.forward(poses[i])
+            let fi = Self.forward(poses[i])
             for j in 0..<n where abs(j - i) > p.neighbors {
                 // Descriptors live on the surface: 60° between the views is fine.
-                guard dot(fi, PoseRefiner.forward(poses[j])) > 0.5 else { continue }
+                guard dot(fi, Self.forward(poses[j])) > 0.5 else { continue }
                 let o = min(Self.overlap(frames[i], poses[i], frames[j], views[j]), Self.overlap(frames[j], poses[j], frames[i], views[i]))
                 if o > 0.25 { scored.append((j, o)) }
             }
@@ -292,6 +292,8 @@ public struct SceneAligner: Sendable {
         guard best.count >= minimum, Double(best.count) >= 0.3 * Double(m.count) else { return [] }
         return best.map { m[$0] }
     }
+
+    private static func forward(_ p: Pose) -> SIMD3<Float> { -SIMD3(p.c2.x, p.c2.y, p.c2.z) }
 
     /// Least-squares rigid motion b = T a (Horn's quaternion method).
     static func rigid(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> Pose? {

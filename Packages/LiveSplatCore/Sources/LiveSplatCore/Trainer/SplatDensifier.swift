@@ -103,5 +103,3 @@ private func rotate(_ v: SIMD3<Float>, by q: SIMD4<Float>) -> SIMD3<Float> {
     let u = SIMD3(q.x, q.y, q.z), t = cross(u, v) * 2
     return v + t * q.w + cross(u, t)
 }
-
-extension SplitMix64: RandomNumberGenerator {}

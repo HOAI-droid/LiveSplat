@@ -40,7 +40,7 @@ public enum ZipWriter {
         files.sort { $0.path < $1.path }
         guard files.count < 0xFFFF else { throw ZipError.tooLarge("\(files.count) files") }
 
-        fm.createFile(atPath: destination.path, contents: nil)
+        _ = fm.createFile(atPath: destination.path, contents: nil)
         guard let handle = try? FileHandle(forWritingTo: destination) else { throw ZipError.cannotWrite(destination) }
         defer { try? handle.close() }
         var central = Data()

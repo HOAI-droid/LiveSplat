@@ -17,8 +17,13 @@ public struct ScanSummary: Hashable, Identifiable, Sendable {
         return parts.reversed().prefix(2).lazy.compactMap { ScanMode(rawValue: String($0)) }.first
     }
 
-    /// Middle keyframe as a preview picture; nil without images.
+    /// Picture of the finished splats, written by the app after computing.
+    public static let previewFile = "preview.jpg"
+
+    /// Picture of the result, else the middle keyframe; nil without images.
     public var previewImage: URL? {
+        let result = url.appendingPathComponent(Self.previewFile)
+        if FileManager.default.fileExists(atPath: result.path) { return result }
         let images = url.appendingPathComponent("images", isDirectory: true)
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: images.path)) ?? [])
             .filter { !$0.hasPrefix(".") }

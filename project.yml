@@ -61,7 +61,7 @@ schemes:
       targets:
         LiveSplat: all
     run:
-      config: Debug
+      config: Release # Debug computes scans many times slower
     test:
       config: Debug
     profile:

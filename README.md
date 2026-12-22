@@ -26,4 +26,5 @@ Stand 22.12.2026: Umbau auf Qualität des fertigen Modells, siehe [Roadmap](docs
 
 1. `Config/Local.xcconfig.example` nach `Config/Local.xcconfig` kopieren, Team-ID und Bundle-ID eintragen.
 2. `LiveSplat.xcodeproj` in Xcode öffnen, Schema „LiveSplat" (App Store) oder „LiveSplat Research" wählen.
-3. Tests des Kerns: `cd Packages/LiveSplatCore && swift test`, Benchmark: siehe [`Bench/README.md`](Bench/README.md).
+3. iPhone anschließen, oben als Ziel wählen, ▶ drücken. Schritt für Schritt: [`docs/IPHONE.md`](docs/IPHONE.md).
+4. Tests des Kerns: `cd Packages/LiveSplatCore && swift test`, Benchmark: siehe [`Bench/README.md`](Bench/README.md).

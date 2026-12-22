@@ -114,19 +114,130 @@ public enum SceneBench {
         return Array(frames.sorted { $0.blurPixels! < $1.blurPixels! }.prefix((frames.count + 1) / 2))
     }
 
-    /// Photos above, renders below, side by side for several keyframes.
-    public static func sheet(_ clouds: [GaussianCloud], frames: [ScanFrameInfo], reconstructor: ScanReconstructor, width: Int) throws -> Data {
+    /// Photos above, renders below, side by side for several keyframes. Only
+    /// the first `matched` clouds get the photo's exposure (not heat maps).
+    public static func sheet(_ clouds: [GaussianCloud], frames: [ScanFrameInfo], reconstructor: ScanReconstructor, width: Int,
+                             matched: Int = .max) throws -> Data {
         let first = try reconstructor.image(frames[0], width: width), w = first.width, h = first.height, rows = clouds.count + 1
         var pixels = [UInt8](repeating: 0, count: w * frames.count * h * rows * 3)
         for (n, f) in frames.enumerated() {
             let photo = try reconstructor.image(f, width: width)
             let camera = RenderCamera(pose: f.cameraToWorld, intrinsics: f.intrinsics.scaled(toWidth: w, height: h), near: 0.05)
-            for (r, panel) in ([photo.rgb] + clouds.map { exposed(CPURasterizer.render($0, camera: camera).pixels, to: photo.rgb) }).enumerated() {
+            let renders = clouds.enumerated().map { n, cloud -> [Float] in
+                let pixels = CPURasterizer.render(cloud, camera: camera).pixels
+                return n < matched ? exposed(pixels, to: photo.rgb) : pixels
+            }
+            for (r, panel) in ([photo.rgb] + renders).enumerated() {
                 for y in 0..<h {
                     for i in 0..<(w * 3) { pixels[((r * h + y) * w * frames.count + n * w) * 3 + i] = UInt8(min(max(panel[y * w * 3 + i], 0), 1) * 255) }
                 }
             }
         }
-        return try PNGEncoder.rgb8(width: w * frames.count, height: h * rows, pixels: pixels)
+        return PNGEncoder.rgb8(width: w * frames.count, height: h * rows, pixels: pixels)
+    }
+
+    // MARK: Scan quality view (E72)
+
+    /// Shares of the surface as the app shows them, and the rank correlation
+    /// with the difference on held-out photos (splats both judge).
+    public static func quality(_ cloud: GaussianCloud, frames: [ScanFrameInfo], holdout: Int, reconstructor: ScanReconstructor, preview: URL?) throws -> String {
+        let held = frames.enumerated().filter { $0.offset % holdout == holdout / 2 }.map(\.element)
+        let known = frames.enumerated().filter { $0.offset % holdout != holdout / 2 }.map(\.element)
+        let render: ScanQuality.Render = { camera in
+            let image = CPURasterizer.render(cloud, camera: camera)
+            return ColorImage(width: image.width, height: image.height, rgb: image.pixels)
+        }
+        let begin = ContinuousClock.now
+        guard let map = try ScanQuality(cloud: cloud, scan: reconstructor, frames: known, render: render) else { return "" }
+        let seconds = InstantBench.milliseconds(begin.duration(to: .now)) / 1000
+        var once = ScanQuality.Parameters()
+        once.minViews = 1
+        once.photos = 24
+        guard let truth = try ScanQuality(cloud: cloud, scan: reconstructor, frames: held, parameters: once, render: render) else { return "" }
+        let both = stride(from: 0, to: cloud.count, by: 7).filter { map.difference[$0] >= 0 && truth.difference[$0] >= 0 }
+        let a = both.map { map.difference[$0] }, b = both.map { truth.difference[$0] }
+        let order = a.indices.sorted { a[$0] < a[$1] }, fifth = max(1, order.count / 5)
+        let fifths = (0..<5).map { n -> String in
+            let part = order[min(order.count, n * fifth)..<min(order.count, (n + 1) * fifth)]
+            return String(format: "%.3f", part.reduce(0) { $0 + b[$1] } / Float(max(1, part.count)))
+        }
+        if let preview {
+            let picks = [1, 3, 5, 7].map { frames[$0 * frames.count / 8] }
+            try sheet([cloud, map.painted(cloud)], frames: picks, reconstructor: reconstructor, width: 480, matched: 1).write(to: preview)
+        }
+        return String(format: "Scan-Qualität: gut %.0f %%, mittel %.0f %%, schwach %.0f %%, kaum fotografiert %.0f %% (%.0f s); Rangkorrelation mit nie gesehenen Fotos %.2f, Abweichung dort je Fünftel ",
+                      map.good * 100, map.medium * 100, map.weak * 100, map.unseen * 100, seconds, correlation(ranks(a), ranks(b))) + fifths.joined(separator: " ")
+    }
+
+    private static func ranks(_ v: [Float]) -> [Double] {
+        var out = [Double](repeating: 0, count: v.count)
+        for (rank, i) in v.indices.sorted(by: { v[$0] < v[$1] }).enumerated() { out[i] = Double(rank) }
+        return out
+    }
+
+    private static func correlation(_ a: [Double], _ b: [Double]) -> Double {
+        let n = Double(max(1, a.count)), ma = a.reduce(0, +) / n, mb = b.reduce(0, +) / n
+        var ab = 0.0, aa = 1e-12, bb = 1e-12
+        for i in a.indices {
+            let x = a[i] - ma, y = b[i] - mb
+            ab += x * y
+            aa += x * x
+            bb += y * y
+        }
+        return ab / (aa * bb).squareRoot()
+    }
+
+    // MARK: Cutting out an object (E74)
+
+    /// ARKitScenes rooms have z up; the app's scans have y up. View-dependent color is dropped.
+    public static func leveled(_ cloud: GaussianCloud) -> GaussianCloud {
+        var out = cloud
+        out.shDegree = 0
+        out.shRest = []
+        let s = Float(0.5).squareRoot()
+        for i in 0..<cloud.count {
+            let p = cloud.position(i), q = cloud.rotation(i)
+            out.positions[i * 3 + 1] = p.z
+            out.positions[i * 3 + 2] = -p.y
+            // Quarter turn (-s, 0, 0, s) times q.
+            let turned = SIMD4(s * (q.x - q.w), s * (q.y + q.z), s * (q.z - q.y), s * (q.w + q.x))
+            for a in 0..<4 { out.rotations[i * 4 + a] = turned[a] }
+        }
+        return out
+    }
+
+    public static func cutout(_ cloud: GaussianCloud, frames: [ScanFrameInfo], around: [Float], arc: Float, preview: URL?) throws -> String {
+        guard let first = frames.first else { return "keine Fotos" }
+        var cameras = frames.map { $0.camera(width: 480, height: 480 * $0.intrinsics.height / $0.intrinsics.width) }
+        if around.count == 4 {
+            let place = SIMD3(around[0], around[1], around[2]), k = cameras[0].intrinsics
+            cameras = (0..<90).map { i in
+                // A hand-held circle: height and aim sway.
+                let a = Float(i) / 90 * arc * .pi / 180, h: Float = 0.45 + 0.35 * sin(3 * a)
+                let eye = place + SIMD3(cos(a), h, sin(a)) * around[3]
+                let sway = SIMD3<Float>(sin(5 * a), 0.7 * cos(7 * a), cos(4 * a)) * 0.12 * around[3]
+                return RenderCamera(pose: .lookAt(eye: eye, target: place + sway), intrinsics: k, near: 0.05)
+            }
+        }
+        let begin = ContinuousClock.now
+        let found = ObjectProposal.find(in: cloud, cameras: cameras)
+        let ms = InstantBench.milliseconds(begin.duration(to: .now))
+        guard let found else { return String(format: "%@: kein Objekt gefunden (%.0f ms)", first.imagePath, ms) }
+        let own = cloud.clipped(to: found.box), lo = found.box.min, size = found.box.max - lo
+        if let preview {
+            let picks = [0, 1, 2, 3].map { cameras[$0 * cameras.count / 4] }, w = picks[0].intrinsics.width, h = picks[0].intrinsics.height
+            var pixels = [UInt8](repeating: 0, count: w * h * 4 * 3 * 3)
+            for (r, shown) in [cloud, cloud.marked(SplatCut(.box(found.box))), own].enumerated() {
+                for (n, camera) in picks.enumerated() {
+                    let image = CPURasterizer.render(shown, camera: camera).pixels
+                    for y in 0..<h {
+                        for i in 0..<(w * 3) { pixels[((r * h + y) * w * 4 + n * w) * 3 + i] = UInt8(min(max(image[y * w * 3 + i], 0), 1) * 255) }
+                    }
+                }
+            }
+            try PNGEncoder.rgb8(width: w * 4, height: h * 3, pixels: pixels).write(to: preview)
+        }
+        return String(format: "Objekt %.2f x %.2f x %.2f m ab (%.2f, %.2f, %.2f), Unterlage %@, %d von %d Splats (%.0f ms)",
+                      size.x, size.y, size.z, lo.x, lo.y, lo.z, found.support.map { String(format: "bei %.2f m", $0) } ?? "keine", own.count, cloud.count, ms)
     }
 }

@@ -81,8 +81,19 @@ public struct ViewerNotes: Codable, Equatable, Sendable {
     public var clip: ClipBox?
     /// Horizontal normal of the wall chosen as axis for exports (nil = automatic).
     public var wallNormal: SIMD3<Float>?
+    /// What was cut away with the shapes, in order (E74).
+    public var cuts: [SplatCut] = []
 
     public init() {}
+
+    /// Tolerates files from before a property existed.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        views = try c.decodeIfPresent([SavedView].self, forKey: .views) ?? []
+        clip = try c.decodeIfPresent(ClipBox.self, forKey: .clip)
+        wallNormal = try c.decodeIfPresent(SIMD3<Float>.self, forKey: .wallNormal)
+        cuts = try c.decodeIfPresent([SplatCut].self, forKey: .cuts) ?? []
+    }
 
     /// "Ansicht 3" for the next unnamed view.
     public func nextName(prefix: String) -> String {

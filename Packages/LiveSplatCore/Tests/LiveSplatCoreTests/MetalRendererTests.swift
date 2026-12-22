@@ -64,5 +64,32 @@ import Testing
         let changed = zip(all, culled).filter { abs($0 - $1) > 1.5 / 255 }.count
         #expect(changed == 0, "\(changed) values differ with chunk culling")
     }
+
+    /// Pictures from a photo's place (E72) match the CPU reference.
+    @Test(.enabled(if: device != nil)) func snapshotsMatchTheCPU() throws {
+        let cloud = SplatChunksTests.room(3000)
+        let camera = OrbitCamera(target: SIMD3(0.5, 1.2, -0.3), distance: 0.5, yaw: 1.2, pitch: 0.2).renderCamera(width: 160, height: 120)
+        let image = try SplatSnapshots(cloud, device: Self.device).image(camera)
+        let reference = CPURasterizer.render(cloud, camera: camera).pixels.map { min(max($0, 0), 1) }
+        let mean = zip(image.rgb, reference).reduce(0) { $0 + abs($1.0 - $1.1) } / Float(reference.count)
+        #expect(mean < 0.02, "mean difference \(mean)")
+    }
+
+    /// Overdraw view (E72): the empty edge has the lowest color, the middle a higher one.
+    @Test(.enabled(if: device != nil)) func overdrawShowsLayers() throws {
+        var cloud = GaussianCloud(count: 300, shDegree: 0)
+        for i in 0..<300 {
+            for a in 0..<3 { cloud.logScales[i * 3 + a] = log(0.05) }
+            cloud.positions[i * 3 + 2] = Float(i) * 1e-4
+            cloud.logitOpacities[i] = 0
+        }
+        let renderer = try MetalSplatRenderer(device: Self.device)
+        try renderer.load(cloud)
+        renderer.overdraw = true
+        let image = try render(renderer, camera: OrbitCamera(target: .zero, distance: 1, pitch: 0).renderCamera(width: 120, height: 120))
+        func color(_ x: Int, _ y: Int) -> SIMD3<Float> { SIMD3(image[(y * 120 + x) * 3], image[(y * 120 + x) * 3 + 1], image[(y * 120 + x) * 3 + 2]) }
+        #expect(length(color(2, 2) - HeatScale.overdraw.color(1)) < 0.02)
+        #expect(length(color(60, 60) - HeatScale.overdraw.color(300)) < 0.02)
+    }
 }
 #endif

@@ -39,7 +39,10 @@ MESSEN
 
 ANSEHEN UND ZUSCHNEIDEN
 • Im Raum stehen, umsehen und hindurchgehen, oder das Modell von außen drehen
+• Laufen mit dem Daumen oder per Tipp auf den Boden
+• Objekte mit einem Tipp freistellen, oder mit Kreis, Rechteck, Quader und Zylinder zuschneiden
 • Schnittbox und Grundriss-Ansicht
+• Ansichten für Scan-Qualität und Vergleich mit den Fotos
 • Ansichten speichern
 
 EXPORTIEREN IN STANDARDFORMATEN

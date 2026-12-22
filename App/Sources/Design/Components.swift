@@ -1,3 +1,4 @@
+import LiveSplatCore
 import SwiftUI
 
 /// One of the three scan modes as a large selectable tile.
@@ -99,6 +100,72 @@ struct GlassIconButton: View {
         .buttonBorderShape(.circle)
         .tint(isOn ? .white : nil)
         .accessibilityLabel(Text(label))
+    }
+}
+
+/// Virtual stick for the left thumb: -1...1 per axis, y forward.
+struct WalkStick: View {
+    @Binding var value: SIMD2<Float>
+    private let radius: CGFloat = 52
+
+    private var knob: some View {
+        let reach = radius - 20, x = CGFloat(value.x) * reach, y = CGFloat(value.y) * reach
+        return Image(systemName: "figure.walk")
+            .font(.title3.weight(.semibold))
+            .frame(width: 48, height: 48)
+            .glassEffect(.regular, in: .circle)
+            .offset(x: x, y: -y)
+    }
+
+    var body: some View {
+        ZStack {
+            Circle().fill(Color.black.opacity(0.25))
+            knob
+        }
+        .frame(width: radius * 2, height: radius * 2)
+        .overlay { Circle().stroke(Color.white.opacity(0.35), lineWidth: 1) }
+        .contentShape(Circle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { drag in value = stick(at: drag.location) }
+                .onEnded { _ in withAnimation(.snappy) { value = .zero } }
+        )
+        .onDisappear { value = .zero }
+        .accessibilityLabel(Text("Laufen"))
+    }
+
+    /// Where the thumb is counts, not how far it moved.
+    private func stick(at location: CGPoint) -> SIMD2<Float> {
+        let x = Float((location.x - radius) / radius)
+        let y = Float((radius - location.y) / radius)
+        let size = (x * x + y * y).squareRoot()
+        return SIMD2(x, y) / max(1, size)
+    }
+}
+
+/// Color bar of a heat map with its end labels.
+struct HeatLegend: View {
+    let title: LocalizedStringKey
+    let scale: HeatScale
+    let low: LocalizedStringKey
+    let high: LocalizedStringKey
+    var note: LocalizedStringKey?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.subheadline.weight(.semibold))
+            LinearGradient(colors: scale.stops.map { Color(red: Double($0.color.x), green: Double($0.color.y), blue: Double($0.color.z)) },
+                           startPoint: .leading, endPoint: .trailing)
+                .frame(height: 10)
+                .clipShape(.capsule)
+            HStack {
+                Text(low)
+                Spacer(minLength: 8)
+                Text(high)
+            }
+            .font(.caption)
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+        }
     }
 }
 

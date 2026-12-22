@@ -77,6 +77,41 @@ public struct OrbitCamera: Equatable, Sendable, Codable {
         target += r * right + cross(r, f) * up + f * ahead
     }
 
+    // MARK: Walking (E73)
+
+    /// Walks on the level: the eye keeps its height wherever it looks.
+    public mutating func walk(right: Float, ahead: Float) {
+        target += SIMD3(cos(yaw), 0, -sin(yaw)) * right + SIMD3(-sin(yaw), 0, -cos(yaw)) * ahead
+    }
+
+    /// Meters per second for a joystick (-1...1 per axis, y forward): fine
+    /// control near the center, a brisk walk at the rim.
+    public static func walkingSpeed(_ stick: SIMD2<Float>, fastest: Float = 1.6) -> SIMD2<Float> {
+        let size = (stick * stick).sum().squareRoot()
+        guard size > 0.08 else { return .zero } // a resting thumb does not creep
+        return stick / size * fastest * min(1, size * size.squareRoot())
+    }
+
+    /// Where the eye ends up after a tap on `point`: above the floor at the
+    /// same height; short of furniture and walls, which reach up to the eye's level.
+    public func standpoint(for point: SIMD3<Float>, clearance: Float = 0.8) -> SIMD3<Float> {
+        let eye = self.eye
+        var way = point - eye
+        way.y = 0
+        let far = length(way), isFloor = point.y < eye.y - 1
+        guard far > 0.01 else { return eye }
+        return eye + way / far * max(0, isFloor ? far : far - clearance)
+    }
+
+    /// Moves smoothly towards a standpoint; true on arrival.
+    public mutating func glide(to place: SIMD3<Float>, seconds: Float) -> Bool {
+        let way = place - eye, far = length(way)
+        guard far > 0.01 else { return true }
+        let step = min(far, far * min(1, 5 * seconds) + 0.05 * seconds, 5 * seconds)
+        target += way / far * step
+        return far - step <= 0.01
+    }
+
     /// Meters at the target per point of a view `height` points high.
     public func metersPerPoint(height: Float) -> Float { 2 * distance * tan(fieldOfView / 2) / max(1, height) }
 

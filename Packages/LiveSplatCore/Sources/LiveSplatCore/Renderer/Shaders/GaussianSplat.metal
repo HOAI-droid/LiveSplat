@@ -1,4 +1,4 @@
-// Gaussian splat renderer, baseline for M2 (UNTESTED on hardware so far).
+// Gaussian splat renderer, runs on the iPhone since 22 Dec 2026.
 //
 // Pipeline per frame:
 //   1. splat_preprocess: decode the packed splat (R2, fp16 storage, fp32 math),
@@ -23,9 +23,9 @@ struct Uniforms {
 };
 
 struct SplatRecord {
-    float4 centerRadiusOpacity; // center px (x, y), radius px, opacity
-    float4 conic;               // a, b, c, unused
-    float4 color;               // rgb, unused
+    float4 centerRadiusOpacity; // center px (x, y), half length px, opacity
+    float4 conic;               // a, b, c, half width px
+    float4 color;               // rgb, angle of the long axis
 };
 
 struct SortParams {
@@ -285,4 +285,39 @@ fragment float4 splat_fragment(SplatVertexOut in [[stage_in]]) {
     float alpha = min(0.99f, in.color.a * exp(power));
     if (alpha < 1.0f / 255.0f) discard_fragment();
     return float4(in.color.rgb * alpha, alpha); // premultiplied
+}
+
+// Overdraw view (E72): counts the shaded layers per pixel (additive target),
+// then colors them on a logarithmic scale. Every fragment of a quad counts,
+// also those that end up transparent: they cost the same.
+fragment float4 splat_count(SplatVertexOut in [[stage_in]]) {
+    return float4(1.0f, 0.0f, 0.0f, 0.0f);
+}
+
+struct FullscreenOut {
+    float4 position [[position]];
+};
+
+vertex FullscreenOut fullscreen_vertex(uint vid [[vertex_id]]) {
+    FullscreenOut out;
+    out.position = float4(vid == 1u ? 3.0f : -1.0f, vid == 2u ? 3.0f : -1.0f, 0.0f, 1.0f);
+    return out;
+}
+
+// Same stops as HeatScale.overdraw: rgb and the number of layers.
+constant float4 OVERDRAW_STOPS[6] = {
+    float4(0.02f, 0.02f, 0.10f, 1.0f), float4(0.05f, 0.25f, 0.95f, 8.0f), float4(0.00f, 0.75f, 0.80f, 24.0f),
+    float4(0.20f, 0.80f, 0.25f, 64.0f), float4(0.98f, 0.80f, 0.10f, 128.0f), float4(0.90f, 0.12f, 0.10f, 256.0f)
+};
+
+fragment float4 overdraw_color(FullscreenOut in [[stage_in]], texture2d<float> counts [[texture(0)]]) {
+    float n = max(1.0f, counts.read(uint2(in.position.xy)).x);
+    float4 low = OVERDRAW_STOPS[0];
+    float3 color = low.rgb;
+    for (int i = 1; i < 6; ++i) {
+        float4 high = OVERDRAW_STOPS[i];
+        if (n >= low.w) color = mix(low.rgb, high.rgb, saturate(log2(n / low.w) / log2(high.w / low.w)));
+        low = high;
+    }
+    return float4(color, 1.0f);
 }

@@ -6,7 +6,7 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 
 - 22.12.2026: **Umbau auf Qualität des fertigen Modells (E63–E65).** Der Stand davor liegt im Branch `backup/2026-12-22-vor-umbau`. Ablauf jetzt: scannen mit Abdeckungspunkten → Berechnung startet von selbst (Posen aus Bildmerkmalen, Splats auf LiDAR-Flächen, GPU-Training mit ganzen Bildern, 2/5/15 min) → Viewer öffnet Räume von innen. Keine Splats und kein Training mehr während des Scans. Unter Linux gemessen mit ARKitScenes-Räumen, Metal-Kernels dort als C++ übersetzt; Zahlen in `Bench/README.md`.
 - Vorher fertig und weiter gültig: Aufnahme (ARKit, Keyframes, Ebenen, Nerfstudio-Export), Dateiformate (.ply, .spz v2–v4, glTF), Metal-Renderer, Export mit Ausrichtung, Messen, Schnittbox, Ansichten, Scan-Hinweise, Store-Texte. Seit 22.12.2026 auch Nachschärfen (E66), Personen ausblenden (E67), COLMAP-Export (E68), verwackelte Fotos schwächer und schwebende Splats entfernen (E69).
-- 22.12.2026: **Der Umbau läuft auf dem iPhone 16 Pro** (Xcode-Bau ohne Fehler, erster Raum mit 976 226 Splats). Danach Viewer beschleunigt (E70) und Start-Splats feiner (E71), beides noch nicht auf dem Gerät.
+- 22.12.2026: **Der Umbau läuft auf dem iPhone 16 Pro** (Xcode-Bau ohne Fehler, erster Raum mit 976 226 Splats). Danach Viewer beschleunigt (E70), Start-Splats feiner (E71), Ansichten Scan-Qualität, Foto-Vergleich und Overdraw (E72), Laufen in Räumen (E73), Zuschneiden mit Vorschlag und Grundformen (E74): alles noch nicht auf dem Gerät. Erster Objekt-Scan mit dem alten Stand: 94 741 Splats.
 - **Offen:** Viewer-Tempo nach E70 (vorher 50 bis 82 ms je Bild), Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
@@ -66,6 +66,9 @@ cd Bench && swift run -c release livesplat-bench refine --dataset <scan> --conti
 # fertiges Modell bewerten: dB, ruhige Hälfte, feine Kanten, Schleier; oder mit --preview <png> zeichnen
 cd Bench && swift run -c release livesplat-bench score --dataset <scan> --file <splats> [--eval-width 960]
 cd Bench && swift run -c release livesplat-bench inspect --dataset <scan>
+# Scan-Qualität wie im Viewer (E72) und Vorschlag zum Freistellen (E74)
+cd Bench && swift run -c release livesplat-bench quality --dataset <scan> --file <splats> [--preview <png>]
+cd Bench && swift run -c release livesplat-bench cutout --dataset <scan> --file <splats> [--preview <png>]
 # Personen suchen und Masken schreiben (macOS; refine macht das selbst, aus mit --people 0)
 cd Bench && swift run -c release livesplat-bench people --dataset <scan>
 # Scan als COLMAP-Datensatz (Ordner oder .zip)
@@ -92,9 +95,9 @@ Packages/
     Masking/         Personen in den Fotos finden und ausblenden (Vision, E67)
     Alignment/       Kameraposen aus Bildmerkmalen und LiDAR (Bündelausgleich)
     Depth/           Tiefe verdichten (GPU-Filter, Core ML)
-    SplatModel/      Datenstrukturen, kompakte Formate, Chunks
+    SplatModel/      Datenstrukturen, kompakte Formate, Chunks, Schnitte und Objekt-Vorschlag
     Trainer/         SceneTrainer mit Metal-Kernels, Verdichtung, Ablauf (ScanReconstructor), CPU-Referenz
-    Renderer/        Sortierung, Rasterizer, MetalFX
+    Renderer/        Sortierung, Rasterizer, MetalFX, Kamera, Ansichten (Scan-Qualität, Overdraw)
     Export/          ply, spz, glTF KHR, Nerfstudio, COLMAP, Kollisionsnetz
     Models/          Modell-Registry mit Lizenzfeld (model-registry.json)
     Diagnostics/     Speicher- und Zeitmessung, gemeinsam für App und Bench

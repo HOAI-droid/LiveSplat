@@ -1,7 +1,7 @@
 // Metal renderer for Gaussian splats (M2 baseline, R3 chunk culling).
-// STATUS: written without access to a Mac; compiles only where Metal exists
-// and has not run on a device yet. The CPU code in Projection.swift,
-// RadixSort.swift and CPURasterizer.swift is the oracle for its results.
+// Compiles only where Metal exists; runs on the iPhone since 22 Dec 2026. The
+// CPU code in Projection.swift, RadixSort.swift and CPURasterizer.swift is
+// the oracle for its results.
 
 #if canImport(Metal)
 import Foundation
@@ -53,12 +53,18 @@ public final class MetalSplatRenderer {
     public private(set) var visibleCount = 0
     /// Chunk culling (R3); off draws every splat.
     public var cullChunks = true
+    /// Shows how many layers are drawn per pixel instead of the colors (E72).
+    public var overdraw = false
 
     private let preprocess: any MTLComputePipelineState
     private let histogram: any MTLComputePipelineState
     private let scan: any MTLComputePipelineState
     private let scatter: any MTLComputePipelineState
     private let draw: any MTLRenderPipelineState
+    private let count: any MTLRenderPipelineState
+    private let heat: any MTLRenderPipelineState
+    private var layers: (any MTLTexture)? // number of layers per pixel, only for `overdraw`
+    private static let layerFormat: MTLPixelFormat = .r16Float // exact up to 2048 layers
 
     private var core: (any MTLBuffer)?   // PackedSplats.core, 32 bytes per splat (R2)
     private var rest: (any MTLBuffer)?   // fp16 SH rest coefficients
@@ -88,7 +94,7 @@ public final class MetalSplatRenderer {
     public init(device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) throws {
         guard let device else { throw MetalRendererError.noDevice }
         self.device = device
-        guard let url = Bundle.module.url(forResource: "GaussianSplat", withExtension: "metal") else {
+        guard let url = RendererResources.splatShader else {
             throw MetalRendererError.shaderMissing
         }
         let library = try device.makeLibrary(source: String(contentsOf: url, encoding: .utf8), options: nil)
@@ -114,6 +120,18 @@ public final class MetalSplatRenderer {
         attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
         attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         draw = try device.makeRenderPipelineState(descriptor: descriptor)
+
+        descriptor.fragmentFunction = library.makeFunction(name: "splat_count")
+        attachment.pixelFormat = Self.layerFormat
+        attachment.destinationRGBBlendFactor = .one
+        attachment.destinationAlphaBlendFactor = .one
+        count = try device.makeRenderPipelineState(descriptor: descriptor)
+
+        let screen = MTLRenderPipelineDescriptor()
+        screen.vertexFunction = library.makeFunction(name: "fullscreen_vertex")
+        screen.fragmentFunction = library.makeFunction(name: "overdraw_color")
+        screen.colorAttachments[0]!.pixelFormat = Self.colorPixelFormat
+        heat = try device.makeRenderPipelineState(descriptor: screen)
     }
 
     /// Chunks and packs the cloud, then uploads it (convenience; prepare
@@ -241,14 +259,84 @@ public final class MetalSplatRenderer {
             enc.endEncoding()
         }
 
+        guard overdraw, let layers = layerTexture(width: k.width, height: k.height) else {
+            return drawQuads(into: commandBuffer, pass: pass, pipeline: draw, count: n, intrinsics: k)
+        }
+        let counting = MTLRenderPassDescriptor()
+        counting.colorAttachments[0].texture = layers
+        counting.colorAttachments[0].loadAction = .clear
+        counting.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        counting.colorAttachments[0].storeAction = .store
+        drawQuads(into: commandBuffer, pass: counting, pipeline: count, count: n, intrinsics: k)
         guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-        enc.setRenderPipelineState(draw)
+        enc.setRenderPipelineState(heat)
+        enc.setFragmentTexture(layers, index: 0)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
+    }
+
+    private func drawQuads(into commandBuffer: any MTLCommandBuffer, pass: MTLRenderPassDescriptor, pipeline: any MTLRenderPipelineState,
+                           count n: Int, intrinsics k: CameraIntrinsics) {
+        guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        enc.setRenderPipelineState(pipeline)
         var viewport = SIMD2<Float>(Float(k.width), Float(k.height))
         enc.setVertexBuffer(records, offset: 0, index: 0)
         enc.setVertexBuffer(values[0], offset: 0, index: 1) // 4 passes end in buffer 0
         enc.setVertexBytes(&viewport, length: MemoryLayout<SIMD2<Float>>.stride, index: 2)
         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: n)
         enc.endEncoding()
+    }
+
+    private func layerTexture(width: Int, height: Int) -> (any MTLTexture)? {
+        if let layers, layers.width == width, layers.height == height { return layers }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.layerFormat, width: width, height: height, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .private
+        layers = device.makeTexture(descriptor: d)
+        return layers
+    }
+}
+
+/// Draws single pictures from given cameras, away from the screen (E72). Has
+/// its own renderer, so the viewer keeps its content and frame times.
+public final class SplatSnapshots {
+    private let renderer: MetalSplatRenderer
+    private let queue: any MTLCommandQueue
+    private var target: (any MTLTexture)?
+
+    public init(_ cloud: GaussianCloud, device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) throws {
+        renderer = try MetalSplatRenderer(device: device)
+        guard let queue = renderer.device.makeCommandQueue() else { throw MetalRendererError.allocationFailed }
+        self.queue = queue
+        try renderer.load(cloud)
+    }
+
+    /// Waits for the GPU: not for the main thread.
+    public func image(_ camera: RenderCamera) throws -> ColorImage {
+        let w = camera.intrinsics.width, h = camera.intrinsics.height
+        if target?.width != w || target?.height != h {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MetalSplatRenderer.colorPixelFormat, width: w, height: h, mipmapped: false)
+            d.usage = .renderTarget
+            d.storageMode = .shared
+            target = renderer.device.makeTexture(descriptor: d)
+        }
+        guard let target, let commands = queue.makeCommandBuffer() else { throw MetalRendererError.allocationFailed }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        pass.colorAttachments[0].storeAction = .store
+        renderer.encode(into: commands, pass: pass, camera: camera)
+        commands.commit()
+        commands.waitUntilCompleted()
+        if let error = commands.error { throw error }
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        target.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        var rgb = [Float](repeating: 0, count: w * h * 3)
+        for p in 0..<(w * h) { // BGRA
+            for c in 0..<3 { rgb[p * 3 + c] = Float(bytes[p * 4 + 2 - c]) / 255 }
+        }
+        return ColorImage(width: w, height: h, rgb: rgb)
     }
 }
 #endif

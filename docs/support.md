@@ -35,7 +35,26 @@ Ist „Personen ausblenden“ an (Standard), sucht die App nach dem Scan in jede
 
 ## Ansehen
 
-Räume öffnen von innen: ein Finger zum Umsehen, zwei Finger zum Verschieben, Auf- und Zuziehen zum Vor- und Zurückgehen, Doppeltippen zurück zum Start. Der Knopf mit den Pfeilen wechselt zur Ansicht von außen.
+Räume öffnen von innen, Bauteile von außen. Doppeltippen führt zurück zum Start.
+
+- **Laufen (nur Räume):** Der Joystick unten links bewegt dich auf gleicher Höhe. Mit dem anderen Daumen daneben wischen heißt umsehen. Ein Tipp auf den Boden geht dorthin.
+- **Umkreisen:** Der Knopf mit den Pfeilen wechselt zur Ansicht von außen, der Knopf mit der Figur zurück.
+- **Zwei Finger** verschieben, auf- und zuziehen geht vor und zurück oder zoomt.
+
+Der runde Knopf rechts über der Leiste schaltet die Darstellung um:
+
+- **Scan-Qualität:** Grün passt gut zu den Fotos, Rot weicht ab, Violett wurde kaum fotografiert. Rot wird oft durch Nachschärfen besser, Violett nur durch einen neuen Scan, der dort länger hinsieht.
+- **Foto-Vergleich:** links das Foto, rechts das Modell vom selben Ort. Ziehen verschiebt die Grenze.
+- **Overdraw:** wie viele Schichten je Pixel gezeichnet werden. Rot kostet am meisten Zeit.
+
+## Zuschneiden
+
+Über die Schere. Was wegfällt, wird zuerst rot, „Entfernen“ blendet es aus. Jeder Schritt lässt sich zurücknehmen, das Modell selbst bleibt vollständig. Exportiert wird nur, was sichtbar ist.
+
+- **Vorschlag (nur Bauteile):** Die App sucht das Objekt und trennt es von der Unterlage. Mit den Reglern nachziehen.
+- **Kreis, Rechteck:** aufs Bild ziehen, danach drehen und aus einer anderen Richtung noch einmal ziehen.
+- **Quader, Zylinder:** Größe, Höhe und Lage mit den Reglern einstellen. Der Zylinder passt zu runden Dingen auf einem Tisch.
+- **Umkehren** entfernt das Innere statt des Äußeren.
 
 ## Messen
 

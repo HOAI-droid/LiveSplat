@@ -14,10 +14,13 @@ Stand: 22.12.2026 – Umbau auf Qualität des Endergebnisses (E63–E65). Als N�
 - [x] Personen ausblenden (E67). **Offen:** Erkennung mit echten Personen auf iPhone oder Mac prüfen
 - [x] COLMAP-Export (E68)
 - [x] Verwackelte Fotos schwächer, schwebende Splats entfernen (E69)
+- [x] Ansichten Scan-Qualität, Foto-Vergleich und Overdraw (E72), Laufen in Räumen (E73), Zuschneiden mit Vorschlag und Grundformen (E74). **Offen:** auf dem iPhone ausprobieren, Vorschlag an einem echten Objekt-Scan prüfen
 - [x] Bauen in Xcode (22.12.2026, nur Warnungen)
 - [ ] Kern-Tests auf dem Mac (`swift test`), eigenen Scan mit `refine` rechnen
 - [x] Erster Lauf auf dem iPhone 16 Pro (22.12.2026): Küche, 976 226 Splats, ohne Dopplungen, Fugen und Geräte erkennbar
 - [ ] Auf dem iPhone messen: Zeit je Schritt, Speicher, Wärme bei 5 und 15 min, GPU-Zeit im Viewer nach E70 (vorher 50 bis 82 ms)
+- [x] Erster Objekt-Scan auf dem iPhone (22.12.2026, Stand vor E70 und E71): Kranz auf einem Tisch, 2 × 5 min, 94 741 Splats, 40 bis 83 ms je Bild
+- [ ] Bauteile feiner setzen: Start bei 960 px gegen 1920 px an einem echten Objekt-Scan messen
 - [ ] Obergrenze der Splats (1,2 Mio.) am eigenen Scan prüfen
 - [ ] Bildqualität eigener Scans gegen Brush auf dem Mac (gleiche Posen aus `align`)
 - **Abnahme:** ein Raum-Scan ist nach 5 min auf dem iPhone ohne Dopplungen und mit lesbaren Kanten begehbar.

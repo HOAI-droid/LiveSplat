@@ -301,6 +301,35 @@ Die Verbreiterung zu feiner Splats am Ende (`DetailLimit`) kostet keine Schärfe
 
 Schwebende Splats erst **nach** dem Training zu löschen kostet 0,2 bis 0,4 dB, weil die Splats dahinter auf sie abgestimmt sind. Splats zu löschen, die weniger als 3 Kameras sehen, kostet rund 2 dB: Sie sind kein Müll, sondern der Rand des Scans.
 
+### Scan-Qualität im Viewer (E72)
+
+```bash
+swift run -c release livesplat-bench quality --dataset ~/Downloads/<scan> --file <splats> --preview qualitaet.png
+```
+
+Welche Größe sagt voraus, wie gut eine Stelle auf nie gesehenen Fotos getroffen wird? Rangkorrelation mit der Abweichung auf den zurückgehaltenen Fotos (jedes achte), Modelle mit 960 px:
+
+| Größe | 45260920 | 41069021 |
+| --- | ---: | ---: |
+| Zahl der Fotos | 0,04 | −0,15 |
+| Winkel zwischen den Blickrichtungen | 0,20 | −0,02 |
+| Abweichung auf den Trainingsfotos, mit Helligkeit | 0,52 | 0,57 |
+| **Abweichung der Zeichnung, Helligkeit zu einem Fünftel** | **0,72** | **0,78** |
+
+Die beiden oberen Zeilen sind an Stichproben auf den LiDAR-Flächen gemessen, die unteren je Splat und gegen dieselbe Art von Abweichung; sie sind deshalb nur grob vergleichbar. Mittlere Abweichung auf nie gesehenen Fotos vom besten zum schlechtesten Fünftel: 0,011 → 0,046 und 0,010 → 0,062.
+
+### Objekt freistellen (E74)
+
+```bash
+swift run -c release livesplat-bench cutout --dataset ~/Downloads/<scan> --file <splats> --preview schnitt.png
+```
+
+`--around x,y,z,r` simuliert in einem Raum-Scan einen Rundgang um eine Stelle. Ein Stuhl, frei in den Raum 45260920 kopiert (Ausschnitt 0,70 × 1,07 × 0,63 m): Vorschlag 0,78 × 0,99 × 0,69 m, Boden bei −1,21 m (richtig: −1,205 m). Objekte an der Wand nehmen Teile der Umgebung mit, eine dünn besetzte Lampe wird nur zum Teil gefunden.
+
+### Zeichnen mit gedrehten Rechtecken (E70)
+
+Render-Shader von vorher und nachher als C++ übersetzt, drei Ansichten des Raums 45260920 (402 × 874 px): größte Abweichung 1,2 %, höchstens 0,004 % der Werte weichen um mehr als 2/255 ab. Schichten je Pixel: 99 → 58, 84 → 57, 116 → 64.
+
 ### Personen ausblenden (E67)
 
 ```bash

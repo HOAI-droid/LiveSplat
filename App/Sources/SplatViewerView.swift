@@ -2,6 +2,7 @@
 // of the recorded camera positions; objects and imported files from outside.
 import LiveSplatCore
 import MetalKit
+import QuartzCore
 import SwiftUI
 
 /// Where the viewer gets its cloud from.
@@ -11,6 +12,34 @@ struct SplatSource: Identifiable, Hashable {
     var title: String
     /// Files picked in the Files app need security-scoped access.
     var securityScoped = false
+}
+
+/// What the viewer shows (E72).
+enum ViewerMode: String, CaseIterable, Identifiable {
+    case model, quality, photo, overdraw
+
+    var id: String { rawValue }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .model: "Modell"
+        case .quality: "Scan-Qualität"
+        case .photo: "Foto-Vergleich"
+        case .overdraw: "Overdraw"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .model: "cube.transparent"
+        case .quality: "checkmark.seal"
+        case .photo: "photo.on.rectangle"
+        case .overdraw: "square.3.layers.3d"
+        }
+    }
+
+    /// Needs the photos of the scan.
+    var needsScan: Bool { self == .quality || self == .photo }
 }
 
 struct SplatViewerView: View {
@@ -46,50 +75,70 @@ struct SplatViewerView: View {
     /// The next tap chooses the wall that exports align to.
     @State private var pickingWall = false
 
+    // Views (E72)
+    @State private var mode = ViewerMode.model
+    /// Photos of the scan; empty for files without their scan.
+    @State private var frames: [ScanFrameInfo] = []
+    @State private var scanMode: ScanMode?
+    @State private var quality: ScanQuality?
+    @State private var qualityProgress = 0.0
+    @State private var qualityError: String?
+    @State private var photoIndex = 0
+
+    // Walking (E73)
+    @State private var walk = SIMD2<Float>.zero
+    @State private var destination: SIMD3<Float>?
+    @AppStorage("viewer.walkHintSeen") private var walkHintSeen = false
+
+    // Cutting (E74)
+    /// Shape being adjusted: what it would remove is shown in red.
+    @State private var pendingCut: SplatCut?
+    @State private var drawing: DrawnShape?
+    @State private var objectBox: ClipBox?
+    @State private var searching = false
+    @State private var cutMessage: String?
+    /// What the renderer holds.
+    @State private var uploaded = Contents()
+
+    /// Everything that decides which splats are drawn in which colors.
+    private struct Contents: Equatable {
+        var clip: ClipBox?
+        var cuts: [SplatCut] = []
+        var pending: SplatCut?
+        var painted = false
+    }
+
+    private var wanted: Contents {
+        Contents(clip: notes.clip, cuts: notes.cuts, pending: pendingCut, painted: mode == .quality && quality != nil)
+    }
+
+    /// Rooms are for walking, objects for circling.
+    private var walks: Bool { inside && scanMode == .room }
+    private var isCut: Bool { notes.clip != nil || !notes.cuts.isEmpty }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let renderer, cloud != nil {
-                GeometryReader { geometry in
-                    MetalSplatView(renderer: renderer, orbit: $orbit, version: renderVersion, upscale: upscale, inside: inside,
-                                   onTap: { if measuring { pick(at: $0, size: geometry.size) } },
-                                   onDoubleTap: resetView)
-                        .overlay {
-                            if measuring || !measurements.segments.isEmpty {
-                                MeasureOverlay(set: measurements, pending: pendingPoint, orbit: orbit, size: geometry.size)
-                            }
-                        }
+                if mode == .photo, let cloud {
+                    PhotoCompareView(cloud: cloud, scan: source.url.deletingLastPathComponent(), frames: frames, index: $photoIndex)
+                } else {
+                    scene(renderer)
                 }
-                .ignoresSafeArea()
                 VStack(spacing: 10) {
                     Spacer()
                     if measuring { measurePanel }
                     if cutting { cutPanel }
-                    HStack {
-                        FrameTimeBadge(timer: renderer.timer, splats: renderer.splatCount)
-                        Spacer()
-                        GlassIconButton(symbol: "ruler", label: "Messen", isOn: measuring) {
-                            withAnimation(.snappy) {
-                                measuring.toggle()
-                                if measuring { cutting = false }
-                                pendingPoint = nil
-                            }
+                    if mode != .photo { legend }
+                    HStack(alignment: .bottom) {
+                        if walks, !measuring, !cutting, mode != .photo {
+                            WalkStick(value: $walk)
+                            if !walkHintSeen { walkHint }
                         }
-                        GlassIconButton(symbol: "scissors", label: "Schnitt", isOn: cutting || notes.clip != nil) {
-                            withAnimation(.snappy) {
-                                cutting.toggle()
-                                if cutting { measuring = false }
-                            }
-                        }
-                        if insideStart != nil {
-                            GlassIconButton(symbol: inside ? "rotate.3d" : "figure.stand",
-                                            label: inside ? "Von außen ansehen" : "Im Raum umsehen") {
-                                inside.toggle()
-                                resetView()
-                            }
-                        }
-                        GlassIconButton(symbol: "scope", label: "Ansicht zurücksetzen") { resetView() }
+                        Spacer(minLength: 0)
+                        modeMenu
                     }
+                    if mode != .photo { controls(renderer) }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
@@ -135,37 +184,103 @@ struct SplatViewerView: View {
         .sheet(isPresented: $exporting) {
             if let cloud {
                 // The scale correction of the Kontrollmaß applies to every export,
-                // the clip box while it is on.
-                ExportView(cloud: (notes.clip == nil ? cloud : shown ?? cloud).scaled(by: measurements.scale), title: source.title,
-                           note: notes.clip == nil ? nil : "Nur der Ausschnitt der Schnittbox wird exportiert.",
+                // the clip box and the cuts as well.
+                ExportView(cloud: (isCut ? shown ?? cloud : cloud).scaled(by: measurements.scale), title: source.title,
+                           note: isCut ? "Nur der sichtbare Ausschnitt wird exportiert." : nil,
                            wallNormal: notes.wallNormal,
                            planes: ScanPlanes.load(near: source.url).map { $0.scaled(by: measurements.scale) })
                     .environment(\.colorScheme, .dark)
             }
         }
         .task(id: source) { await load() }
-        .task(id: notes.clip) { await applyClip() }
+        .task(id: wanted) { await applyContents() }
         .onChange(of: notes) { saveNotes() }
+    }
+
+    private func scene(_ renderer: MetalSplatRenderer) -> some View {
+        GeometryReader { geometry in
+            MetalSplatView(renderer: renderer, orbit: $orbit, version: renderVersion, upscale: upscale, inside: inside,
+                           walk: walk, destination: $destination,
+                           onTap: { tapped(at: $0, size: geometry.size) }, onDoubleTap: resetView)
+                .overlay {
+                    if measuring || !measurements.segments.isEmpty {
+                        MeasureOverlay(set: measurements, pending: pendingPoint, orbit: orbit, size: geometry.size)
+                    }
+                }
+                .overlay {
+                    if let shape = drawing {
+                        DrawShapeView(shape: shape) { start, end in
+                            let camera = orbit.renderCamera(width: max(1, Int(geometry.size.width)), height: max(1, Int(geometry.size.height)))
+                            let outline = SplatCut.Outline(camera: camera, from: SIMD2(Float(start.x), Float(start.y)),
+                                                           to: SIMD2(Float(end.x), Float(end.y)), round: shape == .circle)
+                            withAnimation(.snappy) {
+                                pendingCut = SplatCut(.outline(outline))
+                                drawing = nil
+                            }
+                        }
+                    }
+                }
+        }
+        .ignoresSafeArea()
+    }
+
+    private func controls(_ renderer: MetalSplatRenderer) -> some View {
+        HStack {
+            FrameTimeBadge(timer: renderer.timer, splats: renderer.splatCount)
+            Spacer()
+            GlassIconButton(symbol: "ruler", label: "Messen", isOn: measuring) {
+                withAnimation(.snappy) {
+                    measuring.toggle()
+                    if measuring { closeCutting() }
+                    pendingPoint = nil
+                }
+            }
+            GlassIconButton(symbol: "scissors", label: "Schnitt", isOn: cutting || isCut) {
+                withAnimation(.snappy) {
+                    if cutting { closeCutting() } else {
+                        cutting = true
+                        measuring = false
+                        // An object scan starts with a proposal instead of from zero.
+                        if scanMode == .component, !isCut { proposeObject() }
+                    }
+                }
+            }
+            if insideStart != nil {
+                GlassIconButton(symbol: inside ? "rotate.3d" : scanMode == .room ? "figure.walk" : "figure.stand",
+                                label: inside ? "Von außen ansehen" : "Im Raum umsehen") {
+                    inside.toggle()
+                    resetView()
+                }
+            }
+            GlassIconButton(symbol: "scope", label: "Ansicht zurücksetzen") { resetView() }
+        }
     }
 
     private func load() async {
         let source = self.source
         do {
-            let (loaded, prepared, start) = try await Task.detached(priority: .userInitiated) {
+            let (loaded, prepared, start, photos, kind) = try await Task.detached(priority: .userInitiated) {
                 let scoped = source.securityScoped && source.url.startAccessingSecurityScopedResource()
                 defer { if scoped { source.url.stopAccessingSecurityScopedResource() } }
                 let cloud = try SplatFile.load(contentsOf: source.url)
                 let root = source.url.deletingLastPathComponent()
                 var start: OrbitCamera?
-                if !source.securityScoped, ScanDatasetReader.mode(root: root).map({ $0 != .component }) == true,
-                   let frames = try? ScanDatasetReader.frames(root: root) {
-                    start = OrbitCamera.start(in: cloud, cameras: frames.map(\.cameraToWorld))
+                let kind = source.securityScoped ? nil : ScanDatasetReader.mode(root: root)
+                let photos = source.securityScoped ? [] : (try? ScanDatasetReader.frames(root: root)) ?? []
+                if let kind, kind != .component {
+                    start = OrbitCamera.start(in: cloud, cameras: photos.map(\.cameraToWorld))
                 }
-                return (cloud, PreparedSplats(cloud), start)
+                return (cloud, PreparedSplats(cloud), start, photos, kind)
             }.value
             let renderer = try MetalSplatRenderer()
             try renderer.load(prepared)
             self.renderer = renderer
+            uploaded = Contents()
+            frames = photos
+            scanMode = kind
+            mode = .model
+            quality = nil
+            objectBox = nil
             insideStart = start
             outsideStart = OrbitCamera.framing(loaded)
             inside = start != nil
@@ -185,7 +300,139 @@ struct SplatViewerView: View {
 
 extension SplatViewerView {
     private func resetView() {
+        destination = nil
         orbit = (inside ? insideStart : nil) ?? outsideStart
+    }
+
+    private func tapped(at location: CGPoint, size: CGSize) {
+        if measuring { pick(at: location, size: size) } else if walks, !cutting { goTo(location, size: size) }
+    }
+}
+
+// MARK: Walking (E73)
+
+extension SplatViewerView {
+    /// A tap on the floor walks there, on furniture or a wall up to it.
+    private func goTo(_ location: CGPoint, size: CGSize) {
+        guard let cloud = shown ?? cloud else { return }
+        let from = orbit
+        let camera = from.renderCamera(width: max(1, Int(size.width)), height: max(1, Int(size.height)))
+        let pixel = SIMD2(Float(location.x), Float(location.y))
+        Task {
+            let hit = await Task.detached(priority: .userInitiated) { SplatPicker.pick(cloud, camera: camera, pixel: pixel) }.value
+            guard let hit, walks, walk == .zero else { return }
+            walkHintSeen = true
+            destination = from.standpoint(for: hit.point)
+        }
+    }
+
+    private var walkHint: some View {
+        Text("Hier ziehen: laufen. Daneben wischen: umsehen. Auf den Boden tippen: hingehen.")
+            .font(.caption)
+            .padding(10)
+            .glassEffect(.regular, in: .rect(cornerRadius: 14))
+            .onChange(of: walk) { if walk == .zero { walkHintSeen = true } }
+    }
+}
+
+// MARK: Views (E72)
+
+extension SplatViewerView {
+    private var modeMenu: some View {
+        Menu {
+            Picker("Ansicht", selection: Binding(get: { mode }, set: show)) {
+                ForEach(ViewerMode.allCases.filter { !$0.needsScan || !frames.isEmpty }) { Label($0.title, systemImage: $0.symbol).tag($0) }
+            }
+        } label: {
+            Image(systemName: mode.symbol)
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .tint(mode == .model ? nil : .white)
+        .accessibilityLabel(Text("Darstellung"))
+        .task(id: mode) { await computeQuality() }
+    }
+
+    private func show(_ new: ViewerMode) {
+        guard new != mode else { return }
+        if new == .photo {
+            photoIndex = ScanFrameInfo.nearest(to: orbit.pose, in: frames) ?? 0
+        } else if mode == .photo, frames.indices.contains(photoIndex) {
+            // Go on from where the photo was taken.
+            let pose = frames[photoIndex].cameraToWorld
+            if insideStart != nil {
+                orbit = OrbitCamera(pose: pose)
+                inside = true
+            } else {
+                let way = pose.translation - outsideStart.target
+                orbit = OrbitCamera(pose: pose, distance: max(0.1, (way * way).sum().squareRoot()))
+            }
+            orbit.fieldOfView = (insideStart ?? outsideStart).fieldOfView
+        }
+        withAnimation(.snappy) {
+            mode = new
+            closeCutting()
+            measuring = false
+        }
+        renderer?.overdraw = new == .overdraw
+        renderVersion += 1
+    }
+
+    @ViewBuilder private var legend: some View {
+        if mode == .overdraw || mode == .quality {
+            VStack(alignment: .leading, spacing: 8) {
+                if mode == .overdraw {
+                    HeatLegend(title: "Schichten je Pixel", scale: .overdraw, low: "1", high: "256 und mehr",
+                               note: "Rot kostet am meisten Zeit beim Zeichnen.")
+                } else if let quality {
+                    HeatLegend(title: "Wie gut passt das Modell zu den Fotos?", scale: .quality, low: "gut", high: "schwach: nachschärfen",
+                               note: "Gut \(percent(quality.good)), mittel \(percent(quality.medium)), schwach \(percent(quality.weak))")
+                    HStack(spacing: 6) {
+                        Circle().fill(Color(red: Double(ScanQuality.unseenColor.x), green: Double(ScanQuality.unseenColor.y),
+                                            blue: Double(ScanQuality.unseenColor.z)))
+                            .frame(width: 10, height: 10)
+                        Text("Kaum fotografiert: \(percent(quality.unseen)), beim nächsten Scan dort länger hinschauen")
+                            .font(.caption)
+                    }
+                } else if let qualityError {
+                    Text(qualityError).font(.subheadline)
+                } else {
+                    Text("Vergleiche das Modell mit den Fotos …").font(.subheadline)
+                    ProgressView(value: qualityProgress)
+                }
+            }
+            .padding(14)
+            .glassEffect(.regular, in: .rect(cornerRadius: Theme.cardRadius))
+            .transition(.opacity)
+        }
+    }
+
+    private func percent(_ share: Float) -> String { "\(Int((share * 100).rounded())) %" }
+
+    /// Runs once per opened model, in the background; leaving the view stops it.
+    private func computeQuality() async {
+        guard mode == .quality, quality == nil, let cloud else { return }
+        let root = source.url.deletingLastPathComponent(), frames = self.frames
+        let report: @Sendable (Double) -> Void = { value in Task { @MainActor in qualityProgress = value } }
+        qualityProgress = 0
+        qualityError = nil
+        let work = Task.detached(priority: .userInitiated) { () throws -> ScanQuality? in
+            let pictures = try SplatSnapshots(cloud)
+            return try ScanQuality(cloud: cloud, scan: ScanReconstructor(scan: root), frames: frames, render: pictures.image) { value in
+                report(value)
+                return !Task.isCancelled
+            }
+        }
+        do {
+            let result = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled else { return }
+            quality = result
+        } catch {
+            guard !Task.isCancelled else { return }
+            qualityError = String(localized: "Der Vergleich mit den Fotos ist fehlgeschlagen: \(error.localizedDescription)")
+        }
     }
 }
 
@@ -302,28 +549,21 @@ extension SplatViewerView {
 extension SplatViewerView {
     private var cutPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Toggle("Schnittbox", isOn: Binding(
-                    get: { notes.clip != nil },
-                    set: { notes.clip = $0 ? sceneBox : nil }
-                ))
-                .fixedSize()
-                Spacer(minLength: 0)
-                Button("Grundriss") { floorPlan() }
-                    .buttonStyle(.bordered)
-            }
-            if notes.clip != nil {
-                axisSliders("Höhe", axis: 1)
-                DisclosureGroup("Breite und Tiefe") {
-                    axisSliders("Breite", axis: 0)
-                    axisSliders("Tiefe", axis: 2)
+            if searching {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Suche das Objekt …").font(.subheadline)
                 }
-                .font(.subheadline)
-                if let shown {
-                    Text("\(shown.count.formatted()) von \(cloud?.count.formatted() ?? "–") Splats sichtbar")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+            } else if pendingCut != nil {
+                pendingPanel
+            } else if let drawing {
+                HStack {
+                    Text(drawing == .circle ? "Kreis von der Mitte nach außen ziehen" : "Rechteck von Ecke zu Ecke ziehen").font(.subheadline)
+                    Spacer(minLength: 0)
+                    Button("Abbrechen") { self.drawing = nil }.buttonStyle(.bordered)
                 }
+            } else {
+                toolsPanel
             }
         }
         .padding(14)
@@ -331,26 +571,206 @@ extension SplatViewerView {
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    /// Lower and upper bound of one axis of the clip box.
-    private func axisSliders(_ title: LocalizedStringKey, axis: Int) -> some View {
-        let lo = sceneBox.min[axis], hi = max(sceneBox.max[axis], sceneBox.min[axis] + 0.01)
+    @ViewBuilder private var toolsPanel: some View {
+        if let cutMessage { Text(cutMessage).font(.subheadline) }
+        HStack(spacing: 6) {
+            if scanMode == .component {
+                tool("Vorschlag", "wand.and.rays") { proposeObject() }
+            }
+            tool("Kreis", "circle.dashed") { drawing = .circle }
+            tool("Rechteck", "rectangle.dashed") { drawing = .rectangle }
+            tool("Quader", "cube") { pendingCut = SplatCut(.box(startBox)) }
+            tool("Zylinder", "cylinder") { pendingCut = SplatCut(.cylinder(startCylinder)) }
+        }
+        if !notes.cuts.isEmpty {
+            HStack {
+                Text("Schnitte: \(notes.cuts.count)").font(.subheadline.monospacedDigit())
+                Spacer(minLength: 0)
+                Button("Rückgängig", systemImage: "arrow.uturn.backward") { notes.cuts.removeLast() }
+                    .buttonStyle(.bordered)
+                Button("Alles zurückholen") { notes.cuts.removeAll() }
+                    .buttonStyle(.bordered)
+            }
+            .font(.footnote)
+        }
+        HStack {
+            Toggle("Schnittbox", isOn: Binding(
+                get: { notes.clip != nil },
+                set: { notes.clip = $0 ? sceneBox : nil }
+            ))
+            .fixedSize()
+            Spacer(minLength: 0)
+            Button("Grundriss") { floorPlan() }
+                .buttonStyle(.bordered)
+        }
+        if notes.clip != nil {
+            let box = Binding(get: { notes.clip ?? sceneBox }, set: { if notes.clip != nil { notes.clip = $0 } })
+            boxSliders(box, range: sceneBox)
+        }
+        if isCut, let shown {
+            Text("\(shown.count.formatted()) von \(cloud?.count.formatted() ?? "–") Splats sichtbar")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func tool(_ title: LocalizedStringKey, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button {
+            cutMessage = nil
+            withAnimation(.snappy) { action() }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.title3).frame(height: 24)
+                Text(title).font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Adjust the shape while the part to go is red, then remove it.
+    @ViewBuilder private var pendingPanel: some View {
+        HStack {
+            Text("Rot fällt weg").font(.subheadline.weight(.semibold))
+            Spacer(minLength: 0)
+            Button("Umkehren", systemImage: "arrow.left.arrow.right") { pendingCut?.keepsInside.toggle() }
+                .buttonStyle(.bordered)
+                .font(.footnote)
+        }
+        switch pendingCut?.shape {
+        case .box(let box):
+            boxSliders(Binding(get: { box }, set: { pendingCut?.shape = .box($0) }), range: shapeRange)
+        case .cylinder(let c):
+            let range = shapeRange, wide = max(range.max.x - range.min.x, range.max.z - range.min.z)
+            slider("Radius", c.radius, 0.01...max(0.02, wide / 2)) { v in change(c) { $0.radius = v } }
+            slider("Unten", c.base.y, range.min.y...max(range.max.y, range.min.y + 0.01)) { v in
+                change(c) {
+                    $0.height = max(0.01, c.base.y + c.height - v)
+                    $0.base.y = v
+                }
+            }
+            slider("Oben", c.base.y + c.height, range.min.y...max(range.max.y, range.min.y + 0.01)) { v in change(c) { $0.height = max(0.01, v - c.base.y) } }
+            DisclosureGroup("Lage") {
+                slider("Breite", c.base.x, range.min.x...max(range.max.x, range.min.x + 0.01)) { v in change(c) { $0.base.x = v } }
+                slider("Tiefe", c.base.z, range.min.z...max(range.max.z, range.min.z + 0.01)) { v in change(c) { $0.base.z = v } }
+            }
+            .font(.subheadline)
+        default:
+            Text("Drehen und prüfen. Danach aus einer anderen Richtung noch einmal ziehen.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Button("Abbrechen") { withAnimation(.snappy) { pendingCut = nil } }
+                .buttonStyle(.bordered)
+            Spacer(minLength: 0)
+            Button("Entfernen", systemImage: "scissors") {
+                withAnimation(.snappy) {
+                    if let pendingCut { notes.cuts.append(pendingCut) }
+                    pendingCut = nil
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.recording)
+        }
+    }
+
+    private func change(_ cylinder: SplatCut.Cylinder, _ edit: (inout SplatCut.Cylinder) -> Void) {
+        var c = cylinder
+        edit(&c)
+        pendingCut?.shape = .cylinder(c)
+    }
+
+    private func slider(_ title: LocalizedStringKey, _ value: Float, _ range: ClosedRange<Float>, set: @escaping (Float) -> Void) -> some View {
+        HStack(spacing: 12) {
+            Text(title).font(.caption).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
+            Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: set), in: range)
+        }
+    }
+
+    @ViewBuilder private func boxSliders(_ box: Binding<ClipBox>, range: ClipBox) -> some View {
+        axisSliders("Höhe", axis: 1, box, range)
+        DisclosureGroup("Breite und Tiefe") {
+            axisSliders("Breite", axis: 0, box, range)
+            axisSliders("Tiefe", axis: 2, box, range)
+        }
+        .font(.subheadline)
+    }
+
+    /// Lower and upper bound of one axis of a box.
+    private func axisSliders(_ title: LocalizedStringKey, axis: Int, _ box: Binding<ClipBox>, _ range: ClipBox) -> some View {
+        let pad = 0.02 * max(0.01, range.max[axis] - range.min[axis])
+        let limits = (range.min[axis] - pad)...(range.max[axis] + pad)
         func bound(_ upper: Bool) -> Binding<Float> {
             Binding(
-                get: { upper ? (notes.clip?.max[axis] ?? hi) : (notes.clip?.min[axis] ?? lo) },
+                get: { min(max(upper ? box.wrappedValue.max[axis] : box.wrappedValue.min[axis], limits.lowerBound), limits.upperBound) },
                 set: { value in
-                    guard var box = notes.clip else { return }
-                    if upper { box.max[axis] = max(value, box.min[axis]) } else { box.min[axis] = min(value, box.max[axis]) }
-                    notes.clip = box
+                    var b = box.wrappedValue
+                    if upper { b.max[axis] = max(value, b.min[axis]) } else { b.min[axis] = min(value, b.max[axis]) }
+                    box.wrappedValue = b
                 }
             )
         }
         return VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 12) {
-                Slider(value: bound(false), in: (lo - 0.05)...(hi + 0.05))
-                Slider(value: bound(true), in: (lo - 0.05)...(hi + 0.05))
+                Slider(value: bound(false), in: limits)
+                Slider(value: bound(true), in: limits)
             }
         }
+    }
+
+    // MARK: Shapes (E74)
+
+    /// Where box and cylinder start: around the object, else the middle of the scene.
+    private var startBox: ClipBox {
+        if let objectBox { return objectBox }
+        let middle = (sceneBox.min + sceneBox.max) / 2, quarter = (sceneBox.max - sceneBox.min) / 4
+        return ClipBox(min: SIMD3(middle.x - quarter.x, sceneBox.min.y, middle.z - quarter.z),
+                       max: SIMD3(middle.x + quarter.x, sceneBox.max.y, middle.z + quarter.z))
+    }
+
+    private var startCylinder: SplatCut.Cylinder {
+        let box = startBox, size = box.max - box.min
+        return SplatCut.Cylinder(base: SIMD3((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2),
+                                 radius: max(size.x, size.z) / 2, height: size.y)
+    }
+
+    /// Range of the sliders: twice the size of the start shape, so that they stay fine for small objects.
+    private var shapeRange: ClipBox {
+        let box = startBox, more = (box.max - box.min) / 2
+        return ClipBox(min: box.min - more, max: box.max + more)
+    }
+
+    private func proposeObject() {
+        guard let cloud, !searching else { return }
+        cutMessage = nil
+        if let objectBox {
+            pendingCut = SplatCut(.box(objectBox))
+            return
+        }
+        searching = true
+        let cameras = frames.map { $0.camera(width: $0.intrinsics.width, height: $0.intrinsics.height) }
+        Task {
+            let found = await Task.detached(priority: .userInitiated) { ObjectProposal.find(in: cloud, cameras: cameras) }.value
+            searching = false
+            guard cutting else { return }
+            withAnimation(.snappy) {
+                if let found {
+                    objectBox = found.box
+                    pendingCut = SplatCut(.box(found.box))
+                } else {
+                    cutMessage = String(localized: "Kein einzelnes Objekt erkannt. Zieh einen Kreis darum.")
+                }
+            }
+        }
+    }
+
+    private func closeCutting() {
+        cutting = false
+        pendingCut = nil
+        drawing = nil
+        cutMessage = nil
     }
 
     /// Cut 1.2 m above the floor and look straight down.
@@ -366,30 +786,25 @@ extension SplatViewerView {
         }
     }
 
-    /// Filters the cloud by the clip box (off the main thread, after a short
-    /// pause so dragging a slider does not refilter on every step).
-    private func applyClip() async {
-        guard let cloud, let renderer else { return }
-        guard let box = notes.clip else {
-            if shown?.count != cloud.count {
-                let prepared = await Task.detached(priority: .userInitiated) { PreparedSplats(cloud) }.value
-                guard !Task.isCancelled else { return }
-                try? renderer.load(prepared)
-                renderVersion += 1
-                shown = cloud
-            }
-            return
-        }
+    /// Brings what the renderer holds in line with cuts and colors (off the
+    /// main thread, after a short pause so that dragging a slider does not
+    /// refilter on every step).
+    private func applyContents() async {
+        guard let cloud, let renderer, wanted != uploaded else { return }
+        let next = wanted, quality = self.quality
         try? await Task.sleep(for: .milliseconds(120))
         guard !Task.isCancelled else { return }
-        let (clipped, prepared) = await Task.detached(priority: .userInitiated) { () -> (GaussianCloud, PreparedSplats) in
-            let clipped = cloud.clipped(to: box)
-            return (clipped, PreparedSplats(clipped))
+        let (rest, prepared) = await Task.detached(priority: .userInitiated) { () -> (GaussianCloud, PreparedSplats) in
+            let rest = cloud.clipped(to: next.clip, cuts: next.cuts)
+            if let cut = next.pending { return (rest, PreparedSplats(rest.marked(cut))) }
+            if next.painted, let quality { return (rest, PreparedSplats(quality.painted(cloud).clipped(to: next.clip, cuts: next.cuts))) }
+            return (rest, PreparedSplats(rest))
         }.value
         guard !Task.isCancelled else { return }
         try? renderer.load(prepared)
+        uploaded = next
+        shown = rest
         renderVersion += 1
-        shown = clipped
     }
 
     private var viewsMenu: some View {
@@ -401,7 +816,7 @@ extension SplatViewerView {
                 Section {
                     ForEach(notes.views) { view in
                         Menu(view.name) {
-                            Button("Anzeigen", systemImage: "eye") { show(view) }
+                            Button("Anzeigen", systemImage: "eye") { open(view) }
                             Button("Löschen", systemImage: "trash", role: .destructive) {
                                 notes.views.removeAll { $0.id == view.id }
                             }
@@ -418,7 +833,9 @@ extension SplatViewerView {
         }
     }
 
-    private func show(_ view: SavedView) {
+    private func open(_ view: SavedView) {
+        if mode == .photo { show(.model) }
+        destination = nil
         notes.clip = view.clip
         withAnimation(.snappy) { orbit = view.orbit }
     }
@@ -466,6 +883,9 @@ struct MetalSplatView: UIViewRepresentable {
     /// R4: render at two thirds of the resolution and upscale with MetalFX.
     var upscale = false
     var inside = false
+    /// Joystick (-1...1 per axis, y forward) and the place a tap leads to (E73).
+    var walk = SIMD2<Float>.zero
+    @Binding var destination: SIMD3<Float>?
     var onTap: (CGPoint) -> Void = { _ in }
     var onDoubleTap: () -> Void = {}
 
@@ -490,6 +910,7 @@ struct MetalSplatView: UIViewRepresentable {
     func updateUIView(_ view: MTKView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        if walk != .zero || destination != nil { coordinator.startWalking(view) }
         guard coordinator.orbit != orbit || coordinator.version != version || coordinator.upscale != upscale else { return }
         if coordinator.orbit != orbit { coordinator.moved(view) }
         coordinator.orbit = orbit
@@ -510,6 +931,8 @@ struct MetalSplatView: UIViewRepresentable {
         private var motion = MotionResolution()
         private var moving = false
         private var settle: Task<Void, Never>?
+        /// Time of the last step while walking, nil when standing.
+        private var lastStep: CFTimeInterval?
 
         init(_ parent: MetalSplatView) {
             self.parent = parent
@@ -592,11 +1015,45 @@ struct MetalSplatView: UIViewRepresentable {
             }
         }
 
+        /// Draws continuously as long as the camera walks by itself.
+        func startWalking(_ view: MTKView) {
+            guard lastStep == nil else { return }
+            lastStep = CACurrentMediaTime()
+            view.preferredFramesPerSecond = 60
+            view.enableSetNeedsDisplay = false
+            view.isPaused = false
+        }
+
+        private func step(_ view: MTKView) {
+            guard let last = lastStep else { return }
+            let now = CACurrentMediaTime(), seconds = Float(min(0.1, max(0, now - last)))
+            var camera = parent.orbit
+            if parent.walk != .zero {
+                let speed = OrbitCamera.walkingSpeed(parent.walk) * seconds
+                camera.walk(right: speed.x, ahead: speed.y)
+                if parent.destination != nil { parent.destination = nil } // the thumb decides
+            } else if let place = parent.destination {
+                if camera.glide(to: place, seconds: seconds) { parent.destination = nil }
+            } else {
+                lastStep = nil
+                view.isPaused = true
+                view.enableSetNeedsDisplay = true
+                view.preferredFramesPerSecond = 120
+                moved(view) // sharp once more
+                return
+            }
+            lastStep = now
+            parent.orbit = camera
+            orbit = camera
+            moved(view)
+        }
+
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
             view.setNeedsDisplay() // rotation or resize: draw once at the new size
         }
 
         func draw(in view: MTKView) {
+            step(view)
             guard let queue, let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
                   let commandBuffer = queue.makeCommandBuffer() else { return }
             let size = view.drawableSize
@@ -616,6 +1073,163 @@ struct MetalSplatView: UIViewRepresentable {
             }
             commandBuffer.present(drawable)
             commandBuffer.commit()
+        }
+    }
+}
+
+// MARK: Drawing a cut (E74)
+
+enum DrawnShape { case circle, rectangle }
+
+/// Takes one drag over the picture and shows the shape meanwhile.
+struct DrawShapeView: View {
+    let shape: DrawnShape
+    let onDrawn: (CGPoint, CGPoint) -> Void
+    @State private var drag: (start: CGPoint, end: CGPoint)?
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.15)
+            if let drag {
+                let dx = drag.end.x - drag.start.x, dy = drag.end.y - drag.start.y
+                switch shape {
+                case .circle:
+                    let radius = (dx * dx + dy * dy).squareRoot()
+                    Circle().stroke(Theme.warning, lineWidth: 3)
+                        .frame(width: 2 * radius, height: 2 * radius)
+                        .position(drag.start)
+                case .rectangle:
+                    Rectangle().stroke(Theme.warning, lineWidth: 3)
+                        .frame(width: abs(dx), height: abs(dy))
+                        .position(x: drag.start.x + dx / 2, y: drag.start.y + dy / 2)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 4)
+                .onChanged { drag = ($0.startLocation, $0.location) }
+                .onEnded { value in
+                    drag = nil
+                    let dx = value.location.x - value.startLocation.x, dy = value.location.y - value.startLocation.y
+                    if max(abs(dx), abs(dy)) > 15 { onDrawn(value.startLocation, value.location) }
+                }
+        )
+    }
+}
+
+// MARK: Photo and model side by side (E72)
+
+/// Decodes photos and draws the model from the same place, off the main thread.
+private actor PhotoComparer {
+    private let pictures: SplatSnapshots
+    private let scan: ScanReconstructor
+
+    init(cloud: GaussianCloud, scan: URL) throws {
+        pictures = try SplatSnapshots(cloud)
+        self.scan = ScanReconstructor(scan: scan)
+    }
+
+    func pair(_ frame: ScanFrameInfo) throws -> (photo: UIImage, model: UIImage)? {
+        let photo = try scan.image(frame, width: 1920)
+        let model = try pictures.image(frame.camera(width: photo.width, height: photo.height)).exposed(like: photo)
+        let turns = frame.cameraToWorld.uprightQuarterTurns
+        guard let a = UIImage(photo, quarterTurns: turns), let b = UIImage(model, quarterTurns: turns) else { return nil }
+        return (a, b)
+    }
+}
+
+struct PhotoCompareView: View {
+    let cloud: GaussianCloud
+    let scan: URL
+    let frames: [ScanFrameInfo]
+    @Binding var index: Int
+
+    @State private var comparer: PhotoComparer?
+    @State private var pair: (photo: UIImage, model: UIImage)?
+    @State private var split: CGFloat = 0.5
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Spacer(minLength: 0)
+            if let pair {
+                comparison(pair)
+            } else if let errorMessage {
+                Text(errorMessage).font(.subheadline).foregroundStyle(.white)
+            } else {
+                ProgressView().tint(.white)
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 12) {
+                Button("Vorheriges Foto", systemImage: "chevron.left") { index = max(0, index - 1) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                Slider(value: Binding(get: { Double(index) }, set: { index = min(frames.count - 1, max(0, Int($0.rounded()))) }),
+                       in: 0...Double(max(1, frames.count - 1)))
+                Button("Nächstes Foto", systemImage: "chevron.right") { index = min(frames.count - 1, index + 1) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+            }
+            caption
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 64) // the button for the views stays below
+        .task(id: index) { await load() }
+    }
+
+    private var caption: some View {
+        let blurred = frames.indices.contains(index) && frames[index].blurAt960 > 4
+        return Text("Foto \(index + 1) von \(frames.count)\(blurred ? String(localized: ", verwackelt") : "")")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+    }
+
+    private func comparison(_ pair: (photo: UIImage, model: UIImage)) -> some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            ZStack(alignment: .leading) {
+                Image(uiImage: pair.model).resizable()
+                Image(uiImage: pair.photo).resizable()
+                    .mask(alignment: .leading) { Rectangle().frame(width: width * split) }
+                Rectangle().fill(.white).frame(width: 2).offset(x: width * split - 1)
+            }
+            .overlay(alignment: .topLeading) { label("Foto") }
+            .overlay(alignment: .topTrailing) { label("Modell") }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { split = min(1, max(0, $0.location.x / max(1, width))) })
+        }
+        .aspectRatio(pair.photo.size.width / max(1, pair.photo.size.height), contentMode: .fit)
+        .clipShape(.rect(cornerRadius: 12))
+        .accessibilityLabel(Text("Links das Foto, rechts das Modell. Ziehen verschiebt die Grenze."))
+    }
+
+    private func label(_ text: LocalizedStringKey) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .glassEffect(.regular, in: .capsule)
+            .padding(8)
+    }
+
+    private func load() async {
+        // Dragging the slider passes many photos: only where it rests.
+        if pair != nil { try? await Task.sleep(for: .milliseconds(120)) }
+        guard !Task.isCancelled, frames.indices.contains(index) else { return }
+        do {
+            if comparer == nil {
+                let cloud = self.cloud, scan = self.scan
+                comparer = try await Task.detached(priority: .userInitiated) { try PhotoComparer(cloud: cloud, scan: scan) }.value
+            }
+            let next = try await comparer?.pair(frames[index])
+            guard !Task.isCancelled else { return }
+            pair = next
+            errorMessage = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            pair = nil
+            errorMessage = String(localized: "Foto nicht lesbar: \(error.localizedDescription)")
         }
     }
 }

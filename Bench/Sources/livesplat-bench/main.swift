@@ -18,6 +18,8 @@ usage:
   livesplat-bench chunks [--size 1]
   livesplat-bench pick [--picks 200] [--padding <n>]
   livesplat-bench score --dataset <scan-dir> --file <splats> [--holdout 8] [--preview <png> [--views 3,40]]
+  livesplat-bench quality --dataset <scan-dir> --file <splats> [--holdout 8] [--preview <png>]
+  livesplat-bench cutout --dataset <scan-dir> --file <splats> [--around x,y,z,r [--arc 220] [--up z]] [--preview <png>]
   livesplat-bench people --dataset <scan-dir>
   livesplat-bench colmap --dataset <scan-dir> --out <dir|file.zip>
   livesplat-bench align --dataset <scan-dir>
@@ -39,6 +41,10 @@ pick      measuring tool (M8): surface hits on the synthetic room against the tr
           --padding adds n splats behind the walls for timing at scene size
 align     camera poses from image features and LiDAR depth (E63), written to the scan's transforms.json
           (ARKit's kept as arkit_transform_matrix), e.g. before training with Brush
+quality   scan quality view of the app: shares of the surface, and how well it predicts
+          the difference on held-out photos (rank correlation); --preview draws it
+cutout    proposal for cutting out an object: box and support height; --preview draws the
+          model, what would go in red, and the rest; --around simulates a walk around a place
 score     PSNR/SSIM of a splat file on held-out photos, on the half with the least motion blur,
           and the share of the image veiled by floating splats
 people    finds people in the photos and writes masks (macOS); refine does it by itself
@@ -365,6 +371,25 @@ do {
         } else {
             try printQuality(cloud, all, holdout: Int(options["holdout"] ?? "") ?? 8, width: Int(options["eval-width"] ?? "") ?? 480, scan)
         }
+
+    case "quality":
+        // The viewer's "Scan-Qualität" (E72) and how well it predicts the error on photos the training never saw.
+        guard let path = options["dataset"], let file = options["file"] else { fail("quality needs --dataset <scan-dir> --file <splats>") }
+        let cloud = try GaussianPLY.read(contentsOf: URL(fileURLWithPath: file)), scan = ScanReconstructor(scan: directory(path))
+        let result = try SceneBench.quality(cloud, frames: try ScanDatasetReader.frames(root: directory(path)), holdout: Int(options["holdout"] ?? "") ?? 8,
+                                            reconstructor: scan, preview: options["preview"].map { URL(fileURLWithPath: $0) })
+        print(result)
+
+    case "cutout":
+        // Proposal for cutting out an object (E74). --around x,y,z,r walks a circle of cameras
+        // around a place in a room scan instead of using the photos; --arc in degrees.
+        guard let path = options["dataset"], let file = options["file"] else { fail("cutout needs --dataset <scan-dir> --file <splats>") }
+        var cloud = try GaussianPLY.read(contentsOf: URL(fileURLWithPath: file))
+        if options["up"] == "z" { cloud = SceneBench.leveled(cloud) } // together with --around (then in y-up coordinates)
+        let around = (options["around"] ?? "").split(separator: ",").compactMap { Float($0) }
+        let result = try SceneBench.cutout(cloud, frames: try ScanDatasetReader.frames(root: directory(path)), around: around,
+                                           arc: Float(options["arc"] ?? "") ?? 360, preview: options["preview"].map { URL(fileURLWithPath: $0) })
+        print(result)
 
     case "chunks":
         // R3: share of splats the viewer still projects and sorts after chunk

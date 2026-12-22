@@ -17,8 +17,10 @@ usage:
                           [--sigma 0.65] [--opacity 0.95] [--min-tile 2] [--lift 0] [--out <file.ply>] [--preview <file.png>]
   livesplat-bench chunks [--size 1]
   livesplat-bench pick [--picks 200] [--padding <n>]
+  livesplat-bench people --dataset <scan-dir>
+  livesplat-bench colmap --dataset <scan-dir> --out <dir|file.zip>
   livesplat-bench align --dataset <scan-dir>
-  livesplat-bench refine --dataset <scan-dir> [--seconds 300 | --steps <n>] [--width 960] [--splats <n>] [--align 0]
+  livesplat-bench refine --dataset <scan-dir> [--seconds 300 | --steps <n>] [--width 960] [--splats <n>] [--align 0] [--people 0]
                          [--holdout 8] [--eval-width 480] [--preview <file.png>] [--view <n>]
                          [--detail-limit 1] [--set name=value,...]
                          [--continue 1 [--continue-from 0.5]]
@@ -36,6 +38,8 @@ pick      measuring tool (M8): surface hits on the synthetic room against the tr
           --padding adds n splats behind the walls for timing at scene size
 align     camera poses from image features and LiDAR depth (E63), written to the scan's transforms.json
           (ARKit's kept as arkit_transform_matrix), e.g. before training with Brush
+people    finds people in the photos and writes masks (macOS); refine does it by itself
+colmap    the scan as a COLMAP dataset (images, sparse/0, masks)
 refine    what the app does after a scan: align, start splats, training on the GPU (macOS); result in
           <scan>/trained_splats.ply; --holdout n keeps every n-th keyframe out and judges on it
 export    export (M8): alignment, thinning, time and size per format; instant splats of the
@@ -240,6 +244,39 @@ do {
         print(String(format: "Kamera verschoben: Median %.1f cm, max %.1f cm; Brennweite × %.4f, Verzeichnung %.4f; %.1f s",
                      r.medianShift * 100, r.maxShift * 100, r.focalScale, r.radial, r.seconds))
 
+    case "people":
+        // Looks for people again (E67) and lists the images they are in.
+        guard let path = options["dataset"] else { fail("people needs --dataset <scan-dir>") }
+        guard let detector = PersonDetector.system else { fail("people needs macOS") }
+        let clock = ContinuousClock(), began = clock.now
+        let count = try ScanReconstructor(scan: directory(path)).maskPeople(detector: detector)
+        let took = began.duration(to: clock.now)
+        let all = try ScanDatasetReader.frames(root: directory(path))
+        for f in all { if let m = f.maskPath { print("\(f.imagePath): \(m)") } }
+        print("Personen in \(count) von \(all.count) Bildern, \(took)")
+
+    case "colmap":
+        // The scan as a COLMAP dataset (E68), as a .zip or a folder.
+        guard let path = options["dataset"], let out = options["out"] else { fail("colmap needs --dataset <scan-dir> --out <dir|file.zip>") }
+        let target = URL(fileURLWithPath: out).standardizedFileURL
+        let zipped = target.pathExtension.lowercased() == "zip"
+        let name = zipped ? target.deletingPathExtension().lastPathComponent : target.lastPathComponent
+        let entries = try ColmapDataset.entries(scan: directory(path), name: name)
+        if zipped {
+            try ZipWriter.zip(entries, to: target)
+        } else {
+            guard !FileManager.default.fileExists(atPath: target.path) else { fail("\(target.path) already exists") }
+            for e in entries {
+                let file = target.deletingLastPathComponent().appendingPathComponent(e.path)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                switch e.source {
+                case .file(let source): try FileManager.default.copyItem(at: source, to: file)
+                case .data(let data): try data.write(to: file)
+                }
+            }
+        }
+        print("written: \(target.path) (\(entries.count) Dateien)")
+
     case "refine":
         // What the app does after a scan: align, place start splats, train on the GPU.
         guard let path = options["dataset"] else { fail("refine needs --dataset <scan-dir>") }
@@ -248,6 +285,7 @@ do {
         if let v = options["steps"].flatMap(Int.init) { p.maxSteps = v; if options["seconds"] == nil { p.seconds = 1e9 } }
         p.workingWidth = options["width"].flatMap(Int.init)
         p.align = options["align"] != "0"
+        p.hidePeople = options["people"] != "0"
         if let v = options["place-width"].flatMap(Int.init) { p.placementWidth = v }
         p.maxSplats = options["splats"].flatMap(Int.init)
         p.holdoutEvery = Int(options["holdout"] ?? "") ?? 0
@@ -266,6 +304,7 @@ do {
                 lastPrint = q.seconds
                 let memory = MemoryFootprint.sample().map { Double($0.currentBytes) / 1_048_576 } ?? 0
                 switch q.phase {
+                case .masking: print("Personen in den Bildern suchen …")
                 case .aligning: print("Kamerapositionen aus den Bildern bestimmen …")
                 case .placing: print("Start-Splats setzen …")
                 case .training: print(String(format: "Training %3.0f %%: Schritt %d, %.0f s, %d Splats, %.2f dB, Speicher %.0f MB",
@@ -283,6 +322,8 @@ do {
             print(String(format: "| Bildabgleich | %.2f → %.2f px, Kamera bis %.1f cm verschoben (%.0f s) |", a, b, m * 100, summary.alignSeconds ?? 0))
         }
         print(String(format: "| Schritte / Zeit | %d / %.0f s (%.1f je s) |", summary.steps, summary.seconds, Double(summary.steps) / max(summary.seconds, 0.01)))
+        if let n = summary.imagesWithPeople { print("| Bilder mit Personen, ausgeblendet | \(n) |") }
+        if let note = summary.peopleNote { print("| Personen nicht ausgeblendet | \(note) |") }
         if let a = summary.photosBefore, let b = summary.photosAfter {
             print(String(format: "| Nachgeschärft | %.2f → %.2f dB an den Fotos, %@; insgesamt %d Schritte |", a, b,
                          summary.keptOld == true ? "altes Modell behalten" : "Modell ersetzt", summary.totalSteps ?? 0))

@@ -163,6 +163,7 @@ public final class SceneTrainer {
 
     public init(cloud: GaussianCloud, views: [View], parameters: Parameters = .init(),
                 device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(),
+                mask: (Int) throws -> PersonMask? = { _ in nil },
                 image: (Int) throws -> ColorImage) throws {
         guard let device, let queue = device.makeCommandQueue() else { throw SceneTrainerError.noDevice }
         guard !views.isEmpty else { throw SceneTrainerError.noViews }
@@ -213,6 +214,7 @@ public final class SceneTrainer {
                 let img = try image(i), k = v.camera.intrinsics
                 precondition(img.width == k.width && img.height == k.height, "image size differs from its camera")
                 Self.pack(img, full: packed + offsets[i].full, half: packed + offsets[i].half)
+                if let m = try mask(i) { Self.hide(m, width: img.width, height: img.height, full: packed + offsets[i].full, half: packed + offsets[i].half) }
             }
         }
         self.photos = photos
@@ -261,6 +263,16 @@ public final class SceneTrainer {
                     @inline(__always) func mean(_ c: Int) -> Float { 0.25 * (p[a + c] + p[a + 3 + c] + p[b + c] + p[b + 3 + c]) }
                     half[y * (w / 2) + x] = rgba(mean(0), mean(1), mean(2))
                 }
+            }
+        }
+    }
+
+    /// Alpha 0 takes a pixel out of the loss; a half-size pixel goes with any of its four.
+    private static func hide(_ mask: PersonMask, width w: Int, height h: Int, full: UnsafeMutablePointer<UInt32>, half: UnsafeMutablePointer<UInt32>) {
+        for y in 0..<h {
+            for x in 0..<w where mask.hides(x, y, width: w, height: h) {
+                full[y * w + x] &= 0x00FF_FFFF
+                if x / 2 < w / 2, y / 2 < h / 2 { half[y / 2 * (w / 2) + x / 2] &= 0x00FF_FFFF }
             }
         }
     }
@@ -470,7 +482,7 @@ public final class SceneTrainer {
         let w = Int(u.sizes.x), h = Int(u.sizes.y), pixels = w * h, v = Int(u.counts.x)
         let image = try work("image", 0), records = try work("records", 0)
         let planes = try work("planes", pixels * 60), tmp = try work("blur", pixels * 60), moments = try work("moments", pixels * 60)
-        let gradient = try work("gradient", pixels * 12), rows = try work("rows", h * 36)
+        let gradient = try work("gradient", pixels * 12), rows = try work("rows", h * 40)
         each(e, "scene_loss_prepare", w, h, [.buffer(image), .buffer(photos), .uniforms(u), .buffer(planes), .buffer(gradient)])
         each(e, "scene_row_sums", h, [.buffer(image), .buffer(photos), .uniforms(u), .buffer(rows)])
         if u.loss.x > 0 {
@@ -484,7 +496,7 @@ public final class SceneTrainer {
             each(e, "scene_ssim_terms", w, h, [.buffer(moments), .uniforms(u), .buffer(terms)])
             blur(terms, moments, 9)
         }
-        each(e, "scene_loss_combine", w, h, [.buffer(moments), .buffer(planes), .uniforms(u), .buffer(gradient)])
+        each(e, "scene_loss_combine", w, h, [.buffer(moments), .buffer(planes), .uniforms(u), .buffer(gradient), .buffer(photos)])
         let finalT = try work("final", 0), ends = try work("ends", 0), splats = try work("splats-0", 0), ranges = try work("ranges", 0)
         each(e, "scene_backward", w, h, [.buffer(records), .buffer(splats), .buffer(ranges), .uniforms(u), .buffer(finalT), .buffer(ends),
                                          .buffer(gradient), .buffer(depths), .buffer(screen)])
@@ -526,9 +538,9 @@ public final class SceneTrainer {
         let h = Int(u.sizes.y)
         guard let rows = scratch["rows"] else { return }
         let r = rows.contents().assumingMemoryBound(to: Float.self)
-        var sums = [Double](repeating: 0, count: 9)
-        for y in 0..<h { for k in 0..<9 { sums[k] += Double(r[y * 9 + k]) } }
-        lastStats.mse = Float((sums[6] + sums[7] + sums[8]) / Double(3 * u.sizes.x * u.sizes.y))
+        var sums = [Double](repeating: 0, count: 10)
+        for y in 0..<h { for k in 0..<10 { sums[k] += Double(r[y * 10 + k]) } }
+        lastStats.mse = Float((sums[6] + sums[7] + sums[8]) / max(1, 3 * sums[9]))
         if parameters.optimizeExposure, step > cameras.count / 2 {
             var gain = gains[v]
             let enough = 0.001 * Double(u.sizes.x * u.sizes.y)
@@ -629,18 +641,19 @@ public final class SceneTrainer {
         for c in 0..<3 {
             func target(_ i: Int) -> Double { Double(photo[i] >> UInt32(8 * c) & 255) / 255 }
             var xy = 0.0, xx = 1e-9
-            for i in 0..<n {
+            for i in 0..<n where photo[i] >> 24 != 0 {
                 let x = Double(picture.rgb[i * 3 + c])
                 xy += x * target(i)
                 xx += x * x
             }
             let gain = min(max(xy / xx, 0.4), 2.5)
-            for i in 0..<n {
+            for i in 0..<n where photo[i] >> 24 != 0 {
                 let d = gain * Double(picture.rgb[i * 3 + c]) - target(i)
                 sum += d * d
             }
         }
-        return ScanReconstructor.psnr(sum / Double(3 * n))
+        let used = (0..<n).count { photo[$0] >> 24 != 0 }
+        return ScanReconstructor.psnr(sum / Double(max(1, 3 * used)))
     }
 
     /// Raw gradient of one view's loss (interleaved, scaled by `lossScale`)

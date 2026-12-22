@@ -30,6 +30,7 @@ SCANNEN
 BERECHNEN
 • Startet nach dem Scan von selbst, mit Vorschau; Dauer wählbar
 • Kamerapositionen werden aus den Bildern genau bestimmt, Belichtung wird ausgeglichen
+• Personen, die durchs Bild laufen, werden ausgeblendet
 • Fertige Modelle lassen sich mit mehr Zeit nachschärfen
 
 MESSEN
@@ -45,7 +46,7 @@ EXPORTIEREN IN STANDARDFORMATEN
 • .ply, .spz und glTF (KHR_gaussian_splatting)
 • Boden auf Höhe null und Wände an den Achsen ausgerichtet
 • Voreinstellung für Meta Quest
-• Datensatz als .zip für Nerfstudio und andere Werkzeuge am Computer
+• Datensatz als .zip für Nerfstudio, COLMAP und andere Werkzeuge am Computer
 
 PRIVAT
 • Keine Cloud, kein Konto, keine Werbung, kein Tracking
@@ -89,13 +90,13 @@ Englisch, weil die Prüfer meist englisch arbeiten:
 
 SCAN • colored dots show which areas are covered well • hints when you move too fast or light is too low
 
-COMPUTE • starts by itself after the scan, with a preview; you choose how long • camera positions are found from the images, exposure is evened out
+COMPUTE • starts by itself after the scan, with a preview; you choose how long • camera positions are found from the images, exposure is evened out • people walking through the picture are left out • finished models can be sharpened with more time
 
 MEASURE • tap two points to measure in metres • enter a reference length, e.g. a door width, for even better accuracy
 
 VIEW AND CROP • stand inside the room, look around and walk through, or orbit from outside • crop box and floor plan view • saved views
 
-EXPORT TO STANDARD FORMATS • .ply, .spz and glTF (KHR_gaussian_splatting) • floor at zero, walls aligned to the axes • Meta Quest preset • dataset as .zip for Nerfstudio and desktop tools
+EXPORT TO STANDARD FORMATS • .ply, .spz and glTF (KHR_gaussian_splatting) • floor at zero, walls aligned to the axes • Meta Quest preset • dataset as .zip for Nerfstudio, COLMAP and other desktop tools
 
 PRIVATE • no cloud, no account, no ads, no tracking • your scans stay on your iPhone until you share them
 

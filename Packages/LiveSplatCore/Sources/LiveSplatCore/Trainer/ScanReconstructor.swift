@@ -1,5 +1,6 @@
 // From a saved scan to the finished splats (E65), after the recording:
 //
+//   0. find people in the photos and leave them out everywhere below (E67)
 //   1. align the keyframes on image features (SceneAligner)
 //   2. place start splats on the measured surfaces (InstantSplatter)
 //   3. train on full images on the GPU (SceneTrainer) within a time budget
@@ -14,7 +15,7 @@
 import Foundation
 
 public final class ScanReconstructor: @unchecked Sendable {
-    public enum Phase: String, Codable, Sendable { case aligning, placing, training }
+    public enum Phase: String, Codable, Sendable { case masking, aligning, placing, training }
 
     public struct Parameters: Sendable {
         /// Training time budget.
@@ -24,6 +25,9 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var workingWidth: Int?
         /// Memory for the photos on the GPU.
         public var imageBudgetBytes: UInt64?
+        /// Leave people out of the model (E67). Turned off, masks of an earlier run are removed.
+        public var hidePeople = true
+        public var personDetector = PersonDetector.system
         public var align = true
         public var aligner = SceneAligner.Parameters()
         /// Width at which the start splats are set; training adds detail.
@@ -101,6 +105,10 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var photosBefore: Double?
         public var photosAfter: Double?
 
+        /// Images in which people were left out; nil if nobody looked for them.
+        public var imagesWithPeople: Int?
+        /// Why people could not be looked for although they should have been.
+        public var peopleNote: String?
         /// True if continuing brought nothing and the old model stayed.
         public var keptOld: Bool?
     }
@@ -154,7 +162,13 @@ public final class ScanReconstructor: @unchecked Sendable {
         try loadImage(scan.appendingPathComponent(frame.imagePath), width)
     }
 
-    /// Stored LiDAR depth (meters, 0 beyond `maxDepth`) and confidence.
+    /// People in a keyframe, in the size of the stored image; nil without any.
+    func mask(_ frame: ScanFrameInfo) throws -> PersonMask? {
+        guard let path = frame.maskPath else { return nil }
+        return try PersonMask(png: Data(contentsOf: scan.appendingPathComponent(path)))
+    }
+
+    /// Stored LiDAR depth (meters, 0 beyond `maxDepth` and on people) and confidence.
     func depth(_ frame: ScanFrameInfo, maxDepth: Float) throws -> (DepthMap, ConfidenceMap?) {
         guard let path = frame.depthPath else { throw ReconstructError.noDepth }
         let stored = try StoredPNGReader.gray16(Data(contentsOf: scan.appendingPathComponent(path)))
@@ -166,10 +180,62 @@ public final class ScanReconstructor: @unchecked Sendable {
             let c = try StoredPNGReader.gray8(Data(contentsOf: scan.appendingPathComponent(path)))
             confidence = ConfidenceMap(width: c.width, height: c.height, values: c.values)
         }
-        return (DepthMap(width: stored.width, height: stored.height, meters: meters), confidence)
+        let depth = DepthMap(width: stored.width, height: stored.height, meters: meters)
+        return (try mask(frame)?.removed(from: depth) ?? depth, confidence)
     }
 
     private var mode: ScanMode { ScanDatasetReader.mode(root: scan) ?? .room }
+
+    // MARK: 0. People
+
+    /// Finds people in all keyframes and writes masks next to the photos.
+    /// Returns the number of images with people. Runs once per scan.
+    @discardableResult
+    public func maskPeople(detector: PersonDetector, progress: (Double) -> Bool = { _ in true }) throws -> Int {
+        var frames = try ScanDatasetReader.frames(root: scan)
+        guard !frames.isEmpty else { throw ReconstructError.noFrames }
+        let fm = FileManager.default, folder = scan.appendingPathComponent("masks", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        var masks: [String: String] = [:]
+        for i in frames.indices {
+            guard progress(Double(i) / Double(frames.count)) else { throw ReconstructError.cancelled }
+            try drainingPool {
+                frames[i].maskPath = nil // the detector judges the untouched depth
+                let f = frames[i], photo = try image(f, width: 960)
+                let lidar = f.depthPath == nil ? nil : try depth(f, maxDepth: .infinity).0
+                let found = try detector.mask(photo, turns: f.cameraToWorld.uprightQuarterTurns, depth: lidar)
+                guard !found.isEmpty else { return }
+                let name = ((f.imagePath as NSString).lastPathComponent as NSString).deletingPathExtension
+                let path = "masks/\(name).png"
+                // Nerfstudio needs the size of the photo.
+                try found.scaled(width: f.intrinsics.width, height: f.intrinsics.height).png.write(to: scan.appendingPathComponent(path))
+                masks[f.imagePath] = path
+            }
+        }
+        try ScanDatasetReader.writeMasks(root: scan, masks)
+        return masks.count
+    }
+
+    /// Step 0 of a run: masks according to the parameters. A detector that
+    /// fails costs the masks, not the model.
+    private func preparePeople(progress: (Progress) -> Bool) throws -> (count: Int?, note: String?) {
+        let known = ScanDatasetReader.imagesWithPeople(root: scan)
+        guard parameters.hidePeople else {
+            if known != nil { try ScanDatasetReader.writeMasks(root: scan, nil) }
+            return (nil, nil)
+        }
+        guard known == nil, let detector = parameters.personDetector else { return (known, nil) }
+        do {
+            return (try maskPeople(detector: detector) { f in
+                parameters.beforeStep?()
+                return progress(Progress(phase: .masking, fraction: f))
+            }, nil)
+        } catch ReconstructError.cancelled {
+            throw ReconstructError.cancelled
+        } catch {
+            return (nil, String(describing: error))
+        }
+    }
 
     // MARK: 1. Align
 
@@ -209,17 +275,29 @@ public final class ScanReconstructor: @unchecked Sendable {
         var p = InstantSplatter.Parameters()
         p.maxSplats = splatLimit
         var splatter = InstantSplatter(parameters: p)
+        // The points of the capture come from ARKit's poses and may show people.
+        var points = StartPointCloud()
         let filter = DepthEdgeFilter()
         for (i, frame) in frames.enumerated() {
             let go = try drainingPool { () throws -> Bool in
                 let image = try self.image(frame, width: parameters.placementWidth)
                 let (depth, confidence) = try self.depth(frame, maxDepth: maxDepth)
-                let dense = backend.upsample(filter.apply(depth, confidence: confidence).0, confidence, image.luma)
+                var dense = backend.upsample(filter.apply(depth, confidence: confidence).0, confidence, image.luma)
+                // Upsampling fills small gaps, also those the people left.
+                if let mask = try mask(frame) { dense.meters = mask.removed(from: DepthMap(width: dense.width, height: dense.height, meters: dense.meters)).meters }
+                points.add(depth: depth, confidence: confidence, intrinsics: frame.intrinsics.scaled(toWidth: image.width, height: image.height),
+                           cameraToWorld: frame.cameraToWorld) { u, v in
+                    let c = image[min(image.width - 1, Int(u)), min(image.height - 1, Int(v))]
+                    return SIMD3<UInt8>((c * 255).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 255)).rounded(.toNearestOrAwayFromZero))
+                }
                 splatter.add(InstantKeyframe(color: image, depth: dense, intrinsics: frame.intrinsics.scaled(toWidth: image.width, height: image.height),
                                              cameraToWorld: frame.cameraToWorld))
                 return progress(Double(i + 1) / Double(frames.count))
             }
             if !go { throw ReconstructError.cancelled }
+        }
+        if !points.points.isEmpty {
+            try PLYWriter.pointCloud(points.points).write(to: scan.appendingPathComponent(NerfstudioDatasetWriter.startPointsFile), options: .atomic)
         }
         return splatter.cloud
     }
@@ -242,6 +320,7 @@ public final class ScanReconstructor: @unchecked Sendable {
     public func run(progress: (Progress) -> Bool = { _ in true }) throws -> Summary {
         #if canImport(Metal)
         let clock = ContinuousClock()
+        let people = try preparePeople(progress: progress)
         guard progress(Progress(phase: .aligning, fraction: 0)) else { throw ReconstructError.cancelled }
         var alignment: SceneAligner.Result?
         if parameters.align {
@@ -263,10 +342,12 @@ public final class ScanReconstructor: @unchecked Sendable {
         let placeSeconds = elapsed(began.duration(to: clock.now))
         let trainer = try makeTrainer(start: start, frames: frames)
         let end = try train(trainer, from: 0, progress: progress)
-        let summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.camera(0).intrinsics.width,
+        var summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.camera(0).intrinsics.width,
                               splatsBefore: start.count, splatsAfter: trainer.count, psnr: end.psnr, cancelled: end.cancelled,
                               pixelsBefore: alignment?.pixelsBefore, pixelsAfter: alignment?.pixelsAfter, maxShift: alignment?.maxShift,
                               alignSeconds: alignment?.seconds, placeSeconds: placeSeconds, note: end.note)
+        summary.imagesWithPeople = people.count
+        summary.peopleNote = people.note
         try save(trainer, frames: frames, summary: summary, reached: end.reached, steps: trainer.step, seconds: end.seconds)
         return summary
         #else
@@ -321,6 +402,7 @@ public final class ScanReconstructor: @unchecked Sendable {
         var summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.camera(0).intrinsics.width,
                               splatsBefore: start.count, splatsAfter: trainer.count, psnr: end.psnr, cancelled: end.cancelled,
                               placeSeconds: placeSeconds, note: end.note)
+        summary.imagesWithPeople = ScanDatasetReader.imagesWithPeople(root: scan)
         summary.totalSteps = state.steps + trainer.step
         summary.totalSeconds = state.seconds + end.seconds
         summary.photosBefore = before
@@ -431,7 +513,7 @@ public final class ScanReconstructor: @unchecked Sendable {
         }
         var p = parameters.training
         p.densifier.maxSplats = splatLimit
-        let trainer = try SceneTrainer(cloud: start, views: views, parameters: p) { i in
+        let trainer = try SceneTrainer(cloud: start, views: views, parameters: p, mask: { try self.mask(frames[$0]) }) { i in
             i == 0 ? probe : try self.image(frames[i], width: width)
         }
         let deviation = try Self.selfCheck(trainer, start: start, camera: views[views.count / 2].camera)

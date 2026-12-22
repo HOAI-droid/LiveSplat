@@ -7,14 +7,15 @@
 import Foundation
 
 public enum PNGEncoder {
-    public static func gray8(width: Int, height: Int, pixels: [UInt8]) -> Data {
+    /// `compressed` for large, mostly uniform images (masks).
+    public static func gray8(width: Int, height: Int, pixels: [UInt8], compressed: Bool = false) -> Data {
         precondition(pixels.count == width * height)
         var raw = Data(capacity: (width + 1) * height)
         for y in 0..<height {
             raw.append(0) // filter: none
             raw.append(contentsOf: pixels[(y * width)..<((y + 1) * width)])
         }
-        return encode(width: width, height: height, bitDepth: 8, raw: raw)
+        return encode(width: width, height: height, bitDepth: 8, raw: raw, compressed: compressed)
     }
 
     /// 16-bit samples are stored big endian, as the PNG standard requires.
@@ -42,14 +43,14 @@ public enum PNGEncoder {
         return encode(width: width, height: height, bitDepth: 8, colorType: 2, raw: raw)
     }
 
-    static func encode(width: Int, height: Int, bitDepth: UInt8, colorType: UInt8 = 0, raw: Data) -> Data {
+    static func encode(width: Int, height: Int, bitDepth: UInt8, colorType: UInt8 = 0, raw: Data, compressed: Bool = false) -> Data {
         var png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         var header = Data()
         header.appendBigEndian(UInt32(width))
         header.appendBigEndian(UInt32(height))
         header.append(contentsOf: [bitDepth, colorType, 0, 0, 0]) // color type, deflate, adaptive filter, no interlace
         appendChunk("IHDR", header, to: &png)
-        appendChunk("IDAT", zlibStored(raw), to: &png)
+        appendChunk("IDAT", compressed ? zlibDeflated(raw) : zlibStored(raw), to: &png)
         appendChunk("IEND", Data(), to: &png)
         return png
     }
@@ -60,6 +61,16 @@ public enum PNGEncoder {
         png.append(typeBytes)
         png.append(body)
         png.appendBigEndian(CRC32.checksum(typeBytes + body))
+    }
+
+    static func zlibDeflated(_ data: Data) -> Data {
+        let bytes = [UInt8](data)
+        var packed: [UInt8] = []
+        Deflate.compress(bytes, into: &packed)
+        var out = Data([0x78, 0x01])
+        out.append(contentsOf: packed)
+        out.appendBigEndian(adler32(bytes))
+        return out
     }
 
     /// zlib stream with stored deflate blocks.

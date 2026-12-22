@@ -37,7 +37,24 @@ public enum ZipWriter {
                 files.append((url, prefix + "/" + relative))
             }
         }
-        files.sort { $0.path < $1.path }
+        return try zip(files.sorted { $0.path < $1.path }.map { Entry(path: $0.path, source: .file($0.url)) }, to: destination, progress: progress)
+    }
+
+    /// A file of the archive under its path there.
+    public struct Entry: Sendable {
+        public enum Source: Sendable { case file(URL), data(Data) }
+        public var path: String
+        public var source: Source
+        public init(path: String, source: Source) {
+            self.path = path
+            self.source = source
+        }
+    }
+
+    /// Zips the given files in their order.
+    @discardableResult
+    public static func zip(_ files: [Entry], to destination: URL, progress: (Double) -> Void = { _ in }) throws -> Int {
+        let fm = FileManager.default
         guard files.count < 0xFFFF else { throw ZipError.tooLarge("\(files.count) files") }
 
         _ = fm.createFile(atPath: destination.path, contents: nil)
@@ -47,11 +64,19 @@ public enum ZipWriter {
         var offset = 0
         let total = max(1, files.count)
         for (n, file) in files.enumerated() {
-            let raw = try [UInt8](Data(contentsOf: file.url))
+            let raw: [UInt8], modified: Date?
+            switch file.source {
+            case .file(let url):
+                raw = try [UInt8](Data(contentsOf: url))
+                modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            case .data(let data):
+                raw = [UInt8](data)
+                modified = nil
+            }
             let crc = CRC32.checksum(raw)
             var method: UInt16 = 0
             var body = raw
-            if !storedExtensions.contains(file.url.pathExtension.lowercased()) && !raw.isEmpty {
+            if !storedExtensions.contains((file.path as NSString).pathExtension.lowercased()) && !raw.isEmpty {
                 var packed: [UInt8] = []
                 Deflate.compress(raw, into: &packed)
                 if packed.count < raw.count {
@@ -62,7 +87,7 @@ public enum ZipWriter {
             guard raw.count < 0xFFFF_FFFF, offset + body.count + 30 + file.path.utf8.count < 0xFFFF_FFFF else {
                 throw ZipError.tooLarge("more than 4 GB")
             }
-            let (time, date) = dosTime((try? file.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date())
+            let (time, date) = dosTime(modified ?? Date())
             let name = Array(file.path.utf8)
             var local = Data()
             local.u32(0x0403_4B50)

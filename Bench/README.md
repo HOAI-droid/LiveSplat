@@ -248,6 +248,31 @@ Ob das Modell ersetzt wird, entscheidet der Vergleich an zwölf Trainingsfotos. 
 
 **Berichtigung.** Bis zum 21.12.2026 stand hier, ARKits Posen seien nach der Korrektur über die LiDAR-Tiefe „deckungsgleich“ und der Rest liege an zu wenig Training. Beides war falsch. Der Abgleich der Tiefe misst nur Flächenabstände, eine Verschiebung entlang einer Wand sieht er nicht. Auch 8548 statt 1985 Schritte brachten darum nichts. Die alten Messreihen (Posen-Graph E61, Kachel-Batches E38, Farb-Löser E40, Live-Training E48) stehen im Branch `backup/2026-12-22-vor-umbau`.
 
+### Personen ausblenden (E67)
+
+```bash
+swift run -c release livesplat-bench people --dataset ~/Downloads/<scan>
+```
+
+`refine` sucht selbst nach Personen, wenn das noch nicht geschehen ist (`--people 0` schaltet es ab und entfernt vorhandene Masken). `people` macht nur diesen Schritt und listet die Bilder auf. Beides braucht macOS.
+
+Gemessen in zwei echten ARKitScenes-Räumen, in die eine gehende Person aus Ellipsoiden eingesetzt wurde, in Fotos und LiDAR-Tiefe und hinter Möbeln verdeckt. Die Masken sind hier exakt plus 1,2 % Rand, **gemessen ist also die Wirkung der Maske, nicht die Erkennung.** 320 px, 900 Schritte, bewertet auf nie gesehenen Bildern ohne Person (480 px):
+
+| Raum | Bilder mit Person | ohne Person | mit Person | mit Person und Maske |
+| --- | ---: | ---: | ---: | ---: |
+| 45260920 | 57 von 211 | 26,36 dB / 0,889 | 25,55 dB / 0,884 | **26,13 dB / 0,886** |
+| 41069021 | 40 von 230 | 27,12 dB / 0,909 | 26,45 dB / 0,906 | **27,08 dB / 0,908** |
+
+Ohne Maske bleiben farbige Reste der Person im Raum stehen. Auf das Ausrichten hat die Person kaum Einfluss: Die Kameras liegen mit und ohne Maske im Median 0,2 cm neben dem Lauf ohne Person (Raum 45260920), weil RANSAC Bewegtes aussortiert.
+
+### COLMAP-Export (E68)
+
+```bash
+swift run -c release livesplat-bench colmap --dataset ~/Downloads/<scan> --out ~/Desktop/<name>.zip
+```
+
+Geprüft mit pycolmap 4.2.1 am Raum 45260920: 211 Kameras und 1 Mio. Punkte werden gelesen. Projiziert man die Punkte in jedes neunte Foto, weichen ihre Farben im Median 16 von 255 ab, mit absichtlich falschen Achsen 68. Trainiert wurde mit dem Export noch nicht.
+
 ## Export (M8)
 
 ```bash

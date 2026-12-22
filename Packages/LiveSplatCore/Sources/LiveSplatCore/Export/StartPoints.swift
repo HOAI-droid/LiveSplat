@@ -15,9 +15,10 @@ public struct ColoredPoint: Hashable, Sendable {
 }
 
 /// Collects points from many keyframes, keeping at most one point per voxel
-/// so the cloud grows with the scanned area, not with the scan duration.
+/// so the cloud grows with the scanned area, not with the scan duration. When
+/// it is full the voxels grow: every area keeps points, also the one scanned last.
 public struct StartPointCloud: Sendable {
-    public var voxelSize: Float
+    public private(set) var voxelSize: Float
     public var maxPoints: Int
     public private(set) var points: [ColoredPoint] = []
     private var occupied: Set<SIMD3<Int32>> = []
@@ -27,11 +28,20 @@ public struct StartPointCloud: Sendable {
         self.maxPoints = maxPoints
     }
 
+    /// Half as fine again: the first point of each larger voxel stays.
+    private mutating func coarsen() {
+        while points.count >= maxPoints {
+            voxelSize *= 1.5
+            occupied.removeAll(keepingCapacity: true)
+            points = points.filter { occupied.insert(SIMD3<Int32>(($0.position / voxelSize).rounded(.down))).inserted }
+        }
+    }
+
     /// Back-projects high-confidence depth pixels of one keyframe.
     /// - Parameters:
     ///   - intrinsics: intrinsics of the color image; scaled to the depth map here.
     ///   - color: color at a continuous position in color-image pixels.
-    /// - Returns: number of points added.
+    /// - Returns: number of points added (some may have gone again if the cloud was full).
     @discardableResult
     public mutating func add(
         depth: DepthMap,
@@ -51,7 +61,7 @@ public struct StartPointCloud: Sendable {
             var x = 0
             while x < depth.width {
                 defer { x += stride }
-                guard points.count < maxPoints else { return added }
+                if points.count >= maxPoints { coarsen() }
                 let d = depth[x, y]
                 guard d.isFinite, d > 0 else { continue }
                 if let confidence, confidence.values[y * depth.width + x] < minConfidence { continue }
@@ -69,6 +79,25 @@ public struct StartPointCloud: Sendable {
 }
 
 public enum PLYWriter {
+    /// Reads back what `pointCloud` writes.
+    public static func readPointCloud(_ data: Data) -> [ColoredPoint]? {
+        let marker = Data("end_header\n".utf8)
+        guard let end = data.range(of: marker) else { return nil }
+        let header = String(decoding: data[data.startIndex..<end.lowerBound], as: UTF8.self).split(separator: "\n")
+        guard header.contains("format binary_little_endian 1.0"),
+              header.filter({ $0.hasPrefix("property") }) == ["property float x", "property float y", "property float z",
+                                                              "property uchar red", "property uchar green", "property uchar blue"],
+              let n = header.first(where: { $0.hasPrefix("element vertex ") }).flatMap({ Int($0.dropFirst(15)) }),
+              n >= 0, data.endIndex - end.upperBound >= n * 15 else { return nil }
+        let body = [UInt8](data[end.upperBound...])
+        return body.withUnsafeBytes { (b: UnsafeRawBufferPointer) -> [ColoredPoint] in
+            (0..<n).map { i in
+                func f(_ k: Int) -> Float { Float(bitPattern: UInt32(littleEndian: b.loadUnaligned(fromByteOffset: i * 15 + k * 4, as: UInt32.self))) }
+                return ColoredPoint(position: SIMD3(f(0), f(1), f(2)), color: SIMD3(b[i * 15 + 12], b[i * 15 + 13], b[i * 15 + 14]))
+            }
+        }
+    }
+
     /// Binary little-endian PLY with float x/y/z and uchar red/green/blue.
     public static func pointCloud(_ points: [ColoredPoint]) -> Data {
         var data = Data("""

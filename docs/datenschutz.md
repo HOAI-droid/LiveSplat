@@ -4,7 +4,7 @@ title: LiveSplat – Datenschutzerklärung
 
 # Datenschutzerklärung für LiveSplat
 
-Stand: 18. Dezember 2026
+Stand: 22. Dezember 2026
 
 LiveSplat ist eine kostenlose, nicht kommerzielle App für iPhone. Sie erfasst Räume und Gegenstände mit Kamera und LiDAR-Sensor und berechnet daraus ein 3D-Modell (Gaussian Splats). **Alle Daten werden ausschließlich auf deinem Gerät verarbeitet und gespeichert.**
 
@@ -16,6 +16,7 @@ E-Mail: [Kontaktadresse eintragen]
 ## Welche Daten die App verarbeitet
 
 - **Kamerabilder, Tiefendaten des LiDAR-Sensors und Kamerapositionen** während eines Scans. Daraus entstehen der Scan-Datensatz (Bilder, Tiefenkarten, `transforms.json`) und das 3D-Modell.
+- **Masken von Personen:** Ist „Personen ausblenden“ eingeschaltet, sucht die App nach dem Scan auf dem Gerät mit einer Funktion von iOS nach Personen in den Bildern und speichert, welche Bildteile sie weglässt. Es wird niemand wiedererkannt. Die gespeicherten Fotos bleiben unverändert und können Personen zeigen.
 - **Messungen, gespeicherte Ansichten und Exporte**, die du in der App anlegst.
 - **Einstellungen** der App (zum Beispiel wie lange nach dem Scan gerechnet wird), gespeichert in den Einstellungen des Geräts.
 

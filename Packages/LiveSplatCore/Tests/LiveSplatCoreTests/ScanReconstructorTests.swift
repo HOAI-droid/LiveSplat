@@ -134,6 +134,84 @@ import Testing
         #expect(cloud.count == summary.splatsAfter)
     }
 
+    /// Someone in magenta walks through the room: not in the model, not in the
+    /// start points, and the masks are in the dataset.
+    @Test func peopleStayOutOfTheModel() throws {
+        let room = TestRoom(count: 12, turns: 0.45), (scan, plain) = try room.scan(poses: room.poses)
+        defer { try? FileManager.default.removeItem(at: scan) }
+        // Another place in every second image.
+        func person(_ i: Int) -> (x: Range<Float>, y: Range<Float>)? {
+            i % 2 == 0 ? nil : (Float(i) * 0.05..<(Float(i) * 0.05 + 0.2), 0.25..<1)
+        }
+        for (i, pose) in room.poses.enumerated() {
+            guard let r = person(i) else { continue }
+            var d = TestRoom.depth(pose)
+            for y in 0..<d.height {
+                for x in 0..<d.width {
+                    let u = (Float(x) + 0.5) / Float(d.width), v = (Float(y) + 0.5) / Float(d.height)
+                    if r.x.contains(u), r.y.contains(v) { d.meters[y * d.width + x] = 0.9 - 0.1 * (1 - pow((u - r.x.lowerBound - 0.1) * 10, 2)) }
+                }
+            }
+            try PNGEncoder.gray16(width: d.width, height: d.height, pixels: d.millimeters())
+                .write(to: scan.appendingPathComponent(String(format: "depth/frame_%03d.png", i)))
+        }
+        let loader: ScanReconstructor.ImageLoader = { url, width in
+            var image = try plain(url, width)
+            let i = Int(url.deletingPathExtension().lastPathComponent.suffix(3))!
+            guard i % 2 == 1 else { return image }
+            for y in 0..<image.height {
+                for x in 0..<image.width {
+                    let u = (Float(x) + 0.5) / Float(image.width), v = (Float(y) + 0.5) / Float(image.height)
+                    if u >= Float(i) * 0.05, u < Float(i) * 0.05 + 0.2, v >= 0.25 { image[x, y] = [1, 0, 1] }
+                }
+            }
+            return image
+        }
+        let magenta = PersonDetector { image in
+            .init(width: image.width, height: image.height, values: (0..<(image.width * image.height)).map {
+                let c = image[$0 % image.width, $0 / image.width]
+                return c.y < 0.1 && c.x > 0.9 ? 255 : 0
+            })
+        }
+        func magentaShare(_ colors: [SIMD3<Float>]) -> Double { Double(colors.count { min($0.x, $0.z) - $0.y > 0.35 }) / Double(max(1, colors.count)) }
+        func modelShare() throws -> Double {
+            let c = try GaussianPLY.read(contentsOf: try #require(ScanReconstructor.result(in: scan)))
+            return magentaShare((0..<c.count).map { i in SIMD3(c.shDC[i * 3], c.shDC[i * 3 + 1], c.shDC[i * 3 + 2]) * 0.2820948 + 0.5 })
+        }
+        var p = ScanReconstructor.Parameters()
+        p.workingWidth = 320
+        p.seconds = 1e9
+        p.maxSteps = 120
+        p.maxSplats = 40_000
+        p.align = false
+        p.personDetector = magenta
+        var phases: [String] = []
+        let summary = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).run { phases.append($0.phase.rawValue); return true }
+        #expect(phases.first == "masking" && summary.imagesWithPeople == 6 && summary.peopleNote == nil)
+        #expect(try modelShare() == 0)
+        let points = try #require(PLYWriter.readPointCloud(Data(contentsOf: scan.appendingPathComponent("sparse_pc.ply"))))
+        #expect(points.count > 1000)
+        #expect(magentaShare(points.map { SIMD3(Float($0.color.x), Float($0.color.y), Float($0.color.z)) / 255 }) == 0)
+
+        // Found once is enough.
+        p.maxSteps = 5
+        phases = []
+        #expect(try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).run { phases.append($0.phase.rawValue); return true }.imagesWithPeople == 6)
+        #expect(!phases.contains("masking"))
+
+        // Switched off: the masks go, the person comes.
+        p.hidePeople = false
+        #expect(try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).run().imagesWithPeople == nil)
+        #expect(ScanDatasetReader.imagesWithPeople(root: scan) == nil)
+        #expect(try modelShare() > 0.01)
+
+        // A detector that fails costs the masks, not the model.
+        p.hidePeople = true
+        p.personDetector = PersonDetector { _ in throw PersonDetector.DetectorError.noResult }
+        let failed = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).run()
+        #expect(failed.peopleNote != nil && failed.imagesWithPeople == nil && failed.steps == 5)
+    }
+
     @Test func cancelKeepsTheResultSoFar() throws {
         let room = TestRoom(count: 6, turns: 0.25)
         let (scan, loader) = try room.scan(poses: room.poses)

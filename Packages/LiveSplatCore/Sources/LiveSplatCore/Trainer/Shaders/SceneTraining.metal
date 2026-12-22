@@ -316,6 +316,11 @@ static float3 photoColor(uint packed) {
     return float3(float(packed & 255u), float((packed >> 8) & 255u), float((packed >> 16) & 255u)) / 255.0f;
 }
 
+/// Pixels to leave out (people) have alpha 0.
+static bool photoUsed(uint packed) {
+    return (packed >> 24) != 0;
+}
+
 /// Planes per channel c: 5c + (x, y, x², y², xy); L1 part of the gradient
 /// with respect to the exposure-corrected image.
 kernel void scene_loss_prepare(device const float* image [[buffer(0)]],
@@ -328,9 +333,11 @@ kernel void scene_loss_prepare(device const float* image [[buffer(0)]],
     if (gid.x >= w || gid.y >= h) return;
     uint n = w * h, o = gid.y * w + gid.x;
     float3 target = photoColor(photos[u.source.x + o]);
+    bool used = photoUsed(photos[u.source.x + o]);
     float l1Scale = (1.0f - u.loss.x) * u.gain.w / float(n * 3);
     for (uint c = 0; c < 3; ++c) {
-        float x = u.gain[c] * image[o * 3 + c], y = target[c];
+        // An unused pixel is its own target, so it does not disturb the SSIM of its neighbors.
+        float x = u.gain[c] * image[o * 3 + c], y = used ? target[c] : x;
         float diff = x - y;
         gradient[o * 3 + c] = diff > 0.0f ? l1Scale : (diff < 0.0f ? -l1Scale : 0.0f);
         planes[(c * 5 + 0) * n + o] = x;
@@ -342,7 +349,7 @@ kernel void scene_loss_prepare(device const float* image [[buffer(0)]],
 }
 
 /// Per image row and channel: sums for the exposure fit (x·y, x², over well
-/// exposed pixels) and the squared error; 9 floats per row.
+/// exposed pixels), the squared error and the pixels used; 10 floats per row.
 kernel void scene_row_sums(device const float* image [[buffer(0)]],
                            device const uint* photos [[buffer(1)]],
                            constant SceneUniforms& u [[buffer(2)]],
@@ -350,8 +357,11 @@ kernel void scene_row_sums(device const float* image [[buffer(0)]],
                            uint y [[thread_position_in_grid]]) {
     if (y >= u.sizes.y) return;
     float3 xy = float3(0.0f), xx = float3(0.0f), error = float3(0.0f);
+    float used = 0.0f;
     for (uint x = 0; x < u.sizes.x; ++x) {
         uint o = y * u.sizes.x + x;
+        if (!photoUsed(photos[u.source.x + o])) continue;
+        used += 1.0f;
         float3 target = photoColor(photos[u.source.x + o]);
         float3 value = float3(image[o * 3], image[o * 3 + 1], image[o * 3 + 2]);
         float3 diff = value * u.gain.xyz - target;
@@ -362,10 +372,10 @@ kernel void scene_row_sums(device const float* image [[buffer(0)]],
             xx += value * value;
         }
     }
-    device float* s = sums + y * 9;
+    device float* s = sums + y * 10;
     s[0] = xy.x; s[1] = xy.y; s[2] = xy.z;
     s[3] = xx.x; s[4] = xx.y; s[5] = xx.z;
-    s[6] = error.x; s[7] = error.y; s[8] = error.z;
+    s[6] = error.x; s[7] = error.y; s[8] = error.z; s[9] = used;
 }
 
 /// Separable 11-tap Gaussian, zero padding; gid.z is the plane.
@@ -428,9 +438,14 @@ kernel void scene_loss_combine(device const float* blurredTerms [[buffer(0)]],
                                device const float* planes [[buffer(1)]],
                                constant SceneUniforms& u [[buffer(2)]],
                                device float* gradient [[buffer(3)]],
+                               device const uint* photos [[buffer(4)]],
                                uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= u.sizes.x || gid.y >= u.sizes.y) return;
     uint n = u.sizes.x * u.sizes.y, o = gid.y * u.sizes.x + gid.x;
+    if (!photoUsed(photos[u.source.x + o])) {
+        for (uint c = 0; c < 3; ++c) gradient[o * 3 + c] = 0.0f;
+        return;
+    }
     for (uint c = 0; c < 3; ++c) {
         float g = gradient[o * 3 + c];
         if (u.loss.x > 0.0f) {

@@ -311,6 +311,17 @@ func approx(_ a: Float, _ b: Float, _ tolerance: Float = 1e-4) -> Bool { abs(a -
         #expect(cloud.add(depth: depth, confidence: conf, intrinsics: k, cameraToWorld: pose, stride: 1) { _, _ in [1, 2, 3] } == 0)
     }
 
+    /// A full cloud gets coarser instead of missing what is scanned last.
+    @Test func fullCloudKeepsEveryArea() {
+        let k = CameraIntrinsics(fx: 64, fy: 64, cx: 32, cy: 24, width: 64, height: 48)
+        let depth = DepthMap(width: 64, height: 48, meters: .init(repeating: 1, count: 64 * 48))
+        var cloud = StartPointCloud(voxelSize: 0.001, maxPoints: 5000)
+        for i in 0..<10 { cloud.add(depth: depth, confidence: nil, intrinsics: k, cameraToWorld: Pose(axis: [0, 1, 0], angle: 0, translation: [Float(i) * 2, 0, 0]), stride: 1) { _, _ in [1, 2, 3] } }
+        #expect(cloud.points.count <= 5000 && cloud.points.count > 1000)
+        let perArea = (0..<10).map { i in cloud.points.count { abs($0.position.x - Float(i) * 2) < 1 } }
+        #expect(perArea.min()! * 2 > perArea.max()!, "\(perArea)")
+    }
+
     @Test func colorLookupUsesImageCoordinates() {
         var seen: [SIMD2<Float>] = []
         var cloud = StartPointCloud()

@@ -181,7 +181,7 @@ Das Training beginnt bei halber Auflösung (ca. 960 × 720). Im Feinschliff lauf
 
 ### T9 Drei Rechenwerke parallel (neu in dieser Kombination)
 
-Die GPU trainiert und rendert. Die Neural Engine verdichtet Tiefe und erkennt Unschärfe, Personen und Spiegel. Die CPU wählt Keyframes und plant die Arbeit. Dank gemeinsamem Speicher werden Kamerapuffer ohne Kopie übergeben (IOSurface, CVMetalTextureCache).
+Die GPU trainiert und rendert. Die Neural Engine verdichtet Tiefe und erkennt Personen (nach dem Scan, Apples Vision, E67). Die CPU wählt Keyframes und plant die Arbeit. Dank gemeinsamem Speicher werden Kamerapuffer ohne Kopie übergeben (IOSurface, CVMetalTextureCache).
 
 ### T10 Kernel-Technik (belegt)
 
@@ -231,7 +231,7 @@ Die Aufnahme entscheidet über die Endqualität mehr als jeder Trainingstrick. D
 - **Belichtung:** Nach einer Sekunde Automatik werden Belichtung und Weißabgleich über das konfigurierbare Kameragerät von ARKit fixiert.
 - **Keyframes:** Neu ab 5 cm Bewegung oder 5° Drehung, aus einem Fenster von acht Frames gewinnt das schärfste. Unschärfe wird vorab aus Drehrate und Belichtungszeit geschätzt und per Kantenmaß auf der GPU bestätigt.
 - **Abdeckung:** Ein Keyframe zählt nur, wenn er neue Fläche oder einen neuen Blickwinkel bringt.
-- **Masken:** Personen werden per Segmentierung ausgeblendet, damit Kollegen auf der Baustelle nicht als Geister im Modell landen.
+- **Masken:** Personen werden nach dem Scan auf den gespeicherten Fotos erkannt und ausgeblendet (E67), damit Kollegen auf der Baustelle nicht als Geister im Modell landen.
 
 **Führung im Bild:** Über dem Kamerabild liegt der entstehende Splat. Rot markierte Bereiche haben zu wenige Blickwinkel oder hohen Fehler, ein Hinweis „näher ran“ erscheint, wenn die Detaildichte nicht reicht.
 
@@ -270,7 +270,7 @@ AnySplat sagt aus unkalibrierten Bildern in einem Durchlauf Gaussians und Kamera
 LiveSplat wird in Swift und Metal gebaut, ohne Rust oder plattformübergreifende Grafikschicht. Die größten Geschwindigkeitshebel sind Apple-spezifisch, und wgpu oder Vulkan-Brücken verdecken genau diese.
 
 - **Sprache und UI:** Swift 6, SwiftUI.
-- **Aufnahme:** ARKit (Posen, LiDAR-Tiefe, Ebenen, Personensegmentierung).
+- **Aufnahme:** ARKit (Posen, LiDAR-Tiefe, Ebenen). Personen erkennt Apples Vision nach dem Scan.
 - **GPU:** Metal Shading Language für alle Trainings- und Render-Kernels, MetalFX für Hochskalierung und Frame-Interpolation.
 - **Neural Engine:** Core ML für Tiefenverdichtung und Masken.
 - **CPU:** Accelerate für Bundle Adjustment und Statistik.
@@ -301,7 +301,7 @@ Für Live-Scans braucht LiveSplat nur ein einziges neuronales Netz, für die Tie
 | Tiefe an Glas und Fenstern | Prompt Depth Anything Small-Transparent | auf transparente Objekte nachtrainiert | ungeklärt, vor Einbau prüfen |
 | Szenenmodell | flache Gaussians, trainiert mit dem normalen 3DGS-Rasterizer und Flachheits-Regularisierung | bessere Geometrie, schnellere Konvergenz, 100 % 3DGS-kompatibel | eigen |
 | Trainer | msplat als Basis, plus T1–T11 | schnellste belegte Metal-Grundlage | Apache 2.0 |
-| Personen ausblenden | ARKit-Personensegmentierung | eingebaut | Systemframework |
+| Personen ausblenden | Vision, `VNGeneratePersonSegmentationRequest` | im System enthalten | Systemframework |
 | Unschärfe | Drehrate und Kantenmaß | ohne Netz schneller | eigen |
 
 Bewusst nicht in Phase 1: VGGT, AnySplat und SHARP, weil sie Posen und Geometrie schätzen, die ARKit und LiDAR schon messen. DepthPro2 entfällt im App-Store-Build, weil seine Lizenz nur nichtkommerzielle Forschung erlaubt.

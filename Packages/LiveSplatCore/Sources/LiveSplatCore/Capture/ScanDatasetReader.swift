@@ -11,6 +11,8 @@ public struct ScanFrameInfo: Sendable {
     /// LiDAR depth (16-bit PNG, millimeters) and confidence, if stored.
     public var depthPath: String? = nil
     public var confidencePath: String? = nil
+    /// People to leave out (E67); nil if there are none in this image.
+    public var maskPath: String? = nil
 }
 
 public enum ScanDatasetReader {
@@ -50,7 +52,8 @@ public enum ScanDatasetReader {
             return ScanFrameInfo(imagePath: path, cameraToWorld: pose,
                                  intrinsics: CameraIntrinsics(fx: fx, fy: fy, cx: cx, cy: cy, width: Int(w), height: Int(h)),
                                  depthPath: entry["depth_file_path"] as? String,
-                                 confidencePath: entry["confidence_file_path"] as? String)
+                                 confidencePath: entry["confidence_file_path"] as? String,
+                                 maskPath: (entry["mask_path"] as? String).flatMap { $0 == blankMask ? nil : $0 })
         }
         .sorted { $0.imagePath < $1.imagePath }
     }
@@ -71,6 +74,42 @@ public enum ScanDatasetReader {
         object["frames"] = raw
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: url, options: .atomic)
+    }
+
+    // MARK: People (E67)
+
+    /// Mask shared by all images without people. Nerfstudio wants a mask
+    /// for every image or for none.
+    static let blankMask = "masks/none.png"
+    private static let peopleKey = "livesplat_images_with_people"
+
+    /// Number of images with people, nil if nobody has looked for them yet.
+    public static func imagesWithPeople(root: URL) -> Int? {
+        guard let data = try? Data(contentsOf: root.appendingPathComponent("transforms.json")),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return object[peopleKey] as? Int
+    }
+
+    /// Lists the masks (image path -> mask path, files already written) in
+    /// transforms.json; nil takes all masks out again and deletes them.
+    public static func writeMasks(root: URL, _ masks: [String: String]?) throws {
+        let url = root.appendingPathComponent("transforms.json")
+        guard var object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+              var raw = object["frames"] as? [[String: Any]] else { throw ReadError.malformed("transforms.json without frames") }
+        if let masks, !masks.isEmpty {
+            guard let w = (raw.first?["w"] ?? object["w"]) as? Int, let h = (raw.first?["h"] ?? object["h"]) as? Int else {
+                throw ReadError.malformed("image size missing")
+            }
+            try PersonMask(width: w, height: h, hidden: .init(repeating: false, count: w * h)).png.write(to: root.appendingPathComponent(blankMask))
+        }
+        for i in raw.indices {
+            let path = raw[i]["file_path"] as? String ?? ""
+            raw[i]["mask_path"] = masks.flatMap { $0.isEmpty ? nil : $0[path] ?? blankMask }
+        }
+        object["frames"] = raw
+        object[peopleKey] = masks?.count
+        try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic)
+        if masks?.isEmpty ?? true { try? FileManager.default.removeItem(at: root.appendingPathComponent("masks")) }
     }
 
     /// Scan mode recorded by the capture app, if any.

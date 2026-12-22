@@ -31,6 +31,12 @@ enum ComputeQuality: String, CaseIterable, Identifiable {
     }
 }
 
+/// Whether people are left out of the model (E67).
+enum HidePeople {
+    static let storageKey = "compute.hidePeople"
+    static var isOn: Bool { UserDefaults.standard.object(forKey: storageKey) as? Bool ?? true }
+}
+
 /// Lets the training thread pause (app in the background, where iOS refuses
 /// GPU work) and stop.
 final class RunControl: @unchecked Sendable {
@@ -67,7 +73,7 @@ final class ReconstructModel {
 
     let scan: URL
     private(set) var phase = Phase.running
-    private(set) var progress = ScanReconstructor.Progress(phase: .aligning, fraction: 0)
+    private(set) var progress = ScanReconstructor.Progress(phase: HidePeople.isOn ? .masking : .aligning, fraction: 0)
     private(set) var preview: UIImage?
     private(set) var stopping = false
     @ObservationIgnored private let control = RunControl()
@@ -86,6 +92,7 @@ final class ReconstructModel {
                 var parameters = ScanReconstructor.Parameters()
                 parameters.seconds = seconds
                 parameters.previewEvery = 6
+                parameters.hidePeople = HidePeople.isOn
                 parameters.beforeStep = { control.proceed() }
                 parameters.depth = .best(parameters: DepthUpsampler.Parameters(maxDepth: mode.maxDepthMeters))
                 let report: (ScanReconstructor.Progress) -> Bool = { progress in
@@ -178,7 +185,7 @@ struct ReconstructView: View {
         .onChange(of: model.phase) { _, phase in
             UIApplication.shared.isIdleTimerDisabled = phase == .running
             // Without a problem to report, go straight to the result.
-            if case .finished(let summary) = phase, summary.note == nil, summary.keptOld != true { done() }
+            if case .finished(let summary) = phase, summary.note == nil, summary.peopleNote == nil, summary.keptOld != true { done() }
         }
         .sensoryFeedback(.success, trigger: model.phase) { _, phase in
             if case .finished = phase { true } else { false }
@@ -213,6 +220,7 @@ struct ReconstructView: View {
                 stage(.placing, "Fertiges Modell und Fotos laden")
                 stage(.training, "Splats weiter an den Fotos trainieren")
             } else {
+                if HidePeople.isOn { stage(.masking, "Personen in den Bildern suchen") }
                 stage(.aligning, "Kamerapositionen aus den Bildern bestimmen")
                 stage(.placing, "Splats auf die gemessenen Flächen setzen")
                 stage(.training, "Splats an den Fotos trainieren")
@@ -248,7 +256,7 @@ struct ReconstructView: View {
     }
 
     private func stage(_ phase: ScanReconstructor.Phase, _ text: LocalizedStringKey) -> some View {
-        let order: [ScanReconstructor.Phase] = [.aligning, .placing, .training]
+        let order: [ScanReconstructor.Phase] = [.masking, .aligning, .placing, .training]
         let current = order.firstIndex(of: model.progress.phase) ?? 0, own = order.firstIndex(of: phase) ?? 0
         return HStack(spacing: 12) {
             Group {
@@ -279,6 +287,10 @@ struct ReconstructView: View {
             if let note = summary.note {
                 Text(summary.keptOld == true ? "Vorzeitig beendet." : "Vorzeitig beendet, der Stand bis dahin ist gespeichert.")
                     .font(.headline).multilineTextAlignment(.center)
+                Text(note).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            if let note = summary.peopleNote {
+                Text("Personen konnten nicht ausgeblendet werden.").font(.headline).multilineTextAlignment(.center)
                 Text(note).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             PrimaryActionButton(title: "Ergebnis ansehen", action: done)

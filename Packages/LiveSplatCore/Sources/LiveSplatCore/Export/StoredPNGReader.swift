@@ -1,6 +1,6 @@
 import Foundation
 
-/// Reads the 16-bit depth PNGs written by LiveSplat (stored deflate blocks only).
+/// Reads the grayscale PNGs written by LiveSplat: depth, confidence, masks (no row filters).
 public enum StoredPNGReader {
     public struct Gray16: Sendable {
         public var width: Int
@@ -47,7 +47,7 @@ public enum StoredPNGReader {
         return Gray8(width: width, height: height, values: values)
     }
 
-    /// Size and the filtered scanlines of a grayscale PNG with stored blocks.
+    /// Size and the filtered scanlines of a grayscale PNG.
     private static func rawRows(_ data: Data, bitDepth: UInt8) throws -> (Int, Int, [UInt8]) {
         let b = [UInt8](data)
         guard b.count > 8, b[0] == 0x89 else { throw ReadError.unsupported("no PNG signature") }
@@ -65,18 +65,12 @@ public enum StoredPNGReader {
             if type == "IDAT" { idat += body }
             i += 12 + length
         }
-        // zlib header, then stored blocks: BFINAL/BTYPE byte, LEN, NLEN, data.
+        // Two bytes of zlib header, then the deflate stream.
+        guard idat.count > 2 else { throw ReadError.unsupported("truncated") }
         var raw: [UInt8] = []
-        var p = 2
-        while true {
-            guard p + 5 <= idat.count else { throw ReadError.unsupported("truncated") }
-            let header = idat[p]
-            guard header & 0b110 == 0 else { throw ReadError.unsupported("compressed blocks (not written by LiveSplat)") }
-            let len = Int(idat[p + 1]) | Int(idat[p + 2]) << 8
-            raw += idat[(p + 5)..<(p + 5 + len)]
-            p += 5 + len
-            if header & 1 == 1 { break }
-        }
+        raw.reserveCapacity((width * Int(bitDepth) / 8 + 1) * height)
+        do { try Inflate.inflate(idat, from: 2, into: &raw) } catch { throw ReadError.unsupported("damaged data") }
+        guard raw.count >= (width * Int(bitDepth) / 8 + 1) * height else { throw ReadError.unsupported("truncated") }
         return (width, height, raw)
     }
 }

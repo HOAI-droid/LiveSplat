@@ -1,11 +1,31 @@
 import LiveSplatCore
 import SwiftUI
 
-/// Packs a scan folder (Nerfstudio dataset with images, depth, poses and
-/// splats) into one .zip for training on a PC, then offers the share sheet.
+/// Packs a scan into one .zip for training on a PC, as the Nerfstudio dataset
+/// it is stored as or in COLMAP's layout, then offers the share sheet.
 struct DatasetShareView: View {
     let scan: ScanSummary
 
+    enum Format: String, CaseIterable, Identifiable {
+        case nerfstudio, colmap
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .nerfstudio: "Nerfstudio"
+            case .colmap: "COLMAP"
+            }
+        }
+        var explanation: LocalizedStringKey {
+            switch self {
+            case .nerfstudio: "Der ganze Scan: Bilder, Tiefe, Konfidenz, Posen und Splats, metrisch. Für Nerfstudio, Brush und eigene Skripte."
+            case .colmap: "Bilder, Kameras und Startpunkte in der Ordnung von COLMAP, metrisch. Für 3D Gaussian Splatting, gsplat, Postshot und andere. Tiefe und Splats sind nicht dabei."
+            }
+        }
+    }
+
+    @AppStorage("dataset.format") private var format = Format.nerfstudio
+    @State private var packing = false
+    @State private var showsPeople = false
     @State private var fraction = 0.0
     @State private var archive: URL?
     @State private var errorMessage: String?
@@ -30,15 +50,29 @@ struct DatasetShareView: View {
                     .buttonStyle(.borderedProminent)
                 } else if let errorMessage {
                     ContentUnavailableView("Packen nicht möglich", systemImage: "exclamationmark.triangle", description: Text(errorMessage))
-                } else {
+                } else if packing {
                     ProgressView(value: fraction) {
                         Text("Datensatz wird gepackt …")
                     }
+                } else {
+                    Picker("Format", selection: $format) {
+                        ForEach(Format.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Button { Task { await pack() } } label: {
+                        Label("Packen", systemImage: "doc.zipper").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                Text("Nerfstudio-Format mit Bildern, Tiefe, Konfidenz, Posen und Splats, metrisch. Am PC z. B. mit gsplat oder Brush weitertrainieren.")
+                Text(format.explanation)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                if showsPeople {
+                    Label("Die Fotos bleiben unverändert: Ausgeblendete Personen sind darauf zu sehen.", systemImage: "person.fill.questionmark")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(Theme.screenPadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -48,7 +82,7 @@ struct DatasetShareView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Schließen") { dismiss() } }
             }
         }
-        .task { await pack() }
+        .onAppear { showsPeople = (ScanDatasetReader.imagesWithPeople(root: scan.url) ?? 0) > 0 }
         .onDisappear {
             // The archive is a copy; the share sheet has finished with it.
             if let archive { try? FileManager.default.removeItem(at: archive) }
@@ -56,13 +90,19 @@ struct DatasetShareView: View {
     }
 
     private func pack() async {
-        let folder = scan.url
-        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(folder.lastPathComponent + ".zip")
+        packing = true
+        defer { packing = false }
+        let folder = scan.url, format = format
+        let name = folder.lastPathComponent + (format == .colmap ? "_colmap" : "")
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(name + ".zip")
         do {
             try? FileManager.default.removeItem(at: destination)
             let progress = ProgressRelay { value in fraction = value }
-            try await Task.detached(priority: .userInitiated) {
-                try ZipWriter.zip(folder: folder, to: destination) { progress.send($0) }
+            _ = try await Task.detached(priority: .userInitiated) {
+                switch format {
+                case .nerfstudio: try ZipWriter.zip(folder: folder, to: destination, progress: { progress.send($0) })
+                case .colmap: try ZipWriter.zip(ColmapDataset.entries(scan: folder, name: name), to: destination, progress: { progress.send($0) })
+                }
             }.value
             archive = destination
         } catch {

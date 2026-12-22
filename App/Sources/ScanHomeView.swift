@@ -20,6 +20,7 @@ struct ScanHomeView: View {
     /// Sharpening asked for in the viewer; starts once the viewer has closed and freed its memory.
     @State private var pendingSharpen: ReconstructRequest?
     @State private var sharing: ScanSummary?
+    @AppStorage(HidePeople.storageKey) private var hidePeople = true
     @AppStorage(ComputeQuality.storageKey) private var computeQuality = ComputeQuality.standard
 
     var body: some View {
@@ -142,6 +143,16 @@ struct ScanHomeView: View {
                 }
                 .labelsHidden()
                 .font(.caption)
+            }
+            Divider()
+            Toggle(isOn: $hidePeople) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Personen ausblenden")
+                        .font(.subheadline)
+                    Text("Wer durchs Bild läuft, kommt nicht ins Modell.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .padding(16)

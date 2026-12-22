@@ -24,6 +24,15 @@ LiveSplat erzeugt aus einem LiDAR-Scan mit dem iPhone fotorealistische 3D-Modell
 
 Ist das Modell noch zu weich, rechnet „Nachschärfen“ am fertigen Modell weiter (+2, +5 oder +15 min): im Viewer über den Zauberstab oben, oder den Scan in der Liste gedrückt halten. Das geht mehrmals, der Gewinn wird jedes Mal kleiner. Das bisherige Modell wird nur ersetzt, wenn das neue die Fotos besser trifft. Maße und gespeicherte Ansichten bleiben. Verwackelte Fotos und Stellen, die nicht aufgenommen wurden, verbessert es nicht.
 
+## Personen ausblenden
+
+Ist „Personen ausblenden“ an (Standard), sucht die App nach dem Scan in jedem Foto nach Personen und lässt sie beim Berechnen weg. Fotos und Poster von Menschen an der Wand sollen erhalten bleiben.
+
+- Eine Stelle, vor der immer jemand stand, bleibt leer. Sie braucht mindestens ein paar Bilder ohne die Person.
+- Schatten und Spiegelbilder von Personen können sichtbar bleiben.
+- **Die Fotos selbst werden nicht verändert.** Wer den Datensatz teilt, teilt auch Fotos, auf denen Personen zu sehen sind.
+- Schon berechnete Modelle ändern sich erst mit „Neu berechnen (von vorn)“.
+
 ## Ansehen
 
 Räume öffnen von innen: ein Finger zum Umsehen, zwei Finger zum Verschieben, Auf- und Zuziehen zum Vor- und Zurückgehen, Doppeltippen zurück zum Start. Der Knopf mit den Pfeilen wechselt zur Ansicht von außen.
@@ -38,6 +47,7 @@ Im Viewer das Lineal wählen und zwei Punkte antippen. Für genaue Werte einmal 
 - **.ply:** Standardformat für Desktop-Werkzeuge.
 - **glTF (.glb):** mit der Erweiterung `KHR_gaussian_splatting`.
 - **Quest-Preset:** begrenzt das Modell auf 500.000 Splats.
+- **Datensatz (.zip):** zum Weitertrainieren am Computer. Den Scan in der Liste gedrückt halten, „Datensatz teilen“, dann das Format wählen: „Nerfstudio“ (alles, auch Tiefe) oder „COLMAP“ (Bilder, Kameras, Startpunkte). Erst nach dem Berechnen teilen, dann sind die korrigierten Kamerapositionen enthalten.
 
 ## Häufige Fragen
 

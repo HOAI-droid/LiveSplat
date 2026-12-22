@@ -71,6 +71,28 @@ import Testing
     }
 
     /// Camera and higher SH bands against central differences of the loss.
+    /// Whatever a photo shows where it is masked changes nothing, at full and at half size.
+    @Test(.enabled(if: device != nil)) func maskedPixelsDoNotTrain() throws {
+        let (cloud, views) = scene()
+        let mask = PersonMask(width: 80, height: 60, hidden: (0..<4800).map { (20..<50).contains($0 % 80) && (10..<46).contains($0 / 80) })
+        func run(_ paint: SIMD3<Float>?, fraction: Double) throws -> (splats: [Float], psnr: Double) {
+            var p = SceneTrainer.Parameters()
+            p.coarseUntil = 0.5
+            let gpu = try SceneTrainer(cloud: cloud, views: views.map { .init(camera: $0.camera, depth: nil) }, parameters: p, device: Self.device,
+                                       mask: { _ in paint == nil ? nil : mask }) { v in
+                var image = views[v].image
+                if let paint { for i in 0..<4800 where mask.hidden[i] { image[i % 80, i / 80] = paint } }
+                return image
+            }
+            return (try gpu.gradients(view: 1, fraction: fraction).splats, try gpu.photoPSNR(1))
+        }
+        for fraction in [0.1, 0.9] {
+            let dark = try run([0, 0, 0], fraction: fraction), bright = try run([1, 0, 1], fraction: fraction), without = try run(nil, fraction: fraction)
+            #expect(dark.splats == bright.splats && dark.psnr == bright.psnr)
+            #expect(dark.splats != without.splats && dark.splats.contains { $0 != 0 })
+        }
+    }
+
     @Test(.enabled(if: device != nil)) func cameraAndHarmonicsMatchFiniteDifferences() throws {
         let (cloud, views) = scene(degree: 2)
         let v = 0, k = views[v].camera.intrinsics

@@ -362,7 +362,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         device.unlockForConfiguration()
 
         status.exposureLocked = true
-        ioQueue.async { [self] in
+        ioQueue.async { [self, exposure, iso] in
             writer?.metadata.exposureDurationSeconds = exposure
             writer?.metadata.iso = iso
             writer?.metadata.whiteBalanceGains = gains

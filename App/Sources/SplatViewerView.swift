@@ -491,7 +491,7 @@ struct MetalSplatView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, @preconcurrency MTKViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, MTKViewDelegate, UIGestureRecognizerDelegate {
         var parent: MetalSplatView
         let renderer: MetalSplatRenderer
         let queue: (any MTLCommandQueue)?

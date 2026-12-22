@@ -260,7 +260,7 @@ struct CoverageOverlay: UIViewRepresentable {
     func updateUIView(_ view: MTKView, context: Context) {}
 
     @MainActor
-    final class Coordinator: NSObject, @preconcurrency MTKViewDelegate {
+    final class Coordinator: NSObject, MTKViewDelegate {
         let session: ARSession
         let renderer: MetalSplatRenderer
         let queue: (any MTLCommandQueue)?

@@ -253,7 +253,7 @@ public final class SceneTrainer {
         depthOffsets = places
         let weights = try make(PhotometricLoss.kernel.count * 4)
         self.weights = weights
-        PhotometricLoss.kernel.withUnsafeBytes { memcpy(weights.contents(), $0.baseAddress!, $0.count) }
+        PhotometricLoss.kernel.withUnsafeBytes { _ = memcpy(weights.contents(), $0.baseAddress!, $0.count) }
 
         let count = cloud.count
         self.count = count

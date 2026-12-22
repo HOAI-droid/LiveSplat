@@ -292,7 +292,7 @@ Die Verbreiterung zu feiner Splats am Ende (`DetailLimit`) kostet keine Schärfe
 
 | Variante | Raum | ruhige Hälfte | feine Kanten | Splats am Ende |
 | --- | --- | ---: | ---: | ---: |
-| Start 480 px | 45260920 | 26,98 dB | 20 % | 425 662 |
+| Start 480 px | 45260920 | 26,98 dB | 20 % | 420 298 |
 | **Start 960 px** | 45260920 | 27,27 | **24 %** | 909 633 |
 | Start 480 px, stärker verdichtet (`growth=0.3,threshold=0.0001`) | 45260920 | 27,30 | 22 % | 596 456 |
 | Start 960 px, stärker verdichtet | 45260920 | 27,27 | 24 % | 1 090 974 |

@@ -20,6 +20,9 @@ usage:
   livesplat-bench score --dataset <scan-dir> --file <splats> [--holdout 8] [--preview <png> [--views 3,40]]
   livesplat-bench quality --dataset <scan-dir> --file <splats> [--holdout 8] [--preview <png>]
   livesplat-bench cutout --dataset <scan-dir> --file <splats> [--around x,y,z,r [--arc 220] [--up z]] [--preview <png>]
+  livesplat-bench mesh --dataset <scan-dir> --file <splats> [--out <dir>] [--box x0,y0,z0,x1,y1,z1] [--voxel <mm>] [--triangles 400000]
+                       [--texture 8192] [--pages 1] [--source both|splats|lidar] [--cache <dir>] [--set name=value,...] [--preview <png>]
+                         with --out: writes the file as the app does [--format glb|usdz|obj|stl] [--detail light|fine|maximum]
   livesplat-bench people --dataset <scan-dir>
   livesplat-bench colmap --dataset <scan-dir> --out <dir|file.zip>
   livesplat-bench align --dataset <scan-dir>
@@ -47,6 +50,7 @@ cutout    proposal for cutting out an object: box and support height; --preview 
           model, what would go in red, and the rest; --around simulates a walk around a place
 score     PSNR/SSIM of a splat file on held-out photos, on the half with the least motion blur,
           and the share of the image veiled by floating splats
+mesh      textured triangle mesh of a scan (E75), judged on photos the training did not use
 people    finds people in the photos and writes masks (macOS); refine does it by itself
 colmap    the scan as a COLMAP dataset (images, sparse/0, masks)
 refine    what the app does after a scan: align, start splats, training on the GPU (macOS); result in
@@ -390,6 +394,49 @@ do {
         let result = try SceneBench.cutout(cloud, frames: try ScanDatasetReader.frames(root: directory(path)), around: around,
                                            arc: Float(options["arc"] ?? "") ?? 360, preview: options["preview"].map { URL(fileURLWithPath: $0) })
         print(result)
+
+    case "mesh":
+        // Textured mesh (E75) with photos kept out of the training as the judge.
+        guard let path = options["dataset"], let file = options["file"] else { fail("mesh needs --dataset <scan-dir> --file <splats>") }
+        var mesh = MeshBench.Options()
+        if let v = options["voxel"].flatMap(Float.init) { mesh.parameters.voxel = v / 1000 }
+        if let v = options["triangles"].flatMap({ Int($0) }) { mesh.parameters.triangles = v }
+        if let v = options["source"] { mesh.source = v }
+        for pair in (options["set"] ?? "").split(separator: ",") {
+            let parts = pair.split(separator: "="), v = parts.count == 2 ? Float(parts[1]) : nil
+            guard let v else { fail("--set name=value,...") }
+            switch parts[0] {
+            case "agree0": mesh.parameters.agree.0 = v
+            case "agree1": mesh.parameters.agree.1 = v
+            case "smoothing": mesh.parameters.smoothing = Int(v)
+            case "seams": mesh.parameters.texture.smoothness = v
+            case "blur": mesh.parameters.texture.blurHalf = v
+            case "candidates": mesh.parameters.texture.candidates = Int(v)
+            case "level": mesh.parameters.texture.level = v > 0
+            case "views": mesh.parameters.maxViews = Int(v)
+            default: fail("unknown value \(parts[0])")
+            }
+        }
+        mesh.cache = options["cache"].map { directory($0) }
+        if let v = options["texture"].flatMap({ Int($0) }) { mesh.parameters.texture.size = v; mesh.texture = v > 0 }
+        if let v = options["pages"].flatMap({ Int($0) }) { mesh.parameters.texture.pages = v }
+        if let v = options["eval-width"].flatMap({ Int($0) }) { mesh.evalWidth = v }
+        let corners = (options["box"] ?? "").split(separator: ",").compactMap { Float($0) }
+        if corners.count == 6 { mesh.box = ClipBox(min: SIMD3(corners[0], corners[1], corners[2]), max: SIMD3(corners[3], corners[4], corners[5])) }
+        let cloud = try GaussianPLY.read(contentsOf: URL(fileURLWithPath: file))
+        if let out = options["out"] {
+            var export = MeshExportOptions()
+            export.clip = mesh.box
+            if let v = options["detail"] { export.detail = MeshExportOptions.Detail(rawValue: v) ?? .fine }
+            for name in (options["format"] ?? "glb").split(separator: ",") {
+                guard let format = MeshFormat(rawValue: String(name)) else { fail("unknown format \(name)") }
+                export.format = format
+                print(try MeshBench.export(ScanReconstructor(scan: directory(path)), cloud: cloud, to: directory(out), options: export, cache: mesh.cache))
+            }
+            break
+        }
+        print(try MeshBench.run(ScanReconstructor(scan: directory(path)), cloud: cloud, options: mesh,
+                                preview: options["preview"].map { URL(fileURLWithPath: $0) }))
 
     case "chunks":
         // R3: share of splats the viewer still projects and sorts after chunk

@@ -4,7 +4,7 @@ title: LiveSplat – Hilfe
 
 # LiveSplat – Hilfe und Kontakt
 
-LiveSplat erzeugt aus einem LiDAR-Scan mit dem iPhone fotorealistische 3D-Modelle (Gaussian Splats) und exportiert sie als .ply, .spz oder glTF.
+LiveSplat erzeugt aus einem LiDAR-Scan mit dem iPhone fotorealistische 3D-Modelle (Gaussian Splats) und exportiert sie als .ply, .spz oder glTF oder als texturiertes 3D-Netz (GLB, USDZ, OBJ, STL).
 
 ## Voraussetzungen
 
@@ -67,6 +67,10 @@ Im Viewer das Lineal wählen und zwei Punkte antippen. Für genaue Werte einmal 
 - **glTF (.glb):** mit der Erweiterung `KHR_gaussian_splatting`.
 - **Quest-Preset:** begrenzt das Modell auf 500.000 Splats.
 - **Datensatz (.zip):** zum Weitertrainieren am Computer. Den Scan in der Liste gedrückt halten, „Datensatz teilen“, dann das Format wählen: „Nerfstudio“ (alles, auch Tiefe) oder „COLMAP“ (Bilder, Kameras, Startpunkte). Erst nach dem Berechnen teilen, dann sind die korrigierten Kamerapositionen enthalten.
+
+### Kann ich das Modell in Blender, CAD oder für den 3D-Druck verwenden?
+
+Ja. Im Export oben „3D-Netz“ wählen. GLB passt für Blender, SketchUp, Rhino und Spiele-Engines, USDZ für iPhone, iPad und Mac, OBJ (als .zip mit Textur) für fast jedes 3D-Programm und STL für CAD und 3D-Druck, dort ohne Farbe und in Millimetern. Ein vorheriger Zuschnitt gilt auch hier. Das Netz ist ein maßstäbliches Abbild, kein bearbeitbares CAD-Modell. Glas, Spiegel und sehr dünne Teile zeigt es schlechter als die Splats. Es geht nur mit eigenen Scans, weil die Textur aus den Fotos kommt.
 
 ## Häufige Fragen
 

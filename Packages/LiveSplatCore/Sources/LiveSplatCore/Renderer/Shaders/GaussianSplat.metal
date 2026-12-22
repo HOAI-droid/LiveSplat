@@ -19,13 +19,13 @@ struct Uniforms {
     float4x4 view;        // world -> camera
     float4 intrinsics;    // fx, fy, cx, cy
     float4 cameraNear;    // camera position xyz, near
-    uint4 sizes;          // width, height, count, shDegree
+    uint4 sizes;          // width, height, count, shDegree (+ 256: depth instead of color)
 };
 
 struct SplatRecord {
     float4 centerRadiusOpacity; // center px (x, y), half length px, opacity
     float4 conic;               // a, b, c, half width px
-    float4 color;               // rgb, angle of the long axis
+    float4 color;               // rgb (or 1 / depth and its slope), angle of the long axis
 };
 
 struct SortParams {
@@ -164,9 +164,24 @@ kernel void splat_preprocess(device const uint* core [[buffer(0)]],  // 8 words 
 
     float opacity = 1.0f / (1.0f + exp(-float(scaleZOpacity.y)));
     float3 dir = normalize(world - u.cameraNear.xyz);
-    uint degree = u.sizes.w;
+    uint degree = u.sizes.w & 255u;
     uint restCount = (degree + 1) * (degree + 1) - 1;
-    float3 color = shColor(float3(float(dcRG.x), float(dcRG.y), float(dcB.x)), shRest, i, degree, restCount, dir);
+    float3 color;
+    if ((u.sizes.w & 256u) != 0) {
+        // The splat as a small plane: 1 / depth is linear in the picture
+        // (same as SplatPlane.inverseDepth).
+        color = float3(1.0f / depth, 0.0f, 0.0f);
+        float small = min(s.x, min(s.y, s.z)), large = max(s.x, max(s.y, s.z));
+        float3 n = W * (small == s.x ? R[0] : (small == s.y ? R[1] : R[2]));
+        float3 ray = t / depth;
+        float facing = dot(n, ray);
+        if (abs(facing) > 0.2f * length(ray) && small < 0.5f * (s.x + s.y + s.z - small - large)) {
+            color.y = n.x / fx / facing / depth;
+            color.z = -n.y / fy / facing / depth;
+        }
+    } else {
+        color = shColor(float3(float(dcRG.x), float(dcRG.y), float(dcB.x)), shRest, i, degree, restCount, dir);
+    }
 
     // The quad is turned along the ellipse and ends where the splat falls
     // below 1/255 (E70): most splats are thin, and a square around them
@@ -285,6 +300,17 @@ fragment float4 splat_fragment(SplatVertexOut in [[stage_in]]) {
     float alpha = min(0.99f, in.color.a * exp(power));
     if (alpha < 1.0f / 255.0f) discard_fragment();
     return float4(in.color.rgb * alpha, alpha); // premultiplied
+}
+
+// Surface of the splats for the mesh export (E75): mean of 1 / depth in x,
+// opacity in the alpha channel.
+fragment float4 splat_depth(SplatVertexOut in [[stage_in]]) {
+    float2 d = in.offset;
+    float power = -0.5f * (in.conic.x * d.x * d.x + in.conic.z * d.y * d.y) - in.conic.y * d.x * d.y;
+    if (power > 0.0f) discard_fragment();
+    float alpha = min(0.99f, in.color.a * exp(power));
+    if (alpha < 1.0f / 255.0f) discard_fragment();
+    return float4(alpha * max(0.0f, in.color.x + in.color.y * d.x + in.color.z * d.y), 0.0f, 0.0f, alpha);
 }
 
 // Overdraw view (E72): counts the shaded layers per pixel (additive target),

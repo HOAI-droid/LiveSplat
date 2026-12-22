@@ -378,6 +378,36 @@ Misst Ausrichtung (Boden auf Y = 0, Wände achsparallel), Ausdünnen und je Form
 
 Ausrichtung für 1 Mio. Splats: Schätzen 456 ms, Anwenden 27 ms, Ausdünnen 238 ms. Zufällige Splats sind der ungünstige Fall für die Kompression; echte Scans liegen näher an den Instant-Splats. **Offen:** Messung auf dem iPhone, Öffnen in SuperSplat und auf der Quest 3.
 
+### 3D-Netz (E75)
+
+```bash
+# Form und Textur bewerten; --cache hebt die Tiefenbilder der Splats auf (auf der CPU etwa 0,6 s je Bild)
+swift run -c release livesplat-bench mesh --dataset <scan> --file <scan>/trained_splats.ply --cache <ordner> --preview netz.png
+# Dateien schreiben wie die App
+swift run -c release livesplat-bench mesh --dataset <scan> --file <splats> --out <ordner> --format glb,usdz,obj,stl --detail fine
+# nur ein Teil der Szene
+swift run -c release livesplat-bench mesh --dataset <scan> --file <splats> --box x0,y0,z0,x1,y1,z1 --preview teil.png
+```
+
+Zwei ARKitScenes-Räume, jedes 8. Bild nie benutzt, 400 000 Dreiecke, Textur 8192². „LiDAR“ ist der Abstand zur LiDAR-Tiefe nie benutzter Bilder; dB, SSIM und feine Kanten auf der ruhigen Hälfte dieser Fotos bei 480 px, nur wo das Netz Fläche hat.
+
+| Raum | Tiefe | Raster | LiDAR Mitte / 90 % | PSNR | SSIM | feine Kanten |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | nur LiDAR | 6,8 mm | 6,6 / 28 mm | 22,13 dB | 0,837 | 52 % |
+| 1 | nur Splats | 6,8 mm | 13,6 / 39 mm | 23,42 dB | 0,855 | 55 % |
+| 1 | beide | 6,8 mm | 7,9 / 31 mm | 23,12 dB | 0,856 | 55 % |
+| 1 | beide, Standard der App | 9,3 mm | 7,9 / 31 mm | 23,07 dB | 0,855 | 55 % |
+| 1 | beide | 10 mm | 7,9 / 31 mm | 23,06 dB | 0,855 | 54 % |
+| 1 | beide | 4,6 mm | 8,1 / 34 mm | 23,10 dB | 0,854 | 54 % |
+| 2 | beide | 5,6 mm | 9,2 / 38 mm | 22,62 dB | 0,855 | 40 % |
+
+- Nur Splats trifft die Fotos etwas besser, lässt Wände aber sichtbar wellig; die App nimmt deshalb beide. Ein feineres Raster als etwa das Dreifache eines Tiefenpixels bringt nichts und kostet bis zu 2 GB und 71 s fürs Vereinfachen. Die App wählt es danach (9,3 mm in Raum 1).
+- Ohne Farbausgleich an den Nähten fällt SSIM von 0,856 auf 0,838.
+- Verworfen: Lage aus den Splats, Kleinform aus dem LiDAR (Fenster 3, 6, 12): 22,9 dB und 11 bis 12,5 mm.
+- Ganzer Export unter Linux (4 Kerne, Splat-Tiefe aus dem Zwischenspeicher): „Fein“ 30 s, 752 MB Spitze, GLB 28 MB, Bildpunkt 1,7 mm. „Maximal“ 40 s, 1286 MB, GLB 57 MB, Bildpunkt 1,3 mm. „Leicht“ 28 s, USDZ 16 MB. Ein Tisch als Ausschnitt: 13 s, Raster 7,9 mm, Bildpunkt 1,2 mm.
+- Fremde Leser: JPEG in Pillow und OpenCV gleich, GLB, OBJ und STL in trimesh, USDZ in Pixars usd-core (Ausrichtung auf 64 Byte, Netz gültig). Der Tiefen-Shader des iPhones, als C++ übersetzt, weicht von der CPU-Referenz in der Mitte 0,04 % ab.
+- Offen: Lauf, Zeit und Speicher auf dem iPhone.
+
 ## Messen (M8)
 
 ```bash

@@ -136,7 +136,17 @@ struct SplatViewerView: View {
                             if !walkHintSeen { walkHint }
                         }
                         Spacer(minLength: 0)
-                        modeMenu
+                        // Above the lower bar: with this button in it, the bar was wider than the screen.
+                        VStack(spacing: 10) {
+                            if insideStart != nil, mode != .photo {
+                                GlassIconButton(symbol: inside ? "rotate.3d" : scanMode == .room ? "figure.walk" : "figure.stand",
+                                                label: inside ? "Von außen ansehen" : "Im Raum umsehen") {
+                                    inside.toggle()
+                                    resetView()
+                                }
+                            }
+                            modeMenu
+                        }
                     }
                     if mode != .photo { controls(renderer) }
                 }
@@ -188,7 +198,7 @@ struct SplatViewerView: View {
                 ExportView(cloud: (isCut ? shown ?? cloud : cloud).scaled(by: measurements.scale), title: source.title,
                            note: isCut ? "Nur der sichtbare Ausschnitt wird exportiert." : nil,
                            wallNormal: notes.wallNormal,
-                           planes: ScanPlanes.load(near: source.url).map { $0.scaled(by: measurements.scale) })
+                           planes: ScanPlanes.load(near: source.url).map { $0.scaled(by: measurements.scale) }, mesh: meshSource(cloud))
                     .environment(\.colorScheme, .dark)
             }
         }
@@ -245,15 +255,20 @@ struct SplatViewerView: View {
                     }
                 }
             }
-            if insideStart != nil {
-                GlassIconButton(symbol: inside ? "rotate.3d" : scanMode == .room ? "figure.walk" : "figure.stand",
-                                label: inside ? "Von außen ansehen" : "Im Raum umsehen") {
-                    inside.toggle()
-                    resetView()
-                }
-            }
             GlassIconButton(symbol: "scope", label: "Ansicht zurücksetzen") { resetView() }
         }
+    }
+
+    /// A mesh takes its texture from the photos, so only own scans have one (E75).
+    private func meshSource(_ cloud: GaussianCloud) -> MeshSource? {
+        guard !frames.isEmpty else { return nil }
+        var options = MeshExportOptions()
+        options.clip = notes.clip
+        options.cuts = notes.cuts
+        options.scale = measurements.scale
+        options.wallNormal = notes.wallNormal
+        options.planes = ScanPlanes.load(near: source.url)
+        return MeshSource(cloud: cloud, scan: source.url.deletingLastPathComponent(), options: options)
     }
 
     private func load() async {

@@ -51,9 +51,10 @@ public enum ZipWriter {
         }
     }
 
-    /// Zips the given files in their order.
+    /// Zips the given files in their order. `usdz`: nothing compressed and every
+    /// file's data on a multiple of 64 bytes, as the USDZ specification asks.
     @discardableResult
-    public static func zip(_ files: [Entry], to destination: URL, progress: (Double) -> Void = { _ in }) throws -> Int {
+    public static func zip(_ files: [Entry], to destination: URL, usdz: Bool = false, progress: (Double) -> Void = { _ in }) throws -> Int {
         let fm = FileManager.default
         guard files.count < 0xFFFF else { throw ZipError.tooLarge("\(files.count) files") }
 
@@ -76,7 +77,7 @@ public enum ZipWriter {
             let crc = CRC32.checksum(raw)
             var method: UInt16 = 0
             var body = raw
-            if !storedExtensions.contains((file.path as NSString).pathExtension.lowercased()) && !raw.isEmpty {
+            if !usdz && !storedExtensions.contains((file.path as NSString).pathExtension.lowercased()) && !raw.isEmpty {
                 var packed: [UInt8] = []
                 Deflate.compress(raw, into: &packed)
                 if packed.count < raw.count {
@@ -89,6 +90,13 @@ public enum ZipWriter {
             }
             let (time, date) = dosTime(modified ?? Date())
             let name = Array(file.path.utf8)
+            var padding = Data() // extra field that moves the data to its place
+            if usdz {
+                let fill = (64 - (offset + 30 + name.count + 4) % 64) % 64
+                padding.u16(0x1986)
+                padding.u16(UInt16(fill))
+                padding.append(contentsOf: [UInt8](repeating: 0, count: fill))
+            }
             var local = Data()
             local.u32(0x0403_4B50)
             local.u16(20) // version needed
@@ -100,8 +108,9 @@ public enum ZipWriter {
             local.u32(UInt32(body.count))
             local.u32(UInt32(raw.count))
             local.u16(UInt16(name.count))
-            local.u16(0)
+            local.u16(UInt16(padding.count))
             local.append(contentsOf: name)
+            local.append(padding)
             try handle.write(contentsOf: local)
             try handle.write(contentsOf: Data(body))
 
@@ -116,7 +125,7 @@ public enum ZipWriter {
             central.u32(UInt32(body.count))
             central.u32(UInt32(raw.count))
             central.u16(UInt16(name.count))
-            central.u16(0) // extra
+            central.u16(0) // extra: only needed in front of the data
             central.u16(0) // comment
             central.u16(0) // disk
             central.u16(0) // internal attributes

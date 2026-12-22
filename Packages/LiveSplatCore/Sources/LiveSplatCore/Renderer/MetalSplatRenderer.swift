@@ -63,7 +63,9 @@ public final class MetalSplatRenderer {
     private let draw: any MTLRenderPipelineState
     private let count: any MTLRenderPipelineState
     private let heat: any MTLRenderPipelineState
+    private let surface: any MTLRenderPipelineState
     private var layers: (any MTLTexture)? // number of layers per pixel, only for `overdraw`
+    static let depthFormat: MTLPixelFormat = .rgba16Float
     private static let layerFormat: MTLPixelFormat = .r16Float // exact up to 2048 layers
 
     private var core: (any MTLBuffer)?   // PackedSplats.core, 32 bytes per splat (R2)
@@ -121,6 +123,10 @@ public final class MetalSplatRenderer {
         attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         draw = try device.makeRenderPipelineState(descriptor: descriptor)
 
+        descriptor.fragmentFunction = library.makeFunction(name: "splat_depth")
+        attachment.pixelFormat = Self.depthFormat
+        surface = try device.makeRenderPipelineState(descriptor: descriptor)
+
         descriptor.fragmentFunction = library.makeFunction(name: "splat_count")
         attachment.pixelFormat = Self.layerFormat
         attachment.destinationRGBBlendFactor = .one
@@ -172,6 +178,11 @@ public final class MetalSplatRenderer {
 
     /// Encodes preprocessing, sorting and drawing. The caller presents and commits.
     public func encode(into commandBuffer: any MTLCommandBuffer, pass: MTLRenderPassDescriptor, camera: RenderCamera) {
+        encode(into: commandBuffer, pass: pass, camera: camera, depth: false)
+    }
+
+    /// `depth` draws the surface instead of the colors, into a target of `depthFormat`.
+    func encode(into commandBuffer: any MTLCommandBuffer, pass: MTLRenderPassDescriptor, camera: RenderCamera, depth: Bool) {
         let timer = self.timer, pixels = camera.intrinsics.width * camera.intrinsics.height
         commandBuffer.addCompletedHandler { cb in
             let t = cb.gpuEndTime - cb.gpuStartTime
@@ -203,7 +214,7 @@ public final class MetalSplatRenderer {
             view: (v.c0, v.c1, v.c2, v.c3),
             intrinsics: SIMD4(k.fx, k.fy, k.cx, k.cy),
             cameraNear: SIMD4(camera.position, camera.near),
-            sizes: SIMD4(UInt32(k.width), UInt32(k.height), UInt32(n), UInt32(shDegree)))
+            sizes: SIMD4(UInt32(k.width), UInt32(k.height), UInt32(n), UInt32(shDegree) | (depth ? 256 : 0)))
 
         if let enc = commandBuffer.makeComputeCommandEncoder() {
             enc.setComputePipelineState(preprocess)
@@ -259,6 +270,7 @@ public final class MetalSplatRenderer {
             enc.endEncoding()
         }
 
+        if depth { return drawQuads(into: commandBuffer, pass: pass, pipeline: surface, count: n, intrinsics: k) }
         guard overdraw, let layers = layerTexture(width: k.width, height: k.height) else {
             return drawQuads(into: commandBuffer, pass: pass, pipeline: draw, count: n, intrinsics: k)
         }
@@ -314,8 +326,34 @@ public final class SplatSnapshots {
     /// Waits for the GPU: not for the main thread.
     public func image(_ camera: RenderCamera) throws -> ColorImage {
         let w = camera.intrinsics.width, h = camera.intrinsics.height
-        if target?.width != w || target?.height != h {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MetalSplatRenderer.colorPixelFormat, width: w, height: h, mipmapped: false)
+        let picture = try draw(camera, depth: false)
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        picture.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        var rgb = [Float](repeating: 0, count: w * h * 3)
+        for p in 0..<(w * h) { // BGRA
+            for c in 0..<3 { rgb[p * 3 + c] = Float(bytes[p * 4 + 2 - c]) / 255 }
+        }
+        return ColorImage(width: w, height: h, rgb: rgb)
+    }
+
+    /// Distance along the viewing axis to the surface the splats form, 0
+    /// where they cover less than half (E75); as `CPURasterizer.depth`.
+    public func depth(_ camera: RenderCamera) throws -> DepthMap {
+        let w = camera.intrinsics.width, h = camera.intrinsics.height
+        let picture = try draw(camera, depth: true)
+        var values = [UInt16](repeating: 0, count: w * h * 4) // fp16
+        picture.getBytes(&values, bytesPerRow: w * 8, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        return DepthMap(width: w, height: h, meters: (0..<(w * h)).map { i in
+            let inverse = floatFromHalf(values[i * 4]), opacity = floatFromHalf(values[i * 4 + 3])
+            return opacity > 0.5 && inverse > 0 ? opacity / inverse : 0
+        })
+    }
+
+    private func draw(_ camera: RenderCamera, depth: Bool) throws -> any MTLTexture {
+        let w = camera.intrinsics.width, h = camera.intrinsics.height
+        let format = depth ? MetalSplatRenderer.depthFormat : MetalSplatRenderer.colorPixelFormat
+        if target?.width != w || target?.height != h || target?.pixelFormat != format {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: false)
             d.usage = .renderTarget
             d.storageMode = .shared
             target = renderer.device.makeTexture(descriptor: d)
@@ -324,19 +362,13 @@ public final class SplatSnapshots {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: depth ? 0 : 1)
         pass.colorAttachments[0].storeAction = .store
-        renderer.encode(into: commands, pass: pass, camera: camera)
+        renderer.encode(into: commands, pass: pass, camera: camera, depth: depth)
         commands.commit()
         commands.waitUntilCompleted()
         if let error = commands.error { throw error }
-        var bytes = [UInt8](repeating: 0, count: w * h * 4)
-        target.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-        var rgb = [Float](repeating: 0, count: w * h * 3)
-        for p in 0..<(w * h) { // BGRA
-            for c in 0..<3 { rgb[p * 3 + c] = Float(bytes[p * 4 + 2 - c]) / 255 }
-        }
-        return ColorImage(width: w, height: h, rgb: rgb)
+        return target
     }
 }
 #endif

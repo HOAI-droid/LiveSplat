@@ -75,6 +75,17 @@ import Testing
         #expect(mean < 0.02, "mean difference \(mean)")
     }
 
+    /// Depth for the mesh export (E75) matches the CPU reference.
+    @Test(.enabled(if: device != nil)) func splatDepthMatchesTheCPU() throws {
+        let cloud = SplatChunksTests.room(3000)
+        let camera = OrbitCamera(target: SIMD3(0.5, 1.2, -0.3), distance: 0.5, yaw: 1.2, pitch: 0.2).renderCamera(width: 160, height: 120)
+        let snapshots = try SplatSnapshots(cloud, device: Self.device)
+        _ = try snapshots.image(camera) // the target changes its format in between
+        let depth = try snapshots.depth(camera), reference = CPURasterizer.depth(cloud, camera: camera)
+        let same = zip(depth.meters, reference.meters).filter { ($0 > 0) == ($1 > 0) && abs($0 - $1) <= 0.01 * $1 }.count
+        #expect(same > reference.meters.count * 97 / 100, "\(same) of \(reference.meters.count)")
+    }
+
     /// Overdraw view (E72): the empty edge has the lowest color, the middle a higher one.
     @Test(.enabled(if: device != nil)) func overdrawShowsLayers() throws {
         var cloud = GaussianCloud(count: 300, shDegree: 0)

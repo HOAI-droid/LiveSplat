@@ -47,6 +47,7 @@ ANSEHEN UND ZUSCHNEIDEN
 
 EXPORTIEREN IN STANDARDFORMATEN
 • .ply, .spz und glTF (KHR_gaussian_splatting)
+• Texturiertes 3D-Netz als GLB, USDZ, OBJ oder STL
 • Boden auf Höhe null und Wände an den Achsen ausgerichtet
 • Voreinstellung für Meta Quest
 • Datensatz als .zip für Nerfstudio, COLMAP und andere Werkzeuge am Computer
@@ -65,7 +66,7 @@ Voraussetzung: iPhone mit LiDAR-Sensor (Pro-Modelle). Empfohlen: iPhone 15 Pro o
 
 ## Neuerungen (erste Version)
 
-Erste Version: Scan mit LiDAR, Berechnung auf dem iPhone, Messen, Schnittbox und Export als .ply, .spz und glTF.
+Erste Version: Scan mit LiDAR, Berechnung auf dem iPhone, Messen, Schnittbox und Export als .ply, .spz, glTF und texturiertes 3D-Netz.
 
 ## App-Datenschutz (Fragebogen)
 
@@ -99,7 +100,7 @@ MEASURE • tap two points to measure in metres • enter a reference length, e.
 
 VIEW AND CROP • stand inside the room, look around and walk through, or orbit from outside • crop box and floor plan view • saved views
 
-EXPORT TO STANDARD FORMATS • .ply, .spz and glTF (KHR_gaussian_splatting) • floor at zero, walls aligned to the axes • Meta Quest preset • dataset as .zip for Nerfstudio, COLMAP and other desktop tools
+EXPORT TO STANDARD FORMATS • .ply, .spz and glTF (KHR_gaussian_splatting) • textured 3D mesh as GLB, USDZ, OBJ, or STL • floor at zero, walls aligned to the axes • Meta Quest preset • dataset as .zip for Nerfstudio, COLMAP and other desktop tools
 
 PRIVATE • no cloud, no account, no ads, no tracking • your scans stay on your iPhone until you share them
 

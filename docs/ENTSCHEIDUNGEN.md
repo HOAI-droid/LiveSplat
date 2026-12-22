@@ -2,6 +2,16 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 22.12.2026 – Umbau auf Qualität des Endergebnisses
+
+Auslöser: Die App war nicht nutzbar, die Modelle zerrupft und verdoppelt. Der Stand davor liegt im Branch `backup/2026-12-22-vor-umbau`. Maßstab ist ab jetzt das fertige Modell, nicht die Darstellung während des Scans.
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E65 | Ablauf der App: scannen, danach startet die Berechnung von selbst (`ScanReconstructor`: ausrichten, Splats setzen, trainieren), dann öffnet der Viewer. Während des Scans gibt es keine Splats mehr, sondern Punkte für die Abdeckung (`CoverageMap`): orange, bis eine Stelle in mindestens 4 Bildern aus mindestens 12° verschiedenen Richtungen zu sehen war, dann grün. Dauer wählbar (2, 5 oder 15 min, Standard 5). Im Hintergrund pausiert die Berechnung, ein später GPU-Fehler behält den Stand. Der Fokus bleibt automatisch. Räume und Fassaden öffnet der Viewer von innen an einer Aufnahmeposition, mit Umsehen, Verschieben und Vor- und Zurückgehen | Live-Splats zeigen ARKits Drift und kosten Rechenzeit und Wärme, ohne das Ergebnis zu verbessern. Die Abdeckung sagt, was für ein gutes Ergebnis noch fehlt. Ein nach 1 s gesperrter Fokus macht alles in anderer Entfernung unscharf. Von außen sieht man bei einem Raum nur Wandrückseiten | Ersetzt E22 (Fokus-Sperre), E45, E48, E50 für den Live-Betrieb, E51 und E60. Live-Training, Farb-Löser und `LiveInstantSplats` sind entfernt |
+| E64 | Neuer GPU-Trainer `SceneTrainer`: ein ganzes Bild je Schritt, nur sichtbare Splats, Tiefensortierung mit voller Genauigkeit, L1 + SSIM, LiDAR-Tiefe als Zusatzverlust, Belichtung und Kameras werden mitoptimiert, erst halbe, dann volle Auflösung, neue Splats nach Bildgradient, SH bis Grad 2. Am Ende werden Splats, die feiner als ein Trainingspixel sind, darauf verbreitert (`DetailLimit`). Schrittweiten für kurze Läufe gemessen (`Bench/README.md`) | Der alte Trainer sah je Schritt 16 kleine Ausschnitte, konnte auf der GPU keine Splats hinzufügen und keine blickabhängigen Farben lernen. Ohne die Verbreiterung zeigen sich beim Herangehen Nadeln | Ersetzt E36, E38, E41 bis E43, E53, E56 und E57. Die CPU-Fassung bleibt nur als Prüfmaßstab für Gradienten (`ReferenceGradient`). Ohne Metal gibt es kein Training |
+| E63 | Kameraposen aus den Bildern (`SceneAligner`): Bildmerkmale, die auf LiDAR-Flächen liegen, werden über alle überlappenden Keyframes verfolgt, falsche Paare per RANSAC entfernt, dann ein Bündelausgleich über alle Kameras mit LiDAR-Tiefe (Maßstab) und ARKit (Vorwissen 2 cm / 0,01 rad zwischen Nachbarn). Die Posen gehen nach `transforms.json`, ARKits Werte bleiben als `arkit_transform_matrix` | Echte LiDAR-Räume: ARKit liegt 2,4–2,6 px daneben (960 px), danach 0,4–0,5 px. Gleiches Training wird 1,8 dB besser. Der Abgleich der LiDAR-Tiefen (E61) sieht Verschiebungen entlang einer Wand nicht und kann das nicht leisten | Ersetzt E61, `PoseRefiner` ist entfernt. Keine neue Abhängigkeit |
+
 ## 20.12.2026 – Unschärfe-Grenze nach Trainingsbreite
 
 | Nr. | Entscheidung | Begründung | Folge |

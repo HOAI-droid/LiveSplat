@@ -17,7 +17,7 @@ E-Mail: [Kontaktadresse eintragen]
 
 - **Kamerabilder, Tiefendaten des LiDAR-Sensors und Kamerapositionen** während eines Scans. Daraus entstehen der Scan-Datensatz (Bilder, Tiefenkarten, `transforms.json`) und das 3D-Modell.
 - **Messungen, gespeicherte Ansichten und Exporte**, die du in der App anlegst.
-- **Einstellungen** der App (zum Beispiel ob das Live-Training an ist), gespeichert in den Einstellungen des Geräts.
+- **Einstellungen** der App (zum Beispiel wie lange nach dem Scan gerechnet wird), gespeichert in den Einstellungen des Geräts.
 
 Diese Daten liegen im Dokumente-Ordner der App. Du siehst sie in der Dateien-App unter „Auf meinem iPhone › LiveSplat › Scans“.
 

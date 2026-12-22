@@ -7,7 +7,7 @@ Entwurf vom 18.12.2026. Zeichenlimits von Apple in Klammern. Die Längen sind ge
 | Feld | Wert |
 | --- | --- |
 | Name (30) | LiveSplat |
-| Untertitel (30) | 3D-Scans mit LiDAR, live |
+| Untertitel (30) | 3D-Räume mit LiDAR scannen |
 | Primäre Kategorie | Foto und Video |
 | Sekundäre Kategorie | Produktivität |
 | Preis | kostenlos, keine In-App-Käufe |
@@ -17,27 +17,26 @@ Entwurf vom 18.12.2026. Zeichenlimits von Apple in Klammern. Die Längen sind ge
 
 ## Werbetext (170)
 
-Scanne Räume und Bauteile mit dem LiDAR-Sensor und sieh das fotorealistische 3D-Modell schon während der Aufnahme. Alles läuft auf dem iPhone, ohne Cloud.
+Scanne Räume und Bauteile mit dem LiDAR-Sensor. Das iPhone berechnet daraus in Minuten ein fotorealistisches 3D-Modell, ganz ohne Cloud.
 
 ## Beschreibung (4000)
 
-LiveSplat macht aus deinem iPhone einen 3D-Scanner für Räume und Gegenstände. Während du gehst, entsteht das Modell als Gaussian Splats direkt auf dem Bildschirm: fotorealistisch, im richtigen Maßstab und ohne Upload.
+LiveSplat macht aus deinem iPhone einen 3D-Scanner für Räume und Gegenstände. Nach der Aufnahme berechnet es das Modell als Gaussian Splats: fotorealistisch, im richtigen Maßstab und ohne Upload.
 
-LIVE SCANNEN
-• Vorschau des Modells schon während der Aufnahme
-• Hinweise, wenn du zu schnell bist, das Licht nicht reicht oder Stellen fehlen
-• Optional: Training läuft schon beim Scannen mit (experimentell)
+SCANNEN
+• Farbige Punkte zeigen, welche Stellen schon gut erfasst sind
+• Hinweise, wenn du zu schnell bist oder das Licht nicht reicht
 
-FEINSCHLIFF
-• Nach dem Scan rechnet das iPhone das Modell in wenigen Minuten schärfer
-• Belichtung und Kamerapositionen werden mit ausgeglichen
+BERECHNEN
+• Startet nach dem Scan von selbst, mit Vorschau; Dauer wählbar
+• Kamerapositionen werden aus den Bildern genau bestimmt, Belichtung wird ausgeglichen
 
 MESSEN
 • Strecken durch Antippen messen, in Metern
 • Kontrollmaß eintragen, z. B. eine Türbreite, für noch genauere Werte
 
 ANSEHEN UND ZUSCHNEIDEN
-• Frei drehen und zoomen
+• Im Raum stehen, umsehen und hindurchgehen, oder das Modell von außen drehen
 • Schnittbox und Grundriss-Ansicht
 • Ansichten speichern
 
@@ -61,7 +60,7 @@ Voraussetzung: iPhone mit LiDAR-Sensor (Pro-Modelle). Empfohlen: iPhone 15 Pro o
 
 ## Neuerungen (erste Version)
 
-Erste Version: Live-Scan mit LiDAR, Feinschliff, Messen, Schnittbox und Export als .ply, .spz und glTF.
+Erste Version: Scan mit LiDAR, Berechnung auf dem iPhone, Messen, Schnittbox und Export als .ply, .spz und glTF.
 
 ## App-Datenschutz (Fragebogen)
 
@@ -77,23 +76,23 @@ Alle Fragen zu Gewalt, Sexualität, Glücksspiel, Drogen, Horror usw. mit „Kei
 
 Englisch, weil die Prüfer meist englisch arbeiten:
 
-> LiveSplat creates 3D Gaussian splat models from LiDAR scans entirely on device. It requires an iPhone with a LiDAR sensor (Pro models). On devices without LiDAR the app shows an explanation instead of the scan button. No account or login is needed. The interface is in German. To test: tap the record button, walk slowly around a room for 30–60 seconds, tap it again to stop, then open the scan from the list. In the viewer you can try the ruler (measure), the scissors (crop) and "Exportieren" (export). "Feinschliff" in the scan list refines a scan in about one minute. The app makes no network connections and collects no data.
+> LiveSplat creates 3D Gaussian splat models from LiDAR scans entirely on device. It requires an iPhone with a LiDAR sensor (Pro models). On devices without LiDAR the app shows an explanation instead of the scan button. No account or login is needed. The interface is in German. To test: tap the record button, walk slowly around a room for 30–60 seconds, tap it again to stop, then wait while the model is computed (about five minutes; "Jetzt fertigstellen" ends it earlier). The viewer opens by itself. There you can try the ruler (measure), the scissors (crop) and "Exportieren" (export). The app makes no network connections and collects no data.
 
 ## Englische Fassung
 
-**Subtitle:** Live 3D scans with LiDAR
+**Subtitle:** Scan rooms in 3D with LiDAR
 
-**Promotional text:** Scan rooms and objects with LiDAR and watch a photorealistic 3D model build up while you capture. Everything runs on your iPhone, no cloud.
+**Promotional text:** Scan rooms and objects with LiDAR. Your iPhone turns them into a photorealistic 3D model within minutes, no cloud.
 
-**Description:** LiveSplat turns your iPhone into a 3D scanner for rooms and objects. As you walk, the model appears on screen as Gaussian splats: photorealistic, true to scale and never uploaded.
+**Description:** LiveSplat turns your iPhone into a 3D scanner for rooms and objects. After the capture it computes the model as Gaussian splats: photorealistic, true to scale and never uploaded.
 
-LIVE SCANNING • model preview while you capture • hints when you move too fast, light is too low or areas are missing • optional live training (experimental)
+SCAN • colored dots show which areas are covered well • hints when you move too fast or light is too low
 
-REFINE • a few minutes after the scan make the model sharper • exposure and camera poses are corrected too
+COMPUTE • starts by itself after the scan, with a preview; you choose how long • camera positions are found from the images, exposure is evened out
 
 MEASURE • tap two points to measure in metres • enter a reference length, e.g. a door width, for even better accuracy
 
-VIEW AND CROP • orbit and zoom • crop box and floor plan view • saved views
+VIEW AND CROP • stand inside the room, look around and walk through, or orbit from outside • crop box and floor plan view • saved views
 
 EXPORT TO STANDARD FORMATS • .ply, .spz and glTF (KHR_gaussian_splatting) • floor at zero, walls aligned to the axes • Meta Quest preset • dataset as .zip for Nerfstudio and desktop tools
 
@@ -105,7 +104,7 @@ LiveSplat is a free, non-commercial research project. Requires an iPhone with Li
 
 ## Screenshots (6,9-Zoll-Pflichtgröße 1320 × 2868)
 
-1. Scan mit Live-Vorschau und Hinweiskarte
+1. Scan mit Abdeckungspunkten und Hinweis
 2. Fertiges Modell im Viewer
 3. Messen mit Kontrollmaß
 4. Schnittbox oder Grundriss
@@ -117,5 +116,5 @@ Erst auf dem iPhone möglich (Simulator hat kein LiDAR).
 ## Prüfung der Längen
 
 ```bash
-python3 -c "import re,sys;t=open('docs/STORE-TEXTE.md').read();print(len('3D-Scans mit LiDAR, live'), len(re.search(r'## Werbetext \(170\)\n\n(.*)\n',t)[1]), len(re.search(r'## Schlüsselwörter.*\n\n(.*)\n',t)[1]))"
+python3 -c "import re,sys;t=open('docs/STORE-TEXTE.md').read();print(len('3D-Räume mit LiDAR scannen'), len(re.search(r'## Werbetext \(170\)\n\n(.*)\n',t)[1]), len(re.search(r'## Schlüsselwörter.*\n\n(.*)\n',t)[1]))"
 ```

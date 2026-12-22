@@ -194,7 +194,7 @@ kernel void scene_project(device const float* params [[buffer(0)]],
         uint n = (degree + 1) * (degree + 1) - 1;
         for (uint k = 0; k < n; ++k) color += basis[k] * ld3(s, 14 + k * 3);
     }
-    color = max(color + 0.5f, 0.0f);
+    color = max(color + 0.5f, float3(0.0f));
 
     r[0] = center.x; r[1] = center.y; r[2] = d; r[3] = radius;
     r[4] = c / det; r[5] = -b / det; r[6] = a / det;

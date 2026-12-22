@@ -39,6 +39,16 @@ import Testing
         #expect(zip(first, second).allSatisfy { $0.distance(to: $1) < 1e-4 })
     }
 
+    /// The sensor's x axis points down in portrait: one clockwise turn.
+    @Test func previewsAreTurnedUpright() {
+        let level = Pose.lookAt(eye: .zero, target: [0, 0, -1])
+        #expect(level.uprightQuarterTurns == 0)
+        for (degrees, turns) in [(Float(-90), 1), (180, 2), (90, 3)] {
+            let rolled = level * Pose(axis: [0, 0, 1], angle: degrees * .pi / 180, translation: .zero)
+            #expect(rolled.uprightQuarterTurns == turns, "\(degrees)")
+        }
+    }
+
     @Test func missingFramesAreAnError() throws {
         let (scan, loader) = try TestRoom(count: 2).scan(poses: TestRoom(count: 2).poses)
         defer { try? FileManager.default.removeItem(at: scan) }
@@ -57,10 +67,16 @@ import Testing
         p.seconds = 1e9
         p.maxSteps = 400
         p.maxSplats = 60_000
-        var phases: Set<String> = []
+        p.previewEvery = 1e-6 // after every step
+        var phases: Set<String> = [], previews = 0
         let r = ScanReconstructor(scan: scan, parameters: p, loadImage: loader)
-        let summary = try r.run { phases.insert($0.phase.rawValue); return true }
-        #expect(phases == ["aligning", "placing", "training"] && summary.steps == 400 && !summary.cancelled)
+        let summary = try r.run {
+            phases.insert($0.phase.rawValue)
+            if let picture = $0.preview, picture.width > 0 { previews += 1 }
+            return true
+        }
+        #expect(phases == ["aligning", "placing", "training"] && summary.steps == 400 && !summary.cancelled && summary.note == nil)
+        #expect(previews == 400)
         #expect((summary.pixelsAfter ?? 9) < 0.5)
         #expect((summary.psnr ?? 0) > 24, "\(summary)")
         let cloud = try GaussianPLY.read(contentsOf: try #require(ScanReconstructor.result(in: scan)))

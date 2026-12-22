@@ -343,8 +343,10 @@ public final class SceneTrainer {
     }
 
     private func each(_ encoder: any MTLComputeCommandEncoder, _ name: String, _ w: Int, _ h: Int, planes: Int = 1, _ arguments: [Argument]) {
-        _ = bind(encoder, name, arguments)
-        encoder.dispatchThreadgroups(MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: planes), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        // Kernels with many registers may allow fewer than 256 threads per group.
+        let side = bind(encoder, name, arguments).maxTotalThreadsPerThreadgroup >= 256 ? 16 : 8
+        encoder.dispatchThreadgroups(MTLSize(width: (w + side - 1) / side, height: (h + side - 1) / side, depth: planes),
+                                     threadsPerThreadgroup: MTLSize(width: side, height: side, depth: 1))
     }
 
     /// Sums `n` values over levels of 256; the total ends in the returned

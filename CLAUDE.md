@@ -4,7 +4,9 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 
 ## Aktueller Stand
 
-- 19.12.2026: M0 bis M8 im Code so weit, wie es ohne Mac geht. Grundgerüst, Modell-Registry, Benchmark, Aufnahme (ARKit, Keyframes, Ebenen, Nerfstudio-Export), Viewer (.ply, .spz v2–v4 mit eigenem ZSTD, CPU-Referenz, Metal-Renderer mit R2 kompakt, R3 Chunks, R4 MetalFX, R5 Stillstand), Instant-Splats (Tiefe auf GPU mit Selbsttest, T1/T2, Freiraum, Farb-Löser live), Trainer (CPU-Referenz, Metal-Kernels, T3–T8 außer Posen auf der GPU), Live-Training, Feinschliff, Scan-Hinweise, Export (.ply, .spz, glTF, Ausrichtung aus Wand, Ebenen oder Splats, Quest-Preset), Messen, Schnittbox, Ansichten, Store-Texte (E31–E62, Belichtung höchstens 1/120 s, Kantenfilter, Feinschliff 960/1920 px, Posen-Korrektur mit Schleifenschlüssen vor dem Feinschliff). Bench läuft auf dem Mac, erste echte Scans ausgewertet (Drift bis 24 cm bei 3 m Weg). Tests grün unter Linux. **Offen:** erster Xcode-Build und Tests auf Mac und iPhone (App-Code, Metal-Renderer, Tiefen- und Trainings-Kernels nie gelaufen), Bundle-ID und Konto, Referenzscans, Desktop-Referenzen, Abnahmen M1–M8 (Anleitung in `Bench/README.md`), R1 Tile-Sortierung, Posen-Korrektur und Replay-Cache auf der GPU, Keyframes in YCbCr 4:2:0, M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
+- 22.12.2026: **Umbau auf Qualität des fertigen Modells (E63–E65).** Der Stand davor liegt im Branch `backup/2026-12-22-vor-umbau`. Ablauf jetzt: scannen mit Abdeckungspunkten → Berechnung startet von selbst (Posen aus Bildmerkmalen, Splats auf LiDAR-Flächen, GPU-Training mit ganzen Bildern, 2/5/15 min) → Viewer öffnet Räume von innen. Keine Splats und kein Training mehr während des Scans. Unter Linux gemessen mit ARKitScenes-Räumen, Metal-Kernels dort als C++ übersetzt; Zahlen in `Bench/README.md`.
+- Vorher fertig und weiter gültig: Aufnahme (ARKit, Keyframes, Ebenen, Nerfstudio-Export), Dateiformate (.ply, .spz v2–v4, glTF), Metal-Renderer, Export mit Ausrichtung, Messen, Schnittbox, Ansichten, Scan-Hinweise, Store-Texte.
+- **Offen:** Xcode-Build und Lauf des Umbaus auf Mac und iPhone (App-Code nur gegen Attrappen der Apple-Bibliotheken typgeprüft), Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, COLMAP-Export, Personen ausblenden, M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -38,7 +40,7 @@ Swift 6, SwiftUI, ARKit, Metal (MSL-Kernels für Training und Rendering), MetalF
 - Ausgabe bleibt Standard: Inria-.ply, .spz, glTF `KHR_gaussian_splatting`. Zusatzdaten nur optional.
 - **Lizenzen:** Neue Abhängigkeit oder neues Modell nur nach Eintrag in `THIRD_PARTY.md`. Im App-Store-Build nur Bausteine mit Freigabe „App Store". Die Modell-Registry muss den Build abbrechen, wenn ein Forschungsmodell hineingerät.
 - **Speicher:** Das erhöhte Speicherlimit nicht voraussetzen. Spitzenbudget unter 3 GB, Splat-Budget zur Laufzeit an `os_proc_available_memory()` anpassen.
-- Live-Betrieb: Vorschau und ARKit-Tracking haben Vorrang, das Training nimmt nur das Restbudget pro Bild.
+- Während des Scans haben Kamerabild und ARKit-Tracking Vorrang; gerechnet wird erst danach. Maßstab ist die Qualität des fertigen Modells auf nie gesehenen Bildern.
 - Doku und Kommunikation auf Deutsch, Code und Code-Kommentare auf Englisch.
 - Nach jedem Meilenstein `docs/ROADMAP.md` abhaken und neue Entscheidungen in `docs/ENTSCHEIDUNGEN.md` eintragen.
 
@@ -53,14 +55,13 @@ cd Bench && swift run -c release livesplat-bench selftest
 cd Bench && swift run -c release livesplat-bench run --data data --renders results/raw --out results
 cd Bench && swift run -c release livesplat-bench viewer --splats 1000000
 cd Bench && swift run -c release livesplat-bench instant [--dataset <scan>] [--edges mixed] [--edge-filter 0]
-cd Bench && swift run -c release livesplat-bench train [--dataset <scan>] [--width 960 --patch-size 128 --eval-width 960] [--compare full] [--luma 2] [--densify-every 100] [--freeze-after 20]
-cd Bench && swift run -c release livesplat-bench refine --dataset <scan> [--seconds 300] [--preview <png>]
-cd Bench && swift run -c release livesplat-bench poses --dataset <scan>
-cd Bench && swift run -c release livesplat-bench colors [--dataset <scan>]
+# Posen aus den Bildern, schreibt <scan>/transforms.json (vor Brush)
+cd Bench && swift run -c release livesplat-bench align --dataset <scan>
+# wie in der App: ausrichten, setzen, trainieren; --holdout 8 misst an nie gesehenen Bildern
+cd Bench && swift run -c release livesplat-bench refine --dataset <scan> [--seconds 300 | --steps 1000] [--width 960] [--holdout 8 --eval-width 960] [--preview <png>] [--set name=wert,...]
 cd Bench && swift run -c release livesplat-bench inspect --dataset <scan>
 cd Bench && swift run -c release livesplat-bench export [--file <splats>] [--budget 500000]
 cd Bench && swift run -c release livesplat-bench pick [--padding 950000]
-cd Bench && swift run -c release livesplat-bench live [--shares 0.2,0.4,1] [--colors 0,1,2]
 cd Bench && swift run -c release livesplat-bench chunks
 # Xcode-Projekt nach Änderungen an project.yml neu erzeugen (E16)
 xcodegen
@@ -77,10 +78,11 @@ Scripts/             Build-Phasen, z. B. Prüfung der Modell-Registry
 App/                 SwiftUI-App (iOS)
 Packages/
   LiveSplatCore/     Swift-Paket für iOS und macOS
-    Capture/         ARKit, Keyframes, Belichtung, Datensatz
+    Capture/         ARKit, Keyframes, Belichtung, Abdeckung, Datensatz
+    Alignment/       Kameraposen aus Bildmerkmalen und LiDAR (Bündelausgleich)
     Depth/           Tiefe verdichten (GPU-Filter, Core ML)
     SplatModel/      Datenstrukturen, kompakte Formate, Chunks
-    Trainer/         Metal-Kernels, Adam, Farb-Löser, Verdichtung
+    Trainer/         SceneTrainer mit Metal-Kernels, Verdichtung, Ablauf (ScanReconstructor), CPU-Referenz
     Renderer/        Sortierung, Rasterizer, MetalFX
     Export/          ply, spz, glTF KHR, Nerfstudio, Kollisionsnetz
     Models/          Modell-Registry mit Lizenzfeld (model-registry.json)

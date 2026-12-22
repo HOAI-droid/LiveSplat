@@ -36,8 +36,8 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var previewEvery = 0.0
         /// Called before every GPU step; may block (app in the background).
         public var beforeStep: (@Sendable () -> Void)?
-        /// Widen splats finer than a training pixel at the end (DetailLimit).
-        public var limitDetail = true
+        /// Widen splats finer than a training pixel at the end (DetailLimit); 0 = leave them.
+        public var detailLimit: Float = 1
         /// Keep every n-th keyframe out of the training (measurements only, 0 = off).
         public var holdoutEvery = 0
         public init() {}
@@ -262,6 +262,7 @@ public final class ScanReconstructor: @unchecked Sendable {
                 note = String(describing: error)
                 break
             }
+            failures = 0
             Self.coolDown()
             seconds += elapsed(stepBegan.duration(to: clock.now))
             error = error * 0.98 + Double(trainer.lastStats.mse)
@@ -274,7 +275,7 @@ public final class ScanReconstructor: @unchecked Sendable {
             }
         }
         var cloud = trainer.cloud
-        if parameters.limitDetail { DetailLimit.bake(&cloud, cameras: (0..<frames.count).map(trainer.camera)) }
+        if parameters.detailLimit > 0 { DetailLimit.bake(&cloud, cameras: (0..<frames.count).map(trainer.camera), share: parameters.detailLimit) }
         try GaussianPLY.write(cloud).write(to: scan.appendingPathComponent(Self.resultFile), options: .atomic)
         let summary = Summary(steps: trainer.step, seconds: seconds, keyframes: frames.count, width: trainer.camera(0).intrinsics.width,
                               splatsBefore: start.count, splatsAfter: cloud.count, psnr: samples > 0 ? Self.psnr(error / samples) : nil, cancelled: cancelled,

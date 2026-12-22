@@ -15,8 +15,14 @@ LiveSplat erzeugt aus einem LiDAR-Scan mit dem iPhone fotorealistische 3D-Modell
 
 - Gleichmäßiges, helles Licht. Direktes Sonnenlicht und starke Spiegelungen vermeiden.
 - Langsam gehen und das iPhone ruhig führen. Die Hinweise in der App zeigen, wenn es zu schnell oder zu dunkel ist.
-- Jede Stelle aus mehreren Richtungen aufnehmen. Abstand 0,5 bis 3 m.
-- Nach dem Scan „Feinschliff“ starten, das verbessert die Schärfe deutlich.
+- Seitwärts gehen statt auf der Stelle drehen. Jede Stelle aus mehreren Richtungen aufnehmen, Abstand 0,5 bis 3 m.
+- Orange Punkte brauchen noch Bilder aus einer anderen Richtung, grüne sind gut erfasst.
+- Am Ende wieder am Anfang ankommen.
+- Nach dem Scan die App geöffnet lassen, bis das Modell berechnet ist. „Hoch (15 min)“ wird schärfer. Im Hintergrund pausiert die Berechnung.
+
+## Ansehen
+
+Räume öffnen von innen: ein Finger zum Umsehen, zwei Finger zum Verschieben, Auf- und Zuziehen zum Vor- und Zurückgehen, Doppeltippen zurück zum Start. Der Knopf mit den Pfeilen wechselt zur Ansicht von außen.
 
 ## Messen
 

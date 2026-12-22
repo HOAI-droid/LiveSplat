@@ -5,6 +5,8 @@ Stand: 18.12.2026 · Autor: Sebastian Ostholt · Ursprung: Claude-Doc, seitdem i
 > **Priorität:** Phase 1 sind Live-Scans von Orten und Bauteilen mit dem iPhone (LiDAR). Fotos und alte Filme folgen in Phase 2.
 > **Veröffentlichung:** kostenlos und nicht kommerziell im App Store. Der App-Store-Build enthält nur frei lizenzierte Bausteine (siehe `THIRD_PARTY.md` und `docs/APP-STORE.md`).
 
+> **Umbau am 22.12.2026 (E63–E65):** Training und Splats während des Scans sind entfallen, weil sie die Endqualität nicht verbesserten. Jetzt: scannen mit Abdeckungsanzeige, danach Posen aus den Bildern bestimmen, Splats setzen, einige Minuten trainieren. Die Abschnitte „Grundprinzip“ (Phase A und B), „Live-Schleife“ und die Beschleuniger T3 bis T6 und T11 beschreiben den alten Plan und bleiben als Hintergrund für die Forschungsspur stehen.
+
 ## Kurzfassung und Zielwerte
 
 LiveSplat trainiert den Gaussian Splat schon während des Scannens, weil die Geometrie vom LiDAR gemessen und nicht aus Bildern errechnet wird. Nach Scanende bleibt nur ein Feinschliff von 30 bis 90 Sekunden, dann ist das Modell fertig und maßstabsgetreu exportierbar.

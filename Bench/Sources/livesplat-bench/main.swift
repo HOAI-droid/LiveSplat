@@ -19,7 +19,8 @@ usage:
   livesplat-bench pick [--picks 200] [--padding <n>]
   livesplat-bench align --dataset <scan-dir>
   livesplat-bench refine --dataset <scan-dir> [--seconds 300 | --steps <n>] [--width 960] [--splats <n>] [--align 0]
-                         [--holdout 8] [--eval-width 480] [--preview <file.png>] [--view <n>] [--set name=value,...]
+                         [--holdout 8] [--eval-width 480] [--preview <file.png>] [--view <n>]
+                         [--detail-limit 1] [--set name=value,...]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
 eval      one method on one dataset
@@ -249,6 +250,7 @@ do {
         if let v = options["place-width"].flatMap(Int.init) { p.placementWidth = v }
         p.maxSplats = options["splats"].flatMap(Int.init)
         p.holdoutEvery = Int(options["holdout"] ?? "") ?? 0
+        if let v = options["detail-limit"].flatMap(Float.init) { p.detailLimit = v }
         #if canImport(Metal)
         try tune(&p.training, options)
         #endif

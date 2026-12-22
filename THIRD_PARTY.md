@@ -42,7 +42,7 @@ Diese Tabelle ist mit `Packages/LiveSplatCore/Sources/LiveSplatCore/Models/model
 | Datensatz | Zweck | Bedingungen | Build | Status |
 | --- | --- | --- | --- | --- |
 | [ScanNet++](https://scannetpp.mlsg.cit.tum.de/scannetpp/) | Training F7, Benchmark | Zugang auf Antrag, Nutzungsbedingungen beachten | Forschung | Antrag stellen |
-| [ARKitScenes](https://github.com/apple/ARKitScenes) | Training F7 | Lizenz prüfen | Forschung | klären |
+| [ARKitScenes](https://github.com/apple/ARKitScenes) | Messung von Ausrichtung und Training mit echten LiDAR-Aufnahmen (E63, E64), Training F7 | eigene Apple-Lizenz (LICENSE im Repo, gelesen am 22.12.2026): nicht kommerziell erlaubt | Forschung | nur zum Messen auf dem Entwicklungsrechner, nichts davon im Repo oder in der App |
 | [SceneSplat-7K](https://arxiv.org/html/2503.18052v2) | fertige 3DGS-Zielmodelle | Lizenzen je Quelldatensatz | Forschung | klären |
 
 Modelle, die auf Datensätzen mit Forschungsbedingungen trainiert sind, bleiben im Forschungs-Build, solange die Bedingungen den App Store nicht ausdrücklich erlauben.

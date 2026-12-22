@@ -2,7 +2,18 @@
 
 Laufende Checkliste. Erledigte Punkte werden abgehakt, Messergebnisse kommen mit Datum in die Spalte oder unter den Punkt. Hintergrund zu jedem Schritt steht in [`KONZEPT.md`](KONZEPT.md).
 
-Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry, Benchmark, Aufnahme und Viewer steht; offen sind alle Schritte auf Mac, iPhone und RTX-PC.
+Stand: 22.12.2026 – Umbau auf Qualität des Endergebnisses (E63–E65). Als Nächstes zählt nur der Block „Umbau“.
+
+## Umbau: gute Splats vom iPhone (22.12.2026)
+
+- [x] Ursache der zerrupften Modelle belegt: ARKits Posen liegen 2,4–2,6 px daneben
+- [x] Posen aus Bildmerkmalen und LiDAR (`SceneAligner`, E63), an echten LiDAR-Räumen gemessen
+- [x] Neuer GPU-Trainer (`SceneTrainer`, E64), Kernels unter Linux als C++ gegen die CPU-Referenz geprüft
+- [x] App-Ablauf: scannen, automatisch berechnen, von innen ansehen (E65)
+- [ ] Bauen in Xcode, Kern-Tests auf dem Mac (`swift test`), eigenen Scan mit `refine` rechnen
+- [ ] Erster Lauf auf dem iPhone: Zeit je Schritt, Speicher, Wärme bei 5 und 15 min
+- [ ] Bildqualität eigener Scans gegen Brush auf dem Mac (gleiche Posen aus `align`)
+- **Abnahme:** ein Raum-Scan ist nach 5 min auf dem iPhone ohne Dopplungen und mit lesbaren Kanten begehbar.
 
 ## Phase 1: Live-Scans mit LiDAR (iPhone 16 Pro)
 
@@ -70,6 +81,7 @@ Stand: 18.12.2026 – M0, M1 und M2 in Arbeit. Code für Grundgerüst, Registry,
 - **Abnahme:** jeder Trick einzeln im A/B-Vergleich gemessen; gesamt höchstens 1 dB unter der Desktop-Referenz in höchstens 90 s.
 
 ### M6 Training während des Scans
+- **Entfallen seit E65.** Die Punkte darunter bleiben als Verlauf stehen.
 - [ ] Live-Schleife mit Budget pro Bild (siehe KONZEPT, Abschnitt Live-Schleife)
   - 18.12.2026: Training während des Scans in `LiveInstantSplats` (gleiche Warteschlange wie die Instant-Splats, Abgleich bei jedem Keyframe, neue Ansichten bevorzugt, höchstens 60 Ansichten im Speicher), Schalter in der App, Standard aus (E48). Simulierter Scan: 24,68 → 28,99 dB bei 40 % Anteil. 19.12.2026: Farb-Löser für neue Splats eingebaut, auf der CPU zu teuer, Standard aus (E51). **Offen:** Messung auf dem iPhone, GPU-Fassung.
 - [ ] Nur Neues hinzufügen, Freiraum-Prüfung, Thermik-Regler (T11)

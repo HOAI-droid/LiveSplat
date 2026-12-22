@@ -1,12 +1,12 @@
 # LiveSplat
 
-Fotorealistische Gaussian Splats in nahezu Echtzeit, direkt auf dem iPhone. LiveSplat trainiert das 3D-Modell schon während des Scannens, weil die Geometrie vom LiDAR gemessen statt aus Bildern errechnet wird. Ergebnisse sind metrisch korrekt und liegen in Standardformaten vor (.ply, .spz, glTF `KHR_gaussian_splatting`).
+Fotorealistische Gaussian Splats direkt auf dem iPhone. Nach dem Scan bestimmt LiveSplat die Kamerapositionen aus den Bildern, setzt Splats auf die vom LiDAR gemessenen Flächen und trainiert sie einige Minuten auf der GPU, ohne Cloud. Ergebnisse sind metrisch korrekt und liegen in Standardformaten vor (.ply, .spz, glTF `KHR_gaussian_splatting`).
 
 LiveSplat ist zugleich ein Forschungsprojekt und soll kostenlos im App Store erscheinen.
 
 ## Status
 
-Meilenstein M0 (Grundgerüst und Messplatz) in Arbeit, Stand 18.12.2026.
+Stand 22.12.2026: Umbau auf Qualität des fertigen Modells, siehe [Roadmap](docs/ROADMAP.md). Messwerte in [`Bench/README.md`](Bench/README.md). Der Stand davor liegt im Branch `backup/2026-12-22-vor-umbau`.
 
 ## Dokumentation
 

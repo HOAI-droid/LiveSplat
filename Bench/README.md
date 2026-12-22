@@ -209,7 +209,23 @@ Wirkung auf das Ergebnis, sonst gleiches Training (480 px, 1200 Schritte, Raum 4
 
 ### Trainingseinstellungen
 
-@@TUNING@@
+Die Schrittweiten aus der 3DGS-Arbeit sind für 30 000 Schritte gemacht. Ein iPhone schafft in fünf Minuten geschätzt ein- bis dreitausend, das Modell blieb damit deutlich unterangepasst. Gemessen mit 320 px, 900 Schritten, ausgerichteten Posen, an 26 nie gesehenen Bildern in 480 px (Raum 45260920):
+
+| Einstellung | PSNR / SSIM | schlechtestes Bild |
+| --- | ---: | ---: |
+| 3DGS-Werte (Position 0,00016, Größe 0,005, Deckkraft 0,04, Farbe 0,005 / 0,00025) | 22,83 dB / 0,818 | – |
+| Position 0,001, Größe 0,015, Deckkraft 0,1, Farbe 0,015 / 0,001 | 25,13 dB / 0,873 | – |
+| Position 0,002, Größe 0,02, Deckkraft 0,15, Farbe 0,025 / 0,002 | 25,94 dB / 0,886 | 18,68 dB |
+| **Position 0,004, Größe 0,03, Deckkraft 0,2, Farbe 0,04 / 0,004 (Standard)** | 26,47 dB / 0,889 | 19,08 dB |
+| Position 0,004, Größe 0,05, Deckkraft 0,3, Farbe 0,08 / 0,008 | 26,63 dB / 0,888 | 19,55 dB |
+
+Gegenprobe im zweiten Raum (41069021, gleiche Einstellungen): 3DGS-Werte 23,12 dB / 0,863, dritte Zeile 26,25 / 0,907, Standard 27,35 / 0,910. Darüber steigt die SSIM nicht mehr, darum ist dort Schluss.
+
+Mehr Schritte helfen weiter, ohne dass die nie gesehenen Bilder schlechter werden: 3000 statt 900 Schritte im ersten Raum ergeben 28,32 dB / 0,921 (schlechtestes 20,16 dB), mit den Werten der dritten Zeile 28,00 / 0,920.
+
+**Ganzer Ablauf wie in der App** (Raum 45260920, ARKits Posen, `align`, 960 px, 1000 Schritte, Standardwerte, bewertet bei 960 px): 26,38 dB / 0,891 auf nie gesehenen Bildern, schlechtestes 19,12 dB; 340 044 → 477 868 Splats; Spitzenspeicher 2,2 GB einschließlich Bewertung. Die Ausrichtung brauchte 13 s, Kameras bis 6,6 cm verschoben. Trainingsbilder 26,97 dB, das Modell ist also nicht überangepasst.
+
+Ohne messbaren Gewinn (Unterschied unter 0,15 dB, Basis zweite Zeile mit 25,13 dB): doppelt so viele neue Splats (25,12), ohne Abbau von Deckkraft und Größe (25,09), ohne Nachführen der Kameras (25,13; nach `align` ist dort nichts mehr zu holen). Gewicht der LiDAR-Tiefe 0,2 oder 1 statt 0,5: 22,82 und 22,79 gegen 22,83 dB. Die Verbreiterung feiner Splats am Ende (`--detail-limit`) kostet nichts: 25,94 / 0,886 mit, 25,86 / 0,887 ohne; sie verhindert Nadeln beim Herangehen.
 
 **Berichtigung.** Bis zum 21.12.2026 stand hier, ARKits Posen seien nach der Korrektur über die LiDAR-Tiefe „deckungsgleich“ und der Rest liege an zu wenig Training. Beides war falsch. Der Abgleich der Tiefe misst nur Flächenabstände, eine Verschiebung entlang einer Wand sieht er nicht. Auch 8548 statt 1985 Schritte brachten darum nichts. Die alten Messreihen (Posen-Graph E61, Kachel-Batches E38, Farb-Löser E40, Live-Training E48) stehen im Branch `backup/2026-12-22-vor-umbau`.
 

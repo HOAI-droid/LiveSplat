@@ -19,6 +19,8 @@ struct ScanHomeView: View {
     @State private var pendingView: SplatSource?
     /// Sharpening asked for in the viewer; starts once the viewer has closed and freed its memory.
     @State private var pendingSharpen: ReconstructRequest?
+    /// Scan to continue once the viewer has closed (E84).
+    @State private var pendingContinue: ScanSummary?
     @State private var sharing: ScanSummary?
     @AppStorage(HidePeople.storageKey) private var hidePeople = true
     @AppStorage(ComputeQuality.storageKey) private var computeQuality = ComputeQuality.automatic
@@ -61,7 +63,7 @@ struct ScanHomeView: View {
             }
         }
         .navigationDestination(item: $viewing) { source in
-            SplatViewerView(source: source, onSharpen: sharpenAction(for: source))
+            SplatViewerView(source: source, onSharpen: sharpenAction(for: source), onContinue: continueAction(for: source))
         }
         .onAppear(perform: appeared)
         .fullScreenCover(item: $activeScan, onDismiss: scanClosed) { request in
@@ -215,6 +217,7 @@ struct ScanHomeView: View {
                     .disabled(scan.keyframes == nil)
                     .opacity(scan.keyframes == nil ? 0.5 : 1)
                     .contextMenu {
+                        Button("Weiter scannen", systemImage: "camera.viewfinder") { continueScan(scan) }
                         if scan.canSharpen {
                             Menu {
                                 ForEach(ComputeQuality.allCases) { quality in
@@ -272,6 +275,11 @@ struct ScanHomeView: View {
             checkedReports = true
             for scan in scans where RunReport.closeInterrupted(scan.url) != nil { interrupted = interrupted ?? scan }
         }
+        if let scan = pendingContinue {
+            pendingContinue = nil
+            continueScan(scan)
+            return
+        }
         guard let request = pendingSharpen else { return }
         pendingSharpen = nil
         computing = request
@@ -280,11 +288,38 @@ struct ScanHomeView: View {
     /// Only finished scans can be trained further, not opened files.
     private func sharpenAction(for source: SplatSource) -> ((ComputeQuality) -> Void)? {
         let scan = source.url.deletingLastPathComponent()
-        guard !source.securityScoped, ScanReconstructor.canContinue(scan) else { return nil }
+        guard !source.securityScoped, ScanReconstructor.canContinue(scan), !ScanReconstructor.hasNewPhotos(scan) else { return nil }
         return { quality in
             pendingSharpen = ReconstructRequest(scan: scan, title: source.title, quality: quality, continuing: true)
             viewing = nil
         }
+    }
+
+    /// Only own scans can be continued, not opened files.
+    private func continueAction(for source: SplatSource) -> (() -> Void)? {
+        let folder = source.url.deletingLastPathComponent().standardizedFileURL
+        guard !source.securityScoped, let scan = scans.first(where: { $0.url.standardizedFileURL == folder }), scan.keyframes != nil else { return nil }
+        return {
+            pendingContinue = scan
+            viewing = nil
+        }
+    }
+
+    /// Adds photos to a finished scan, in the format it was recorded with (E84).
+    private func continueScan(_ scan: ScanSummary) {
+        guard (try? ScanStorage.default().hasEnoughSpace) == true else {
+            errorMessage = String(localized: "Auf dem iPhone ist weniger als 1 GB frei.")
+            return
+        }
+        guard let frames = try? ScanDatasetReader.frames(root: scan.url), !frames.isEmpty else {
+            errorMessage = String(localized: "Der Scan ist nicht lesbar.")
+            return
+        }
+        let mode = ScanDatasetReader.mode(root: scan.url) ?? scan.mode ?? .room, photo = frames[frames.count / 2]
+        activeScan = ScanRequest(mode: mode, quality: ScanDatasetReader.metadata(root: scan.url)?.quality ?? mode.defaultQuality, directory: scan.url,
+                                 continuing: true, photosBefore: scan.keyframes ?? 0, reference: scan.url.appendingPathComponent(photo.imagePath),
+                                 referenceTurns: photo.cameraToWorld.uprightQuarterTurns)
+        lastRecorded = activeScan
     }
 
     private func computeClosed() {
@@ -302,6 +337,8 @@ struct ScanHomeView: View {
         lastRecorded = nil
         guard let scan = scans.first(where: { $0.url.standardizedFileURL == request.directory.standardizedFileURL }),
               scan.keyframes ?? 0 >= 3 else { return }
+        // Nothing was added: the model is still the right one.
+        guard !request.continuing || scan.keyframes ?? 0 > request.photosBefore else { return }
         computing = ReconstructRequest(scan: scan.url, title: scan.displayTitle, quality: computeQuality)
     }
 
@@ -336,11 +373,19 @@ struct ScanRequest: Identifiable {
     var mode: ScanMode
     var quality: CaptureQuality
     var directory: URL
+    /// Add to the scan in `directory` instead of starting a new one (E84).
+    var continuing = false
+    var photosBefore = 0
+    /// Photo of the scan that shows where to begin.
+    var reference: URL?
+    /// Clockwise quarter turns that show it upright.
+    var referenceTurns = 0
 }
 
 extension ScanSummary {
     var isComputed: Bool { ScanReconstructor.result(in: url) != nil }
-    var canSharpen: Bool { ScanReconstructor.canContinue(url) }
+    /// Not after photos were added: training further would leave them out.
+    var canSharpen: Bool { ScanReconstructor.canContinue(url) && !ScanReconstructor.hasNewPhotos(url) }
     var hasReports: Bool { FileManager.default.fileExists(atPath: url.appendingPathComponent(RunReport.folder).path) }
     var hasOlderVersions: Bool {
         !((try? FileManager.default.contentsOfDirectory(atPath: url.appendingPathComponent(ModelVersions.folder).path)) ?? []).isEmpty

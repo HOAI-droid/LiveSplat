@@ -259,6 +259,60 @@ do {
         print(String(format: "Kamera verschoben: Median %.1f cm, max %.1f cm; Brennweite × %.4f, Verzeichnung %.4f; %.1f s",
                      r.medianShift * 100, r.maxShift * 100, r.focalScale, r.radial, r.seconds))
 
+    case "place":
+        // Finds the place of one scan in the images of another (E84).
+        guard let path = options["dataset"], let other = options["add"] else { fail("place needs --dataset <scan-dir> --add <scan-dir>") }
+        let clock = ContinuousClock(), begin = clock.now
+        let finder = try ScanReconstructor(scan: directory(path)).placeFinder()
+        print("\(finder.keyframes) Bilder gelernt in \(begin.duration(to: clock.now))")
+        let source = ScanReconstructor(scan: directory(other)), frames = try ScanDatasetReader.frames(root: directory(other))
+        var vote = PlaceVote(), accepted = 0, first: Pose?, found = 0
+        // As if the second session had started elsewhere, looking another way.
+        var start = Pose.exp(rotation: [0, (options["turn"].flatMap(Float.init) ?? 0) * .pi / 180, 0], translation: .zero)
+        if options["turn"] != nil { start.translation = [2, 0.4, -3] }
+        for i in stride(from: 0, to: frames.count, by: Int(options["every"] ?? "") ?? 8) {
+            let t = clock.now
+            var image = try source.placeFrame(frames[i])
+            image.cameraToWorld = start * image.cameraToWorld
+            let e = try finder.locate(image)
+            let took = t.duration(to: clock.now)
+            guard let e else { print("Bild \(i): nichts, \(took)"); continue }
+            found += 1
+            let p = vote.add(e)
+            if p != nil { accepted += 1 }
+            if first == nil { first = p }
+            let yaw = atan2(e.pose.c2.x, e.pose.c2.z) * 180 / .pi
+            let off = first.map { f in let d = f.transform(e.pose.inverse.transform(e.center)) - e.center; return (d * d).sum().squareRoot() * 100 }
+            print(String(format: "Bild %d: %d Punkte, Drehung %.1f°, Mitte (%.2f %.2f %.2f), zum ersten Ergebnis %.1f cm, %@", i, e.inliers, yaw,
+                         e.center.x, e.center.y, e.center.z, off ?? -1, p == nil ? "offen" : "sicher"), took)
+        }
+        print("gefunden in \(found) Bildern, sicher ab \(accepted)")
+
+    case "extend":
+        // Adds the images of another recording of the same place to a scan, as "Weiter scannen" does (E84).
+        guard let path = options["dataset"], let other = options["add"] else { fail("extend needs --dataset <scan-dir, changed> --add <scan-dir>") }
+        let root = directory(path), addition = directory(other)
+        let finder = try ScanReconstructor(scan: root).placeFinder(), source = ScanReconstructor(scan: addition)
+        let frames = try ScanDatasetReader.frames(root: addition)
+        var vote = PlaceVote(), place: Pose?, next = 0
+        while place == nil, next < frames.count {
+            if let e = try finder.locate(source.placeFrame(frames[next])) { place = vote.add(e) }
+            next += 3
+        }
+        guard let place else { fail("place not recognized") }
+        let writer = try NerfstudioDatasetWriter(continuing: root, metadata: CaptureMetadata(
+            appVersion: "bench", device: "bench", mode: ScanDatasetReader.mode(root: root) ?? .room, quality: .standard1440p, startedAt: Date(), policy: KeyframePolicy()))
+        for (n, f) in frames[next...].enumerated() {
+            let png = try f.depthPath.map { try StoredPNGReader.gray16(Data(contentsOf: addition.appendingPathComponent($0))) }
+            let conf = try f.confidencePath.map { try StoredPNGReader.gray8(Data(contentsOf: addition.appendingPathComponent($0))) }
+            try writer.add(KeyframeRecord(index: n, timestamp: Double(n), cameraToWorld: place * f.cameraToWorld, intrinsics: f.intrinsics,
+                                          image: Data(contentsOf: addition.appendingPathComponent(f.imagePath)), imageExtension: (f.imagePath as NSString).pathExtension,
+                                          depth: png.map { DepthMap(width: $0.width, height: $0.height, meters: $0.values.map { Float($0) / 1000 }) },
+                                          confidence: conf.map { ConfidenceMap(width: $0.width, height: $0.height, values: $0.values) }, blurPixels: f.blurPixels ?? 0))
+        }
+        try writer.finish(startPoints: [])
+        print("Ort erkannt nach \(next) Bildern, \(writer.frameCount) Bilder ab Nummer \(writer.firstIndex) angehängt")
+
     case "people":
         // Looks for people again (E67) and lists the images they are in.
         guard let path = options["dataset"] else { fail("people needs --dataset <scan-dir>") }
@@ -418,9 +472,15 @@ do {
     case "quality":
         // The viewer's "Scan-Qualität" (E72) and how well it predicts the error on photos the training never saw.
         guard let path = options["dataset"], let file = options["file"] else { fail("quality needs --dataset <scan-dir> --file <splats>") }
-        let cloud = try GaussianPLY.read(contentsOf: URL(fileURLWithPath: file)), scan = ScanReconstructor(scan: directory(path))
+        var cloud = try GaussianPLY.read(contentsOf: URL(fileURLWithPath: file))
+        let scan = ScanReconstructor(scan: directory(path))
+        var p = ScanQuality.Parameters()
+        if let v = options["structure"].flatMap(Float.init) { p.structure = v }
+        if let v = options["photos"].flatMap({ Int($0) }) { p.photos = v }
+        // A model that is blurred on purpose must not be called good.
+        if let v = options["soften"].flatMap(Float.init) { for i in cloud.logScales.indices { cloud.logScales[i] += log(v) } }
         let result = try SceneBench.quality(cloud, frames: try ScanDatasetReader.frames(root: directory(path)), holdout: Int(options["holdout"] ?? "") ?? 8,
-                                            reconstructor: scan, preview: options["preview"].map { URL(fileURLWithPath: $0) })
+                                            reconstructor: scan, preview: options["preview"].map { URL(fileURLWithPath: $0) }, parameters: p)
         print(result)
 
     case "coverage":

@@ -100,6 +100,32 @@ public final class NerfstudioDatasetWriter {
     public private(set) var frameCount = 0
     private var frames: [[String: Any]] = []
     private var first: CameraIntrinsics?
+    /// transforms.json of the scan being continued (E84).
+    private var earlier: [String: Any]?
+    /// Index of the first new keyframe, and which recording of the scan this is.
+    public private(set) var firstIndex = 0
+    public private(set) var session = 0
+
+    /// Adds to a finished scan. Its files stay as they are until `finish`
+    /// lists the new keyframes behind the old ones.
+    public convenience init(continuing directory: URL, metadata: CaptureMetadata) throws {
+        try self.init(directory: directory, metadata: metadata)
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: directory.appendingPathComponent("transforms.json")))
+        guard let root = json as? [String: Any], let old = root["frames"] as? [[String: Any]] else {
+            throw ScanDatasetReader.ReadError.malformed("transforms.json without frames")
+        }
+        earlier = root
+        firstIndex = (old.compactMap { ($0["file_path"] as? String).flatMap(Self.index) }.max() ?? -1) + 1
+        session = (old.compactMap { $0[Self.sessionKey] as? Int }.max() ?? 0) + 1
+    }
+
+    static let sessionKey = "livesplat_session"
+
+    /// Number at the end of an image name: "images/frame_00012.jpg" is 12.
+    private static func index(_ path: String) -> Int? {
+        let name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        return Int(String(name.reversed().prefix { $0.isNumber }.reversed()))
+    }
 
     public init(directory: URL, metadata: CaptureMetadata) throws {
         self.directory = directory
@@ -117,7 +143,7 @@ public final class NerfstudioDatasetWriter {
     /// Writes the files of one keyframe. Thread confinement is up to the caller.
     public func add(_ frame: KeyframeRecord) throws {
         precondition(frame.cameraToWorld.isFinite, "non-finite pose")
-        let name = Self.frameName(frame.index)
+        let name = Self.frameName(firstIndex + frame.index)
         let imagePath = "images/\(name).\(frame.imageExtension)"
         try frame.image.write(to: directory.appendingPathComponent(imagePath))
 
@@ -131,6 +157,7 @@ public final class NerfstudioDatasetWriter {
             "timestamp": frame.timestamp,
             "livesplat_blur_px": Double(frame.blurPixels),
         ]
+        if session > 0 { entry[Self.sessionKey] = session }
         if let sharpness = frame.sharpness {
             entry["livesplat_sharpness"] = Double(sharpness)
         }
@@ -155,6 +182,7 @@ public final class NerfstudioDatasetWriter {
     @discardableResult
     public func finish(startPoints: [ColoredPoint], instantSplats: GaussianCloud? = nil) throws -> URL {
         guard let first else { throw WriterError.noFrames }
+        if let earlier { return try finish(earlier, startPoints: startPoints) }
         var root: [String: Any] = [
             "camera_model": "PINHOLE",
             "fl_x": Double(first.fx), "fl_y": Double(first.fy),
@@ -176,6 +204,35 @@ public final class NerfstudioDatasetWriter {
 
         let url = directory.appendingPathComponent("transforms.json")
         try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]).write(to: url)
+        return url
+    }
+
+    /// Lists the new keyframes in the transforms.json of the earlier scan.
+    private func finish(_ earlier: [String: Any], startPoints: [ColoredPoint]) throws -> URL {
+        var root = earlier
+        let old = earlier["frames"] as? [[String: Any]] ?? []
+        // Nerfstudio wants a mask for every image or for none.
+        let masked = old.contains { $0["mask_path"] != nil }
+        root["frames"] = old + frames.sorted { ($0["file_path"] as! String) < ($1["file_path"] as! String) }.map {
+            var entry = $0
+            if masked { entry["mask_path"] = ScanDatasetReader.blankMask }
+            return entry
+        }
+        // Nobody has looked for people in the new images yet.
+        root[ScanDatasetReader.peopleKey] = nil
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var meta = root["livesplat"] as? [String: Any] ?? [:]
+        meta["continued"] = (meta["continued"] as? [Any] ?? []) + [try JSONSerialization.jsonObject(with: encoder.encode(metadata))]
+        root["livesplat"] = meta
+        if !startPoints.isEmpty {
+            let file = directory.appendingPathComponent(Self.startPointsFile)
+            let before = (try? Data(contentsOf: file)).flatMap(PLYWriter.readPointCloud) ?? []
+            try PLYWriter.pointCloud(before + startPoints).write(to: file, options: .atomic)
+            root["ply_file_path"] = Self.startPointsFile
+        }
+        let url = directory.appendingPathComponent("transforms.json")
+        try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic)
         return url
     }
 

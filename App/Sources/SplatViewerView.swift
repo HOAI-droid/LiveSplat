@@ -46,6 +46,8 @@ struct SplatViewerView: View {
     let source: SplatSource
     /// Trains the shown scan further; nil for files without their scan.
     var onSharpen: ((ComputeQuality) -> Void)?
+    /// Adds photos to the shown scan (E84); nil for files without their scan.
+    var onContinue: (() -> Void)?
 
     @State private var cloud: GaussianCloud?
     @State private var errorMessage: String?
@@ -110,6 +112,10 @@ struct SplatViewerView: View {
     /// Bumped to load the file again after another version took its place.
     @State private var reloads = 0
 
+    // In the real room (E83)
+    @State private var roomModel: RoomModel?
+    @State private var preparingRoomModel = false
+
     /// An earlier version with its own renderer, so that switching takes no time.
     private struct Comparison {
         var version: ModelVersion
@@ -171,6 +177,10 @@ struct SplatViewerView: View {
                                 }
                                 .disabled(loadingVersion)
                             }
+                            if comparison == nil, mode != .photo {
+                                GlassIconButton(symbol: "arkit", label: "Im Raum ansehen, echte Größe", action: viewInRoom)
+                                    .disabled(preparingRoomModel)
+                            }
                             if comparison == nil { modeMenu }
                         }
                     }
@@ -191,15 +201,22 @@ struct SplatViewerView: View {
         .environment(\.colorScheme, .dark)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if cloud != nil, let onSharpen {
+                if cloud != nil, onSharpen != nil || onContinue != nil {
                     Menu {
-                        Section("Nachschärfen") {
-                            ForEach(ComputeQuality.allCases) { quality in
-                                Button(quality.sharpenTitle) { onSharpen(quality) }
+                        if let onContinue {
+                            Section("Unscharfe oder leere Stellen nachnehmen") {
+                                Button("Weiter scannen", systemImage: "camera.viewfinder", action: onContinue)
+                            }
+                        }
+                        if let onSharpen {
+                            Section("Nachschärfen") {
+                                ForEach(ComputeQuality.allCases) { quality in
+                                    Button(quality.sharpenTitle) { onSharpen(quality) }
+                                }
                             }
                         }
                     } label: {
-                        Label("Nachschärfen", systemImage: "wand.and.stars")
+                        Label("Verbessern", systemImage: "wand.and.stars")
                     }
                 }
             }
@@ -228,6 +245,7 @@ struct SplatViewerView: View {
                     .environment(\.colorScheme, .dark)
             }
         }
+        .fullScreenCover(item: $roomModel) { RoomModelView(model: $0) }
         .confirmationDialog("Version löschen?", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
                             titleVisibility: .visible) {
             Button("Löschen", role: .destructive) { if let pendingRemoval { remove(pendingRemoval) } }
@@ -372,6 +390,35 @@ extension SplatViewerView {
     private func tapped(at location: CGPoint, size: CGSize) {
         if comparison != nil { return }
         if measuring { pick(at: location, size: size) } else if walks, !cutting { goTo(location, size: size) }
+    }
+}
+
+// MARK: In the real room (E83)
+
+extension SplatViewerView {
+    /// What is visible; an object that was not cut out yet comes without its surroundings.
+    private func viewInRoom() {
+        guard let cloud, !preparingRoomModel else { return }
+        let visible = isCut ? shown ?? cloud : cloud, scale = measurements.scale
+        let cameras = scanMode == .component && !isCut
+            ? frames.map { $0.camera(width: $0.intrinsics.width, height: $0.intrinsics.height) } : []
+        let known = objectBox, start = scanMode == .room ? insideStart?.pose : nil, viewer = outsideStart.pose.translation
+        preparingRoomModel = true
+        Task {
+            roomModel = await Task.detached(priority: .userInitiated) { () -> RoomModel? in
+                var part = visible
+                if !cameras.isEmpty, let box = known ?? ObjectProposal.find(in: visible, cameras: cameras)?.box {
+                    part = visible.clipped(to: box)
+                }
+                part = part.scaled(by: scale)
+                if var start {
+                    start.translation *= scale
+                    return RoomModel(cloud: part, placement: .room(part, start: start), isRoom: true)
+                }
+                return ModelPlacement.object(part, viewer: viewer * scale).map { RoomModel(cloud: part, placement: $0, isRoom: false) }
+            }.value
+            preparingRoomModel = false
+        }
     }
 }
 
@@ -579,13 +626,14 @@ extension SplatViewerView {
                     HeatLegend(title: "Schichten je Pixel", scale: .overdraw, low: "1", high: "256 und mehr",
                                note: "Rot kostet am meisten Zeit beim Zeichnen.")
                 } else if let quality {
-                    HeatLegend(title: "Wie gut passt das Modell zu den Fotos?", scale: .quality, low: "gut", high: "schwach: nachschärfen",
-                               note: "Gut \(percent(quality.good)), mittel \(percent(quality.medium)), schwach \(percent(quality.weak))")
+                    HeatLegend(title: "Wie gut passt das Modell zu den Fotos?", scale: .quality, low: "gut", high: "schwach",
+                               note: "Gut \(percent(quality.good)), mittel \(percent(quality.medium)), schwach \(percent(quality.weak)). Schwache Stellen: näher und ruhiger nachnehmen oder nachschärfen.")
                     HStack(spacing: 6) {
                         Circle().fill(Color(red: Double(ScanQuality.unseenColor.x), green: Double(ScanQuality.unseenColor.y),
                                             blue: Double(ScanQuality.unseenColor.z)))
                             .frame(width: 10, height: 10)
-                        Text("Kaum fotografiert: \(percent(quality.unseen)), beim nächsten Scan dort länger hinschauen")
+                        Text(scanMode == .component ? "Kaum fotografiert: \(percent(quality.unseen)), meist die Umgebung des Objekts"
+                             : "Kaum fotografiert: \(percent(quality.unseen)), mit „Weiter scannen“ nachnehmen")
                             .font(.caption)
                     }
                 } else if let qualityError {

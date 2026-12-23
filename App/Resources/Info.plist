@@ -31,7 +31,7 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>LiveSplat nutzt die Kamera und den LiDAR-Sensor, um Räume und Bauteile als 3D-Modell zu erfassen. Die Aufnahmen werden nur auf diesem Gerät verarbeitet.</string>
+	<string>LiveSplat nutzt die Kamera und den LiDAR-Sensor, um Räume und Bauteile als 3D-Modell zu erfassen und fertige Modelle in deiner Umgebung zu zeigen. Die Aufnahmen werden nur auf diesem Gerät verarbeitet.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

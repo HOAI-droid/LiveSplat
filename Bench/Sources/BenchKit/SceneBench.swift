@@ -205,7 +205,8 @@ public enum SceneBench {
 
     /// Shares of the surface as the app shows them, and the rank correlation
     /// with the difference on held-out photos (splats both judge).
-    public static func quality(_ cloud: GaussianCloud, frames: [ScanFrameInfo], holdout: Int, reconstructor: ScanReconstructor, preview: URL?) throws -> String {
+    public static func quality(_ cloud: GaussianCloud, frames: [ScanFrameInfo], holdout: Int, reconstructor: ScanReconstructor, preview: URL?,
+                               parameters: ScanQuality.Parameters = .init()) throws -> String {
         let held = frames.enumerated().filter { $0.offset % holdout == holdout / 2 }.map(\.element)
         let known = frames.enumerated().filter { $0.offset % holdout != holdout / 2 }.map(\.element)
         let render: ScanQuality.Render = { camera in
@@ -213,9 +214,9 @@ public enum SceneBench {
             return ColorImage(width: image.width, height: image.height, rgb: image.pixels)
         }
         let begin = ContinuousClock.now
-        guard let map = try ScanQuality(cloud: cloud, scan: reconstructor, frames: known, render: render) else { return "" }
+        guard let map = try ScanQuality(cloud: cloud, scan: reconstructor, frames: known, parameters: parameters, render: render) else { return "" }
         let seconds = InstantBench.milliseconds(begin.duration(to: .now)) / 1000
-        var once = ScanQuality.Parameters()
+        var once = parameters
         once.minViews = 1
         once.photos = 24
         guard let truth = try ScanQuality(cloud: cloud, scan: reconstructor, frames: held, parameters: once, render: render) else { return "" }

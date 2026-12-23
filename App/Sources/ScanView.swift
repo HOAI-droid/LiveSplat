@@ -43,13 +43,14 @@ struct ScanView: View {
     @State private var controller = CaptureController()
     @State private var startError: String?
     @State private var showCoverage = true
+    @State private var referencePhoto: UIImage?
 
     var body: some View {
         ZStack {
             ARCameraView(session: controller.capture.session)
                 .ignoresSafeArea()
             if showCoverage, let renderer = controller.dotRenderer {
-                CoverageOverlay(session: controller.capture.session, renderer: renderer)
+                CoverageOverlay(session: controller.capture.session, renderer: renderer, origin: controller.status.origin)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
                     .transition(.opacity)
@@ -60,7 +61,7 @@ struct ScanView: View {
                 if let hint {
                     HintCapsule(text: hint, symbol: hintSymbol)
                 }
-                bottomPanel
+                if controller.status.phase == .finding { findingPanel } else { bottomPanel }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
@@ -148,6 +149,31 @@ struct ScanView: View {
         }
     }
 
+    /// Continuing a scan: until its place is recognized (E84).
+    private var findingPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let photo = referencePhoto {
+                Image(uiImage: photo)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 180)
+                    .clipShape(.rect(cornerRadius: 12))
+            }
+            HStack(spacing: 12) {
+                ProgressView()
+                Text(controller.status.recognized > 0 ? "Stelle erkannt, wird geprüft" : controller.status.searching ? "Suche den alten Scan" : "Alte Fotos werden geladen")
+                    .font(.headline)
+            }
+            Text("Zeig langsam eine Stelle, die schon im Scan ist, wie auf dem Bild. Danach geht die Aufnahme von selbst weiter.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: .rect(cornerRadius: Theme.cardRadius))
+    }
+
     /// What to do about dots of a color.
     private func legend(_ state: CoverageMap.State, _ text: LocalizedStringKey) -> some View {
         let c = CoverageMap.color(state)
@@ -162,12 +188,16 @@ struct ScanView: View {
     private func stopOrClose() {
         switch controller.status.phase {
         case .recording, .warmingUp: controller.capture.stop()
+        case .finding:
+            controller.capture.cancelFinding()
+            dismiss()
         default: dismiss()
         }
     }
 
     private var phaseText: LocalizedStringKey {
         switch controller.status.phase {
+        case .finding: "Ort suchen"
         case .idle, .warmingUp: "Belichtung wird eingestellt"
         case .recording: "Aufnahme"
         case .finishing: "Speichern"
@@ -201,9 +231,15 @@ struct ScanView: View {
 
     private func start() {
         UIApplication.shared.isIdleTimerDisabled = true
+        if let reference = request.reference, let photo = UIImage(contentsOfFile: reference.path)?.preparingThumbnail(of: CGSize(width: 960, height: 720))?.cgImage {
+            // Photos are stored as the sensor saw them.
+            let turns: [UIImage.Orientation] = [.up, .right, .down, .left]
+            referencePhoto = UIImage(cgImage: photo, scale: 1, orientation: turns[request.referenceTurns % 4])
+        }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         do {
-            try controller.capture.start(mode: request.mode, quality: request.quality, directory: request.directory, appVersion: version)
+            try controller.capture.start(mode: request.mode, quality: request.quality, directory: request.directory, appVersion: version,
+                                         continuing: request.continuing)
         } catch {
             startError = error.localizedDescription
         }
@@ -257,6 +293,8 @@ private struct RecordingDot: View {
 struct CoverageOverlay: UIViewRepresentable {
     let session: ARSession
     let renderer: MetalSplatRenderer
+    /// The session's world in the world of the dots (E84).
+    var origin = Pose.identity
 
     func makeCoordinator() -> Coordinator { Coordinator(session: session, renderer: renderer) }
 
@@ -272,12 +310,13 @@ struct CoverageOverlay: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: MTKView, context: Context) {}
+    func updateUIView(_ view: MTKView, context: Context) { context.coordinator.origin = origin }
 
     @MainActor
     final class Coordinator: NSObject, MTKViewDelegate {
         let session: ARSession
         let renderer: MetalSplatRenderer
+        var origin = Pose.identity
         let queue: (any MTLCommandQueue)?
 
         init(session: ARSession, renderer: MetalSplatRenderer) {
@@ -292,7 +331,8 @@ struct CoverageOverlay: UIViewRepresentable {
             guard let queue, let frame = session.currentFrame, let pass = view.currentRenderPassDescriptor,
                   let drawable = view.currentDrawable, let commandBuffer = queue.makeCommandBuffer() else { return }
             let orientation = view.window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
-            let camera = Self.renderCamera(frame.camera, orientation: orientation, viewport: view.bounds.size, drawable: view.drawableSize)
+            var camera = Self.renderCamera(frame.camera, orientation: orientation, viewport: view.bounds.size, drawable: view.drawableSize)
+            camera.pose = origin * camera.pose
             renderer.encode(into: commandBuffer, pass: pass, camera: camera)
             commandBuffer.present(drawable)
             commandBuffer.commit()
@@ -327,4 +367,191 @@ struct ARCameraView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ARView, context: Context) {}
+}
+
+// MARK: Model in the real room (E83)
+
+/// A model to look at in the room around the person, already in life size.
+struct RoomModel: Identifiable {
+    let id = UUID()
+    var cloud: GaussianCloud
+    var placement: ModelPlacement
+    /// The person stands inside instead of in front of it.
+    var isRoom: Bool
+}
+
+@MainActor @Observable
+final class RoomModelController {
+    var placement: ModelPlacement
+    private(set) var ready = false
+    private(set) var message: LocalizedStringKey?
+    @ObservationIgnored let session = ARSession()
+    @ObservationIgnored let renderer = try? MetalSplatRenderer()
+
+    init(placement: ModelPlacement) { self.placement = placement }
+
+    func start(_ cloud: GaussianCloud) async {
+        guard ARWorldTrackingConfiguration.isSupported, let renderer else {
+            message = "Dieses Gerät kann Modelle nicht im Raum zeigen."
+            return
+        }
+        let configuration = ARWorldTrackingConfiguration()
+        configuration.planeDetection = [.horizontal]
+        session.run(configuration)
+        let prepared = await Task.detached(priority: .userInitiated) { PreparedSplats(cloud) }.value
+        do {
+            try renderer.load(prepared)
+            ready = true
+        } catch {
+            message = LocalizedStringKey(error.localizedDescription)
+        }
+    }
+
+    func stop() { session.pause() }
+
+    /// Puts the model on the surface under the finger.
+    func put(along ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)) {
+        guard ready else { return }
+        // A detected surface first; the estimate also works where none was found yet.
+        for target in [ARRaycastQuery.Target.existingPlaneGeometry, .estimatedPlane] {
+            let query = ARRaycastQuery(origin: ray.origin, direction: ray.direction, allowing: target, alignment: .horizontal)
+            guard let hit = session.raycast(query).first else { continue }
+            placement.put(at: Pose(hit.worldTransform).translation, viewer: ray.origin)
+            message = nil
+            return
+        }
+        message = "Hier ist noch keine Fläche erkannt. Beweg das iPhone langsam darüber."
+    }
+}
+
+/// The finished model in the camera image: tap a surface to put it there.
+struct RoomModelView: View {
+    let model: RoomModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var controller: RoomModelController
+
+    init(model: RoomModel) {
+        self.model = model
+        _controller = State(initialValue: RoomModelController(placement: model.placement))
+    }
+
+    var body: some View {
+        ZStack {
+            ARCameraView(session: controller.session).ignoresSafeArea()
+            if let renderer = controller.renderer {
+                RoomModelOverlay(controller: controller, renderer: renderer).ignoresSafeArea()
+            }
+            VStack(spacing: 12) {
+                HStack {
+                    GlassIconButton(symbol: "xmark", label: "Schließen") { dismiss() }
+                    Spacer()
+                }
+                Spacer()
+                if let hint { HintCapsule(text: hint, symbol: "hand.tap") }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+        }
+        .environment(\.colorScheme, .dark)
+        .task { await controller.start(model.cloud) }
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            controller.stop()
+        }
+    }
+
+    private var hint: LocalizedStringKey? {
+        if let message = controller.message { return message }
+        if !controller.ready { return "Modell wird geladen" }
+        if controller.placement.anchor == nil {
+            return model.isRoom ? "Tippe auf den Boden, dort beginnt der Raum" : "Tippe auf eine Fläche, dort steht das Modell in echter Größe"
+        }
+        return "Ein Finger verschiebt, zwei Finger drehen"
+    }
+}
+
+/// Draws the placed model over the camera image and handles the fingers.
+struct RoomModelOverlay: UIViewRepresentable {
+    let controller: RoomModelController
+    let renderer: MetalSplatRenderer
+
+    func makeCoordinator() -> Coordinator { Coordinator(controller: controller, renderer: renderer) }
+
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: renderer.device)
+        view.colorPixelFormat = MetalSplatRenderer.colorPixelFormat
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        view.isOpaque = false
+        view.layer.isOpaque = false
+        view.backgroundColor = .clear
+        view.preferredFramesPerSecond = 60
+        view.delegate = context.coordinator
+        let coordinator = context.coordinator
+        view.addGestureRecognizer(UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.tap(_:))))
+        let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.pan(_:)))
+        pan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(pan)
+        view.addGestureRecognizer(UIRotationGestureRecognizer(target: coordinator, action: #selector(Coordinator.rotate(_:))))
+        return view
+    }
+
+    func updateUIView(_ view: MTKView, context: Context) {}
+
+    @MainActor
+    final class Coordinator: NSObject, MTKViewDelegate {
+        let controller: RoomModelController
+        let renderer: MetalSplatRenderer
+        let queue: (any MTLCommandQueue)?
+
+        init(controller: RoomModelController, renderer: MetalSplatRenderer) {
+            self.controller = controller
+            self.renderer = renderer
+            queue = renderer.device.makeCommandQueue()
+        }
+
+        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+        func draw(in view: MTKView) {
+            guard let queue, let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
+                  let commandBuffer = queue.makeCommandBuffer() else { return }
+            if controller.ready, let camera = camera(of: view, pixels: view.drawableSize).flatMap(controller.placement.camera) {
+                renderer.encode(into: commandBuffer, pass: pass, camera: camera)
+            } else {
+                // Nothing placed yet: only clear.
+                commandBuffer.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+            }
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+        }
+
+        private func camera(of view: UIView, pixels: CGSize) -> RenderCamera? {
+            guard let frame = controller.session.currentFrame else { return nil }
+            let orientation = view.window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
+            return CoverageOverlay.Coordinator.renderCamera(frame.camera, orientation: orientation, viewport: view.bounds.size, drawable: pixels)
+        }
+
+        private func ray(at point: CGPoint, in view: UIView) -> (origin: SIMD3<Float>, direction: SIMD3<Float>)? {
+            camera(of: view, pixels: view.bounds.size).map { SplatPicker.ray(camera: $0, pixel: SIMD2(Float(point.x), Float(point.y))) }
+        }
+
+        @objc func tap(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view, let ray = ray(at: gesture.location(in: view), in: view) else { return }
+            controller.put(along: ray)
+        }
+
+        @objc func pan(_ gesture: UIPanGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let now = gesture.location(in: view), moved = gesture.translation(in: view)
+            gesture.setTranslation(.zero, in: view)
+            guard let new = ray(at: now, in: view), let old = ray(at: CGPoint(x: now.x - moved.x, y: now.y - moved.y), in: view) else { return }
+            controller.placement.drag(from: old, to: new)
+        }
+
+        @objc func rotate(_ gesture: UIRotationGestureRecognizer) {
+            // Clockwise on the screen is clockwise seen from above.
+            controller.placement.turn(by: -Float(gesture.rotation))
+            gesture.rotation = 0
+        }
+    }
 }

@@ -27,7 +27,7 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var minimumGain: Double
         public var maxRounds: Int
 
-        public init(first: Budget = Budget(seconds: 300), round: Budget = Budget(seconds: 240), minimumGain: Double = 0.3, maxRounds: Int = 6) {
+        public init(first: Budget = Budget(seconds: 300), round: Budget = Budget(seconds: 240), minimumGain: Double = 0.6, maxRounds: Int = 6) {
             self.first = first
             self.round = round
             self.minimumGain = minimumGain
@@ -213,6 +213,13 @@ public final class ScanReconstructor: @unchecked Sendable {
         result(in: scan) != nil && FileManager.default.fileExists(atPath: scan.appendingPathComponent(TrainingState.file).path)
     }
 
+    /// True if photos were added after the model was computed (E84).
+    public static func hasNewPhotos(_ scan: URL) -> Bool {
+        guard let data = try? Data(contentsOf: scan.appendingPathComponent(summaryFile)),
+              let used = (try? JSONDecoder().decode(Summary.self, from: data))?.keyframes, let frames = try? ScanDatasetReader.frames(root: scan) else { return false }
+        return frames.count > used
+    }
+
     // MARK: Loading
 
     public func image(_ frame: ScanFrameInfo, width: Int) throws -> ColorImage {
@@ -278,7 +285,8 @@ public final class ScanReconstructor: @unchecked Sendable {
     private func preparePeople(progress: (Progress) -> Bool) throws -> (count: Int?, note: String?) {
         let known = ScanDatasetReader.imagesWithPeople(root: scan)
         guard parameters.hidePeople else {
-            if known != nil { try ScanDatasetReader.writeMasks(root: scan, nil) }
+            // After more photos were added nobody knows the number, but the old masks are still listed.
+            if try known != nil || ScanDatasetReader.frames(root: scan).contains { $0.maskPath != nil } { try ScanDatasetReader.writeMasks(root: scan, nil) }
             return (nil, nil)
         }
         guard known == nil, let detector = parameters.personDetector else { return (known, nil) }
@@ -304,12 +312,14 @@ public final class ScanReconstructor: @unchecked Sendable {
         var frames = try ScanDatasetReader.frames(root: scan, arkit: true)
         guard !frames.isEmpty else { throw ReconstructError.noFrames }
         guard frames.allSatisfy({ $0.depthPath != nil }) else { throw ReconstructError.noDepth }
-        let all = frames
-        let result = try SceneAligner(parameters: parameters.aligner).align(count: all.count, frame: { i in
-            let f = all[i], image = try self.image(f, width: 960)
-            let (depth, confidence) = try self.depth(f, maxDepth: .infinity)
-            return AlignmentFrame(luma: image.luma, depth: depth, confidence: confidence,
-                                  intrinsics: f.intrinsics.scaled(toWidth: image.width, height: image.height), cameraToWorld: f.cameraToWorld)
+        // A continued scan starts from the poses its first recordings already
+        // have; the new ones were placed among them while recording (E84).
+        let continued = frames.contains { $0.session > 0 }
+        let reference = frames.map(\.cameraToWorld), current = continued ? try ScanDatasetReader.frames(root: scan) : frames
+        let all = current
+        let breaks = Set(frames.indices.dropFirst().filter { frames[$0].session != frames[$0 - 1].session })
+        var result = try SceneAligner(parameters: parameters.aligner).align(count: all.count, reference: reference, breaks: breaks, frame: { i in
+            try self.alignmentFrame(all[i], width: 960)
         }, progress: { stage in
             switch stage {
             case .features: return progress(0)
@@ -317,11 +327,40 @@ public final class ScanReconstructor: @unchecked Sendable {
             case .adjusting: return progress(0.6)
             }
         })
+        if continued, let r = result { result?.poses = Self.held(r.poses, to: all) }
         guard let result else { return nil }
         for i in frames.indices { frames[i].cameraToWorld = result.poses[i] }
         try ScanDatasetReader.writePoses(root: scan, frames: frames)
         return result
     }
+
+    /// Moves all poses together so that the first recording stays where it
+    /// was: lengths, cuts and views of the earlier model keep their meaning.
+    static func held(_ poses: [Pose], to before: [ScanFrameInfo]) -> [Pose] {
+        // Points in front of the cameras fix the turn as well as the place.
+        let local: [SIMD3<Float>] = [[0, 0, 0], [0, 0, -1], [0.5, 0, -1], [0, 0.5, -1]]
+        let old = before.indices.filter { before[$0].session == 0 }
+        guard old.count >= 3, let back = SceneAligner.rigid(old.flatMap { i in local.map(poses[i].transform) },
+                                                            old.flatMap { i in local.map(before[i].cameraToWorld.transform) }) else { return poses }
+        return poses.map { back * $0 }
+    }
+
+    private func alignmentFrame(_ f: ScanFrameInfo, width: Int) throws -> AlignmentFrame {
+        let image = try self.image(f, width: width)
+        let (depth, confidence) = try self.depth(f, maxDepth: .infinity)
+        return AlignmentFrame(luma: image.luma, depth: depth, confidence: confidence,
+                              intrinsics: f.intrinsics.scaled(toWidth: image.width, height: image.height), cameraToWorld: f.cameraToWorld)
+    }
+
+    /// Recognizes the place of this scan in new camera images (E84).
+    public func placeFinder(_ p: PlaceFinder.Parameters = .init()) throws -> PlaceFinder {
+        let frames = try ScanDatasetReader.frames(root: scan).filter { $0.depthPath != nil }
+        guard !frames.isEmpty else { throw ReconstructError.noDepth }
+        return try PlaceFinder(count: frames.count, parameters: p) { try self.placeFrame(frames[$0]) }
+    }
+
+    /// A stored keyframe in the size the place finder works with.
+    public func placeFrame(_ f: ScanFrameInfo) throws -> AlignmentFrame { try alignmentFrame(f, width: PlaceFinder.width) }
 
     // MARK: 2. Place
 

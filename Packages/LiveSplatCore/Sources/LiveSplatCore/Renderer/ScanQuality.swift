@@ -25,6 +25,10 @@ public struct ScanQuality: Sendable {
         public var blurHalf: Float = 4
         /// How much a mere difference in brightness counts (sun, exposure).
         public var light: Float = 0.2
+        /// Contrast of the photo (mean deviation from its surroundings) at
+        /// which the same difference counts half: fine needles that are drawn
+        /// a little off are sharp, a wall with the same difference is not.
+        public var structure: Float = 0.04
         public init() {}
     }
 
@@ -123,9 +127,10 @@ public struct ScanQuality: Sendable {
         for i in both.indices where both[i].z > 0 {
             let shift = light[i].x - light[i].y
             both[i].x = abs(both[i].x - both[i].y - shift) + p.light * abs(shift)
+            both[i].y = abs(both[i].y - light[i].y)
         }
         let mean = boxMean(both, width: w, height: h, half: p.window)
-        return Map(width: w, height: h, values: both.indices.map { both[$0].z > 0 ? mean[$0].x : -1 })
+        return Map(width: w, height: h, values: both.indices.map { both[$0].z > 0 ? mean[$0].x / (1 + mean[$0].y / p.structure) : -1 })
     }
 
     /// Weighted mean (weight in z) over a square window, by summed-area table.

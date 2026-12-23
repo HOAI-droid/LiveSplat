@@ -34,10 +34,10 @@ public struct HeatScale: Hashable, Sendable {
         Stop(value: 128, color: SIMD3(0.98, 0.80, 0.10)), Stop(value: 256, color: SIMD3(0.90, 0.12, 0.10)),
     ], logarithmic: true)
 
-    /// ScanQuality.difference. The best and the worst fifth of two rooms lie
-    /// around the ends.
+    /// ScanQuality.difference. Sharp models of two objects lie below the
+    /// middle, the same ones blurred to twice the splat size above it.
     public static let quality = HeatScale(stops: [
-        Stop(value: 0.012, color: SIMD3(0.15, 0.75, 0.30)), Stop(value: 0.022, color: SIMD3(0.98, 0.82, 0.12)),
-        Stop(value: 0.04, color: SIMD3(0.90, 0.15, 0.10)),
+        Stop(value: 0.010, color: SIMD3(0.15, 0.75, 0.30)), Stop(value: 0.016, color: SIMD3(0.98, 0.82, 0.12)),
+        Stop(value: 0.026, color: SIMD3(0.90, 0.15, 0.10)),
     ], logarithmic: false)
 }

@@ -145,8 +145,9 @@ struct BundleAdjuster: Sendable {
         return (SIMD3(c00, c01, c02) / det, SIMD3(a.x * b.z - a.z * a.z, a.y * a.z - a.x * b.y, a.x * b.x - a.y * a.y) / det)
     }
 
-    /// `tracks[p]`: observations of point p. Cameras are in capture order.
-    func solve(cameras input: [Camera], reference: [Pose], points start: [SIMD3<Double>], tracks: [[Observation]]) -> Solution {
+    /// `tracks[p]`: observations of point p. Cameras are in capture order;
+    /// `breaks`: first cameras of further recordings, whose motion from the camera before is unknown.
+    func solve(cameras input: [Camera], reference: [Pose], breaks: Set<Int> = [], points start: [SIMD3<Double>], tracks: [[Observation]]) -> Solution {
         let p = parameters
         let n = input.count
         var poses = input.map { Rigid($0.worldToCamera) }
@@ -160,7 +161,7 @@ struct BundleAdjuster: Sendable {
         let arkit = reference.map { Rigid($0.inverse) } // reference is camera-to-world
         for j in 0..<n {
             collected.append(Prior(i: -1, j: j, measured: arkit[j], weight: (1 / p.absoluteSigma.radians, 1 / p.absoluteSigma.meters)))
-            if j > 0 {
+            if j > 0, !breaks.contains(j) {
                 let moved = Double(reference[j].distance(to: reference[j - 1]))
                 collected.append(Prior(i: j - 1, j: j, measured: arkit[j] * arkit[j - 1].inverse,
                                     weight: (1 / (p.relativeSigma.radians + 0.01 * moved), 1 / (p.relativeSigma.meters + p.relativeGrowth * moved))))

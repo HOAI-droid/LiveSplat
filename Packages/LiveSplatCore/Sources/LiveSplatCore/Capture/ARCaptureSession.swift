@@ -20,6 +20,8 @@ import ImageIO
 public struct CaptureStatus: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
         case idle
+        /// Continuing a scan (E84): looking for its place in the camera image.
+        case finding
         /// Automatic exposure is settling (first second).
         case warmingUp
         case recording
@@ -41,6 +43,12 @@ public struct CaptureStatus: Equatable, Sendable {
     public var coverage: Float = 0
     /// Hint for the person scanning (ScanAdvisor), nil when all is well.
     public var hint: ScanHint?
+    /// This session's world in the world of the scan being continued.
+    public var origin = Pose.identity
+    /// The earlier photos are loaded and the camera images are being compared.
+    public var searching = false
+    /// Images so far that showed a known place.
+    public var recognized = 0
 
     public init() {}
 }
@@ -64,8 +72,19 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
     private var frameCounter = 0
     private var advisor = ScanAdvisor(maxBlurPixels: 2, maxDepth: 5)
     private var motion = BlurEstimator()
+    private var origin = Pose.identity
+    private var finder: PlaceFinder?
+    private var vote = PlaceVote()
+    private var locating = false
+    private var lastLocated = 0.0
+    /// Counts the starts, so that late answers of an earlier one are ignored.
+    private var run = 0
+
+    /// Recognizing a place takes a good part of a second per image.
+    private let placeQueue = DispatchQueue(label: "livesplat.capture.place", qos: .userInitiated)
 
     // Confined to ioQueue.
+    private var continuing = false
     private var writer: NerfstudioDatasetWriter?
     private var startPoints = StartPointCloud()
     private var coverage = CoverageMap()
@@ -101,9 +120,10 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         }
     }
 
-    /// Starts a new scan into `directory`.
+    /// Starts a new scan into `directory`, or adds to the one that is there:
+    /// then recording begins once its place was recognized (E84).
     public func start(mode: ScanMode, quality: CaptureQuality, directory: URL, appVersion: String,
-                      policy: KeyframePolicy? = nil) throws {
+                      policy: KeyframePolicy? = nil, continuing: Bool = false) throws {
         let configuration = ARWorldTrackingConfiguration()
         if let format = Self.videoFormat(for: quality) {
             configuration.videoFormat = format
@@ -119,7 +139,8 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             startedAt: Date(),
             policy: policy
         )
-        let writer = try NerfstudioDatasetWriter(directory: directory, metadata: metadata)
+        let writer = try continuing ? NerfstudioDatasetWriter(continuing: directory, metadata: metadata)
+            : NerfstudioDatasetWriter(directory: directory, metadata: metadata)
 
         configuration.frameSemantics = [.sceneDepth]
         configuration.isAutoFocusEnabled = true
@@ -132,10 +153,17 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             self.startPoints = StartPointCloud()
             self.coverage = CoverageMap(parameters: CoverageMap.parameters(for: mode))
             self.mode = mode
+            self.continuing = continuing
         }
-        frameQueue.sync {
+        let run = frameQueue.sync { () -> Int in
             status = CaptureStatus()
-            status.phase = .warmingUp
+            status.phase = continuing ? .finding : .warmingUp
+            origin = .identity
+            finder = nil
+            vote = PlaceVote()
+            locating = false
+            lastLocated = 0
+            self.run += 1
             selector = KeyframeSelector(policy: policy)
             firstTimestamp = nil
             meteredExposure = 0
@@ -145,8 +173,92 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             advisor = ScanAdvisor(maxBlurPixels: policy.maxBlurPixels, maxDepth: mode.maxDepthMeters)
             motion.reset()
             publish()
+            return self.run
         }
+        if continuing { learn(directory, run: run) }
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+    }
+
+    // MARK: Continuing a scan (E84)
+
+    /// Loads the earlier photos for recognizing the place, and what they
+    /// already cover, so that the dots show where something is missing.
+    private func learn(_ directory: URL, run: Int) {
+        placeQueue.async { [self] in
+            let result = Result { try ScanReconstructor(scan: directory).placeFinder() }
+            frameQueue.async { [self] in
+                guard run == self.run, status.phase == .finding else { return }
+                switch result {
+                case .success(let f):
+                    finder = f
+                    status.searching = true
+                case .failure(let error):
+                    status.phase = .failed(String(describing: error))
+                    session.pause()
+                }
+                publish()
+            }
+        }
+        ioQueue.async { [self] in
+            for f in (try? ScanDatasetReader.frames(root: directory)) ?? [] {
+                autoreleasepool {
+                    guard let (depth, confidence) = try? ScanReconstructor(scan: directory).depth(f, maxDepth: .infinity) else { return }
+                    coverage.add(depth: depth, confidence: confidence, intrinsics: f.intrinsics, cameraToWorld: f.cameraToWorld,
+                                 maxDepth: mode.maxDepthMeters, blurPixels: f.blurPixels ?? 0)
+                }
+            }
+            let share = coverage.share
+            frameQueue.async { [self] in
+                guard run == self.run else { return }
+                status.coverage = share
+                publish()
+            }
+        }
+    }
+
+    /// Compares one camera image with the earlier photos, at most two per second.
+    private func find(_ frame: ARFrame, tracking: TrackingQuality) {
+        guard let finder, !locating, tracking == .normal, frame.timestamp - lastLocated > 0.5, let depthMap = frame.sceneDepth else { return }
+        locating = true
+        lastLocated = frame.timestamp
+        let box = FrameBox(frame), run = self.run
+        let depth = FrameConverter.depthMap(depthMap.depthMap), confidence = depthMap.confidenceMap.map { FrameConverter.confidenceMap($0) }
+        placeQueue.async { [self] in
+            let camera = box.frame.camera, image = box.frame.capturedImage
+            let full = CameraIntrinsics(camera.intrinsics, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
+            let estimate = FrameConverter.luma(image, width: PlaceFinder.width).flatMap { luma in
+                finder.locate(AlignmentFrame(luma: luma, depth: depth, confidence: confidence,
+                                             intrinsics: full.scaled(toWidth: luma.width, height: luma.height), cameraToWorld: Pose(camera.transform)))
+            }
+            frameQueue.async { [self] in
+                guard run == self.run, status.phase == .finding else { return }
+                locating = false
+                guard let estimate else { return }
+                status.recognized += 1
+                if let place = vote.add(estimate) {
+                    origin = place
+                    status.origin = place
+                    status.phase = .warmingUp
+                    self.finder = nil
+                    firstTimestamp = nil
+                    ioQueue.async { [self] in onCoverage?(coverage.dots) }
+                }
+                publish()
+            }
+        }
+    }
+
+    /// Ends the search for the place; the earlier scan stays as it was.
+    public func cancelFinding() {
+        frameQueue.async { [self] in
+            guard status.phase == .finding else { return }
+            run += 1
+            finder = nil
+            status.phase = .idle
+            publish()
+            session.pause()
+            ioQueue.async { [self] in writer = nil }
+        }
     }
 
     /// Ends the scan; the status turns `.finished` once all files are written.
@@ -158,15 +270,17 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             }
             status.phase = .finishing
             publish()
-            let planes = Self.planes(session.currentFrame?.anchors ?? [])
+            let planes = Self.planes(session.currentFrame?.anchors ?? [], origin: origin)
             session.pause()
             ioQueue.async { [self] in
                 let result: CaptureStatus.Phase
                 do {
                     guard let writer else { throw NerfstudioDatasetWriter.WriterError.noFrames }
-                    let url = try writer.finish(startPoints: startPoints.points)
+                    // Stopped before the first new photo: the earlier scan stays as it was.
+                    let nothing = continuing && writer.frameCount == 0
+                    let url = try nothing ? writer.directory.appendingPathComponent("transforms.json") : writer.finish(startPoints: startPoints.points)
                     // Optional extra: a missing planes.json only costs the second alignment source.
-                    if !planes.isEmpty { try? ScanPlanes(planes: planes).write(to: url.deletingLastPathComponent()) }
+                    if !planes.isEmpty, !continuing || ScanPlanes.load(near: url).isEmpty { try? ScanPlanes(planes: planes).write(to: url.deletingLastPathComponent()) }
                     result = .finished(url.deletingLastPathComponent())
                 } catch {
                     result = .failed(String(describing: error))
@@ -181,7 +295,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
     }
 
     /// ARKit plane anchors as platform independent planes (world space).
-    static func planes(_ anchors: [ARAnchor]) -> [ScanPlane] {
+    static func planes(_ anchors: [ARAnchor], origin: Pose = .identity) -> [ScanPlane] {
         anchors.compactMap { anchor -> ScanPlane? in
             guard let plane = anchor as? ARPlaneAnchor else { return nil }
             let t = plane.transform
@@ -198,8 +312,8 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             case .window: kind = .window
             default: kind = .none
             }
-            return ScanPlane(kind: kind, vertical: plane.alignment == .vertical, center: SIMD3(c.x, c.y, c.z),
-                             normal: n, extent: SIMD2(plane.planeExtent.width, plane.planeExtent.height))
+            return ScanPlane(kind: kind, vertical: plane.alignment == .vertical, center: origin.transform(SIMD3(c.x, c.y, c.z)),
+                             normal: origin.rotate(n), extent: SIMD2(plane.planeExtent.width, plane.planeExtent.height))
         }
     }
 
@@ -212,6 +326,9 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             publish()
         }
         switch status.phase {
+        case .finding:
+            find(frame, tracking: tracking)
+            return
         case .warmingUp:
             let first = firstTimestamp ?? frame.timestamp
             firstTimestamp = first
@@ -234,7 +351,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         let camera = frame.camera
         let sample = FrameSample(
             timestamp: frame.timestamp,
-            pose: Pose(camera.transform),
+            pose: origin * Pose(camera.transform),
             focalLengthPixels: camera.intrinsics.columns.0.x,
             exposureDuration: camera.exposureDuration,
             sceneDepth: cachedSceneDepth,
@@ -418,6 +535,16 @@ enum FrameConverter {
             }
         }
         return DepthMap(width: width, height: height, meters: meters)
+    }
+
+    /// Brightness, averaged down to about `width` pixels.
+    static func luma(_ buffer: CVPixelBuffer, width: Int) -> GrayImage? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard CVPixelBufferGetPlaneCount(buffer) >= 2, let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return nil }
+        let w = CVPixelBufferGetWidthOfPlane(buffer, 0), h = CVPixelBufferGetHeightOfPlane(buffer, 0), row = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        return GrayImage(luma: UnsafeBufferPointer(start: base.assumingMemoryBound(to: UInt8.self), count: row * h),
+                         width: w, height: h, bytesPerRow: row, step: max(1, w / width))
     }
 
     static func confidenceMap(_ buffer: CVPixelBuffer) -> ConfidenceMap {

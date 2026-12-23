@@ -15,6 +15,8 @@ public struct ScanFrameInfo: Sendable {
     public var maskPath: String? = nil
     /// Motion blur estimated while capturing (pixels of the stored image), nil if unknown.
     public var blurPixels: Float? = nil
+    /// Which recording of the scan the image comes from (0 = first, E84).
+    public var session = 0
 }
 
 public enum ScanDatasetReader {
@@ -56,7 +58,8 @@ public enum ScanDatasetReader {
                                  depthPath: entry["depth_file_path"] as? String,
                                  confidencePath: entry["confidence_file_path"] as? String,
                                  maskPath: (entry["mask_path"] as? String).flatMap { $0 == blankMask ? nil : $0 },
-                                 blurPixels: number(entry, "livesplat_blur_px"))
+                                 blurPixels: number(entry, "livesplat_blur_px"),
+                                 session: entry[NerfstudioDatasetWriter.sessionKey] as? Int ?? 0)
         }
         .sorted { $0.imagePath < $1.imagePath }
     }
@@ -84,7 +87,7 @@ public enum ScanDatasetReader {
     /// Mask shared by all images without people. Nerfstudio wants a mask
     /// for every image or for none.
     static let blankMask = "masks/none.png"
-    private static let peopleKey = "livesplat_images_with_people"
+    static let peopleKey = "livesplat_images_with_people"
 
     /// Number of images with people, nil if nobody has looked for them yet.
     public static func imagesWithPeople(root: URL) -> Int? {
@@ -113,6 +116,16 @@ public enum ScanDatasetReader {
         object[peopleKey] = masks?.count
         try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic)
         if masks?.isEmpty ?? true { try? FileManager.default.removeItem(at: root.appendingPathComponent("masks")) }
+    }
+
+    /// How the capture app recorded the scan, nil for scans from elsewhere.
+    public static func metadata(root: URL) -> CaptureMetadata? {
+        guard let data = try? Data(contentsOf: root.appendingPathComponent("transforms.json")),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let meta = object["livesplat"], let raw = try? JSONSerialization.data(withJSONObject: meta) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(CaptureMetadata.self, from: raw)
     }
 
     /// Scan mode recorded by the capture app, if any.

@@ -121,6 +121,20 @@ struct FeatureExtractor: Sendable {
         return out
     }
 
+    /// The descriptors of the same corners if the world were turned about the
+    /// vertical by `angle`: only those on level surfaces change, the others
+    /// have the vertical as an axis.
+    func turned(_ f: FrameFeatures, pyramid: ImagePyramid, pose: Pose, angle: Float) -> FrameFeatures {
+        let turned = Pose.exp(rotation: [0, angle, 0], translation: .zero) * pose, view = turned.inverse
+        var out = f
+        for (i, x) in f.features.enumerated() where abs(pose.rotate(x.normal).y) >= 0.8 {
+            let (t1, t2) = Self.tangents(turned.rotate(x.normal))
+            let new = descriptor(pyramid, f.intrinsics, point: x.point, t1: view.rotate(t1), t2: view.rotate(t2)) ?? .init(repeating: 0, count: Self.descriptorSize)
+            out.descriptors.replaceSubrange(i * Self.descriptorSize..<(i + 1) * Self.descriptorSize, with: new)
+        }
+        return out
+    }
+
     /// Tangent axes on a surface that depend on its world normal only.
     static func tangents(_ n: SIMD3<Float>) -> (SIMD3<Float>, SIMD3<Float>) {
         let axis: SIMD3<Float> = abs(n.y) < 0.8 ? [0, 1, 0] : [1, 0, 0]

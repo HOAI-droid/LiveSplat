@@ -72,7 +72,9 @@ public struct SceneAligner: Sendable {
     }
 
     /// `frame(i)` loads one keyframe; only pyramids and features stay in memory.
-    public func align(count: Int, frame: @escaping @Sendable (Int) throws -> AlignmentFrame,
+    /// `reference`: ARKit's own poses if the keyframes come with better ones.
+    /// `breaks`: first keyframes of further recordings.
+    public func align(count: Int, reference: [Pose]? = nil, breaks: Set<Int> = [], frame: @escaping @Sendable (Int) throws -> AlignmentFrame,
                       progress: (Stage) -> Bool = { _ in true }) throws -> Result? {
         let clock = ContinuousClock(), began = clock.now
         guard count > 2, progress(.features) else { return nil }
@@ -89,8 +91,8 @@ public struct SceneAligner: Sendable {
             }
         }
         let all = try loaded.map { try $0.get() }
-        let frames = all.map(\.0), arkit = all.map(\.1)
-        var poses = arkit
+        let frames = all.map(\.0), arkit = reference ?? all.map(\.1)
+        var poses = all.map(\.1)
         var solution: BundleAdjuster.Solution?
         var tracks: [[Sighting]] = []
         var pairCount = 0
@@ -120,7 +122,7 @@ public struct SceneAligner: Sendable {
             }
             let s = adjuster.solve(
                 cameras: poses.indices.map { .init(worldToCamera: current[$0].inverse, intrinsics: frames[$0].features.intrinsics) },
-                reference: arkit, points: starts,
+                reference: arkit, breaks: breaks, points: starts,
                 tracks: tracks.map { $0.map { .init(camera: $0.frame, pixel: $0.pixel, depth: frames[$0.frame].features.features[$0.feature].depth) } })
             poses = s.worldToCamera.map(\.inverse)
             solution = s
@@ -197,11 +199,14 @@ public struct SceneAligner: Sendable {
 
     /// Verified matches (feature index in a, in b).
     private func match(_ frames: [Prepared], _ poses: [Pose], _ a: Int, _ b: Int, gate: Float) -> [(Int, Int)] {
-        let fa = frames[a].features, fb = frames[b].features
+        match(frames[a].features, poses[a], frames[b].features, poses[b], gate: gate)
+    }
+
+    func match(_ fa: FrameFeatures, _ poseA: Pose, _ fb: FrameFeatures, _ poseB: Pose, gate: Float) -> [(Int, Int)] {
         let na = fa.features.count, nb = fb.features.count
         guard na >= parameters.minInliers, nb >= parameters.minInliers else { return [] }
-        let wa = fa.features.map { poses[a].transform($0.point) }, wb = fb.features.map { poses[b].transform($0.point) }
-        let ra = fa.features.map { poses[a].rotate($0.normal) }, rb = fb.features.map { poses[b].rotate($0.normal) }
+        let wa = fa.features.map { poseA.transform($0.point) }, wb = fb.features.map { poseB.transform($0.point) }
+        let ra = fa.features.map { poseA.rotate($0.normal) }, rb = fb.features.map { poseB.rotate($0.normal) }
         // Only points whose world position lies in b's image (with a margin) can match.
         var best = [(Int32, Float, Float)](repeating: (-1, -1, -1), count: na) // index, best, second
         var reverse = [(Int32, Float)](repeating: (-1, -1), count: nb)

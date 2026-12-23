@@ -28,6 +28,7 @@ struct ExportView: View {
     @AppStorage("export.kind") private var kind = Kind.splats
     @AppStorage("export.meshFormat") private var meshFormat = MeshFormat.glb
     @AppStorage("export.meshDetail") private var detail = MeshExportOptions.Detail.fine
+    @AppStorage("export.meshFlatten") private var flatten = true
     @State private var meshProgress: (phase: ScanMesher.Phase, share: Double)?
     @State private var meshResult: MeshExporter.Result?
     @State private var meshWork: Task<Void, Never>?
@@ -80,7 +81,7 @@ struct ExportView: View {
                 }
             }
             .onChange(of: options) { result = nil }
-            .onChange(of: [meshFormat.rawValue, detail.rawValue, "\(align)"]) { meshResult = nil }
+            .onChange(of: [meshFormat.rawValue, detail.rawValue, "\(align)", "\(flatten)"]) { meshResult = nil }
             .onDisappear { meshWork?.cancel() }
             .alert("Export nicht möglich", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button("OK") { errorMessage = nil }
@@ -172,9 +173,11 @@ struct ExportView: View {
             Picker("Feinheit", selection: $detail) {
                 ForEach(MeshExportOptions.Detail.allCases, id: \.self) { Text($0.title).tag($0) }
             }
+            Toggle("Große Flächen glätten", isOn: $flatten)
             Toggle("Boden auf Y = 0, Wände achsparallel", isOn: $align)
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
+                Text("Glätten nimmt Wänden, Böden und Tischen die Dellen aus der Messung. Für flache Reliefs ausschalten.")
                 Text(meshFormat.hasTexture
                      ? "Höchstens \(detail.triangles.formatted()) Dreiecke, \(detail.texturePages) × Textur mit \(detail.textureSize.formatted()) Pixeln Kantenlänge."
                      : "Höchstens \(detail.triangles.formatted()) Dreiecke.")
@@ -213,6 +216,7 @@ struct ExportView: View {
         var options = mesh.options
         options.format = meshFormat
         options.detail = detail
+        options.flatten = flatten
         options.align = align
         let final = options, cloud = mesh.cloud, scan = mesh.scan, name = Self.fileName(title) + " Netz"
         working = true

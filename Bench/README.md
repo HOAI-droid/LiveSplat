@@ -408,6 +408,20 @@ Zwei ARKitScenes-Räume, jedes 8. Bild nie benutzt, 400 000 Dreiecke, Textur 819
 - Fremde Leser: JPEG in Pillow und OpenCV gleich, GLB, OBJ und STL in trimesh, USDZ in Pixars usd-core (Ausrichtung auf 64 Byte, Netz gültig). Der Tiefen-Shader des iPhones, als C++ übersetzt, weicht von der CPU-Referenz in der Mitte 0,04 % ab.
 - Offen: Lauf, Zeit und Speicher auf dem iPhone.
 
+**Große Flächen glätten (E76)**, Raster wie in der App, sonst wie oben; aus mit `--set flat=0`:
+
+| Raum | glätten | Neigung der Dreiecke auf den Flächen | LiDAR Mitte / 90 % | PSNR | SSIM | feine Kanten |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | aus | 9,8° | 7,9 / 30,6 mm | 23,07 dB | 0,855 | 55 % |
+| 1 | **an** | 6,1° | 8,0 / 30,6 mm | 23,02 dB | 0,851 | 54 % |
+| 2 | aus | 10,0° | 9,1 / 35,9 mm | 22,56 dB | 0,854 | 40 % |
+| 2 | **an** | 6,0° | 9,0 / 35,4 mm | 22,57 dB | 0,853 | 41 % |
+
+- Gefunden: 36 Flächen mit 38,6 m² und 34 mit 37,3 m², etwa die Hälfte der Oberfläche. Die Restneigung kommt aus Rändern und Gegenständen auf den Flächen, die mitgezählt werden.
+- Eine feste Grenze von 7 mm glättet etwas mehr, würde aber bei sauberen Scans flache Details schlucken; die Grenze folgt deshalb der Rauheit jeder Fläche (hier im Mittel 4,7 und 4,8 mm).
+- Wiederholte Läufe schwanken um etwa 0,1 dB. Etwa 0,1 % der Dreiecke vor dem Vereinfachen liegen danach verkehrt herum, meist an Rändern stehen gebliebener Reste.
+- Kostet unter Linux rund 6 bis 10 s mehr für einen ganzen Raum, 1 s für einen Tisch.
+
 ## Messen (M8)
 
 ```bash

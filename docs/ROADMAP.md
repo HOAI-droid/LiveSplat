@@ -19,7 +19,7 @@ Stand: 22.12.2026 – Umbau auf Qualität des Endergebnisses (E63–E65). Als N�
 - [ ] Kern-Tests auf dem Mac (`swift test`), eigenen Scan mit `refine` rechnen
 - [x] Erster Lauf auf dem iPhone 16 Pro (22.12.2026): Küche, 976 226 Splats, ohne Dopplungen, Fugen und Geräte erkennbar
 - [x] GPU-Zeit im Viewer nach E70 auf dem iPhone 16 Pro: 10 bis 15 ms bei 0,76 bis 0,95 Mio. Splats, vorher 50 bis 82 ms (22.12.2026)
-- [x] Export als texturiertes 3D-Netz (E75): GLB, USDZ, OBJ, STL. **Offen:** auf dem iPhone ausprobieren, Zeit und Speicher dort messen, Dateien in Blender und einem CAD-Programm öffnen
+- [x] Export als texturiertes 3D-Netz (E75): GLB, USDZ, OBJ, STL, große Flächen geglättet (E76). **Offen:** auf dem iPhone ausprobieren, Zeit und Speicher dort messen, Dateien in Blender und einem CAD-Programm öffnen
 - [ ] Auf dem iPhone messen: Zeit je Schritt, Speicher, Wärme bei 5 und 15 min
 - [x] Erster Objekt-Scan auf dem iPhone (22.12.2026, Stand vor E70 und E71): Kranz auf einem Tisch, 2 × 5 min, 94 741 Splats, 40 bis 83 ms je Bild
 - [ ] Bauteile feiner setzen: Start bei 960 px gegen 1920 px an einem echten Objekt-Scan messen

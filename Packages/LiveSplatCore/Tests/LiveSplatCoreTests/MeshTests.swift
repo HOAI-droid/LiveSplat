@@ -83,6 +83,65 @@ import Testing
         #expect(calm.positions.map(\.x).max()! > 0.97)
     }
 
+    /// A height field over 1 x 1 m with dents like those of a scan (some 3 mm).
+    private func dented(_ height: @escaping (Float, Float) -> Float) -> TriangleMesh {
+        var mesh = sheet(125)
+        for (i, p) in mesh.positions.enumerated() {
+            let wide: Float = sin(p.x * 61) * cos(p.y * 47), fine: Float = sin(p.x * 113 + p.y * 89)
+            let dent = 0.002 * (wide + 0.6 * fine)
+            mesh.positions[i] = SIMD3(p.x, p.y, height(p.x, p.y) + dent)
+        }
+        return mesh
+    }
+
+    /// The table top gets flat, a book, a bowl and the course of a leaning board stay.
+    @Test func largeSurfacesGetFlatAndThingsOnThemStay() {
+        func inside(_ x: Float, _ y: Float, _ grow: Float) -> Bool {
+            x > 0.2 - grow && x < 0.4 + grow && y > 0.2 - grow && y < 0.5 + grow
+        }
+        func bowl(_ x: Float, _ y: Float) -> Float { ((x - 0.7) * (x - 0.7) + (y - 0.7) * (y - 0.7)).squareRoot() }
+        let rough = dented { x, y in
+            let r = bowl(x, y), book: Float = inside(x, y, 0) ? 0.02 : 0
+            return 0.1 * x + book + max(0, 0.06 - 4 * r * r)
+        }
+        let (flat, report) = PlaneFlattener().flatten(rough)
+        #expect(report.regions >= 1 && report.tiltAfter < 0.3 * report.tiltBefore)
+        #expect(flat.triangles == rough.triangles)
+        var top: [Float] = [], cover: [Float] = [], moved: Float = 0
+        for (i, p) in flat.positions.enumerated() {
+            let q = rough.positions[i], z = p.z - 0.1 * p.x
+            if inside(q.x, q.y, -0.05) { cover.append(z) }
+            else if !inside(q.x, q.y, 0.05), bowl(q.x, q.y) > 0.17 { top.append(abs(z)) }
+            else if bowl(q.x, q.y) < 0.08 { moved = max(moved, length(p - q)) }
+        }
+        top.sort()
+        #expect(top[top.count / 2] < 0.0005 && top[top.count * 95 / 100] < 0.0015)
+        #expect(cover.min()! > 0.016 && cover.max()! < 0.024)
+        #expect(moved < 1e-6)
+    }
+
+    /// A column is no wall, and a small plate is left alone.
+    @Test func curvedAndSmallShapesKeepTheirForm() {
+        let column = dented { x, _ in
+            let side: Float = x - 0.5
+            return (0.49 - side * side).squareRoot()
+        }
+        #expect(PlaneFlattener().flatten(column).0 == column)
+        var plate = dented { _, _ in 0 }
+        plate.positions = plate.positions.map { SIMD3(0.2 * $0.x, 0.2 * $0.y, $0.z) }
+        #expect(PlaneFlattener().flatten(plate).0 == plate)
+    }
+
+    /// Floor and wall meet in one straight line.
+    @Test func edgesBetweenSurfacesStaySharp() {
+        var mesh = dented { _, _ in 0 }
+        mesh.positions = mesh.positions.map { p in p.x < 0.5 ? p : SIMD3(0.5 - p.z, p.y, p.x - 0.5 + p.z) }
+        let (flat, report) = PlaneFlattener().flatten(mesh)
+        #expect(report.regions == 2)
+        let edge = flat.positions.indices.filter { (62...63).contains($0 % 126) }.map { flat.positions[$0] }
+        #expect(edge.allSatisfy { abs($0.x - 0.5) < 0.006 && abs($0.z) < 0.006 })
+    }
+
     /// LiDAR counts where the splats agree, the splats where it saw something else.
     @Test func depthComesFromBothSources() {
         let k = CameraIntrinsics(fx: 40, fy: 40, cx: 20, cy: 15, width: 40, height: 30)

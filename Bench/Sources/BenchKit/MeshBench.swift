@@ -40,6 +40,8 @@ public enum MeshBench {
         guard let (mesh, report) = try ScanMesher(parameters: parameters).shape(scan,
             views: views, bounds: bounds, keep: keep, maxDepth: 5, depth: depth) else { return "keine Fläche" }
         lines.append(String(format: "Voxel %.1f mm, %d Dreiecke roh, %d nach dem Vereinfachen, %.1f m²", report.voxel * 1000, report.rawTriangles, mesh.triangles.count, mesh.area))
+        lines.append(String(format: "glatte Flächen: %d mit %.1f m², Dellen bis %.1f mm, Neigung der Dreiecke %.1f -> %.1f Grad, %d Reste entfernt, %d Dreiecke verdreht",
+                            report.flat.regions, report.flat.area, report.flat.noise * 1000, report.flat.tiltBefore, report.flat.tiltAfter, report.flat.islands, report.flat.flipped))
         lines.append("Zeit: " + report.seconds.map { "\($0.key.rawValue) \(String(format: "%.1f", $0.value)) s" }.sorted().joined(separator: ", "))
         // Shape against the LiDAR of photos that did not take part.
         var errors: [Float] = [], missing = 0

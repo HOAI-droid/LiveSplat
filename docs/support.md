@@ -70,7 +70,7 @@ Im Viewer das Lineal wählen und zwei Punkte antippen. Für genaue Werte einmal 
 
 ### Kann ich das Modell in Blender, CAD oder für den 3D-Druck verwenden?
 
-Ja. Im Export oben „3D-Netz“ wählen. GLB passt für Blender, SketchUp, Rhino und Spiele-Engines, USDZ für iPhone, iPad und Mac, OBJ (als .zip mit Textur) für fast jedes 3D-Programm und STL für CAD und 3D-Druck, dort ohne Farbe und in Millimetern. Ein vorheriger Zuschnitt gilt auch hier. Das Netz ist ein maßstäbliches Abbild, kein bearbeitbares CAD-Modell. Glas, Spiegel und sehr dünne Teile zeigt es schlechter als die Splats. Es geht nur mit eigenen Scans, weil die Textur aus den Fotos kommt.
+Ja. Im Export oben „3D-Netz“ wählen. GLB passt für Blender, SketchUp, Rhino und Spiele-Engines, USDZ für iPhone, iPad und Mac, OBJ (als .zip mit Textur) für fast jedes 3D-Programm und STL für CAD und 3D-Druck, dort ohne Farbe und in Millimetern. Ein vorheriger Zuschnitt gilt auch hier. Das Netz ist ein maßstäbliches Abbild, kein bearbeitbares CAD-Modell. Glas, Spiegel und sehr dünne Teile zeigt es schlechter als die Splats. Es geht nur mit eigenen Scans, weil die Textur aus den Fotos kommt. „Große Flächen glätten“ nimmt Wänden, Böden und Tischen die Dellen aus der Messung; für flache Reliefs ausschalten.
 
 ## Häufige Fragen
 

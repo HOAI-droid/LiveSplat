@@ -25,6 +25,8 @@ public struct MeshExportOptions: Equatable, Sendable {
 
     public var format = MeshFormat.glb
     public var detail = Detail.fine
+    /// Large flat surfaces without dents (E76).
+    public var flatten = true
     /// Floor on Y = 0, walls parallel to the axes.
     public var align = true
     /// Clip box and cuts of the viewer, in coordinates of the scan.
@@ -70,6 +72,7 @@ public enum MeshExporter {
     public static func parameters(_ o: MeshExportOptions, available: UInt64 = SplatBudget.availableMemory()) -> ScanMesher.Parameters {
         var p = ScanMesher.Parameters()
         p.triangles = o.detail.triangles
+        if !o.flatten { p.flatten = nil }
         p.texture.size = o.detail.textureSize
         p.texture.pages = available < 1_600 * 1_048_576 ? 1 : o.detail.texturePages
         p.volumeBytes = min(p.volumeBytes, max(100 * 1_048_576, Int(clamping: available / 3)))

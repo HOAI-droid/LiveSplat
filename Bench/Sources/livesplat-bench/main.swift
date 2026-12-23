@@ -409,6 +409,14 @@ do {
             case "agree0": mesh.parameters.agree.0 = v
             case "agree1": mesh.parameters.agree.1 = v
             case "smoothing": mesh.parameters.smoothing = Int(v)
+            case "flat": if v == 0 { mesh.parameters.flatten = nil }
+            case "flat-noise": mesh.parameters.flatten?.noise = (v, v)
+            case "flat-sigmas": mesh.parameters.flatten?.sigmas = v
+            case "flat-island": mesh.parameters.flatten?.island = v
+            case "flat-dent": mesh.parameters.flatten?.dent.size = v
+            case "flat-area": mesh.parameters.flatten?.area = v
+            case "flat-step": mesh.parameters.flatten?.step = v
+            case "flat-rough": mesh.parameters.flatten?.rough = v
             case "seams": mesh.parameters.texture.smoothness = v
             case "blur": mesh.parameters.texture.blurHalf = v
             case "candidates": mesh.parameters.texture.candidates = Int(v)

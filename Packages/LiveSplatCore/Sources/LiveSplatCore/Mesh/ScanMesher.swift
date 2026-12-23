@@ -22,6 +22,8 @@ public struct ScanMesher: Sendable {
         public var agree: (Float, Float) = (0.012, 0.03)
         /// Rounds of smoothing before simplifying.
         public var smoothing = 3
+        /// Makes large flat surfaces flat; nil leaves them as measured.
+        public var flatten: PlaneFlattener.Parameters? = .init()
         public var texture = MeshTexturer.Parameters()
         public init() {}
     }
@@ -31,6 +33,8 @@ public struct ScanMesher: Sendable {
     public struct Report: Sendable {
         public var voxel: Float = 0
         public var rawTriangles = 0
+        /// Flat surfaces found and their area (m²).
+        public var flat = PlaneFlattener.Report()
         public var seconds: [Phase: Double] = [:]
     }
 
@@ -153,6 +157,7 @@ public struct ScanMesher: Sendable {
         }
         report.rawTriangles = mesh.triangles.count
         mesh = mesh.withoutCrumbs(area: 400 * voxel * voxel).closingHoles(upTo: 40 * voxel).smoothed(rounds: p.smoothing)
+        if let flatten = p.flatten { (mesh, report.flat) = PlaneFlattener(parameters: flatten).flatten(mesh) }
         report.seconds[.surface] = elapsed(begin.duration(to: clock.now))
         guard !mesh.triangles.isEmpty, progress(.simplify, 0) else { return nil }
         begin = clock.now

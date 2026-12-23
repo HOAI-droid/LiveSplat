@@ -146,4 +146,57 @@ import Testing
         #expect(abs(scaled.scale(3).x - cloud.scale(3).x * set.scale) < 1e-6)
         #expect(abs(scaled.position(3).y - cloud.position(3).y * set.scale) < 1e-6)
     }
+
+    /// Uncertain along the view: that counts for lengths in depth, not for those across.
+    @Test func toleranceFollowsTheSpreadOfTheSplats() {
+        var hit = SplatHit(point: [0, 0, -2], distance: 2, coverage: 1, splat: 0, spread: 0.02)
+        let blurred = MeasurementSet.PointError(hit: hit, from: .zero, metersPerPoint: 0.001)
+        hit.spread = 0.001
+        let sharp = MeasurementSet.PointError(hit: hit, from: .zero, metersPerPoint: 0.001)
+        let set = MeasurementSet()
+        func tolerance(_ b: SIMD3<Float>, _ e: MeasurementSet.PointError?) -> Float {
+            set.tolerance(.init(a: [0, 0, -2], b: b, errorA: e, errorB: e))
+        }
+        #expect(tolerance([0, 0, -2.2], blurred) > 0.05 && tolerance([0, 0, -2.2], sharp) < 0.012)
+        #expect(abs(tolerance([0.2, 0, -2], blurred) - tolerance([0.2, 0, -2], sharp)) < 0.001)
+        #expect(tolerance([2, 0, -2], sharp) > 2 * tolerance([0.2, 0, -2], sharp), "the scale counts for long ones")
+        #expect(tolerance([0.2, 0, -2], nil) >= 0.008, "measurements from before")
+    }
+
+    /// A long reference helps, a short one must not pretend to.
+    @Test func longReferencesNarrowTheTolerance() {
+        let long = MeasurementSet.Segment(a: .zero, b: [2, 0, 0]), short = MeasurementSet.Segment(a: .zero, b: [0.066, 0, 0])
+        let plain = MeasurementSet().tolerance(long)
+        var good = MeasurementSet(), bad = MeasurementSet()
+        good.calibrate(long, toMeters: 2.02)
+        bad.calibrate(short, toMeters: 0.068)
+        #expect(good.tolerance(long) < plain && bad.tolerance(long) > 3 * plain)
+        #expect(MeasurementSet.isUseful(reference: 2, segment: long) && !MeasurementSet.isUseful(reference: 0.066, segment: short))
+    }
+
+    @Test func showsNoMoreDigitsThanKnown() {
+        #expect(MeasurementSet.format(0.0662, tolerance: 0.0082) == "6,6 cm ± 0,8")
+        #expect(MeasurementSet.format(0.824, tolerance: 0.021) == "82 cm ± 2")
+        #expect(MeasurementSet.format(2.4312, tolerance: 0.0613) == "2,43 m ± 0,06")
+        #expect(MeasurementSet.format(2.4312, tolerance: 0.002, decimalSeparator: ".") == "2.43 m ± 0.01")
+    }
+
+    /// Two sheets one behind the other: the spread shows it, a single wall has none.
+    @Test func pickReportsTheSpread() throws {
+        func wall(_ z: [Float], opacity: Float) -> GaussianCloud {
+            var cloud = GaussianCloud(count: z.count, shDegree: 0)
+            for i in z.indices {
+                cloud.positions[i * 3 + 2] = z[i]
+                for (c, s) in [Float(0.3), 0.3, 0.001].enumerated() { cloud.logScales[i * 3 + c] = log(s) }
+                cloud.rotations[i * 4] = 1
+                cloud.logitOpacities[i] = log(opacity / (1 - opacity))
+            }
+            return cloud
+        }
+        let camera = RenderCamera(pose: .lookAt(eye: [0, 0, 0], target: [0, 0, -1]),
+                                  intrinsics: CameraIntrinsics(fx: 100, fy: 100, cx: 50, cy: 50, width: 100, height: 100), near: 0.05)
+        let single = try #require(SplatPicker.pick(wall([-1], opacity: 0.95), camera: camera, pixel: [50, 50]))
+        let double = try #require(SplatPicker.pick(wall([-1, -1.1], opacity: 0.6), camera: camera, pixel: [50, 50]))
+        #expect(single.spread == 0 && abs(double.spread - 0.05) < 0.002)
+    }
 }

@@ -3,19 +3,34 @@ import SwiftUI
 
 /// How long the splats are trained after a scan.
 enum ComputeQuality: String, CaseIterable, Identifiable {
-    case quick, standard, high
+    /// Rounds until another one hardly helps (E81), else a fixed time.
+    case automatic, quick, standard, high
     static let storageKey = "compute.quality"
 
     var id: String { rawValue }
+    /// Training time; for automatic the longest it can take.
     var seconds: Double {
         switch self {
+        case .automatic: Self.rounds.first.seconds + Double(Self.rounds.maxRounds - 1) * Self.rounds.round.seconds
         case .quick: 120
         case .standard: 300
         case .high: 900
         }
     }
+    static let rounds = ScanReconstructor.Automatic()
+
+    func apply(to parameters: inout ScanReconstructor.Parameters) {
+        parameters.seconds = seconds
+        parameters.automatic = self == .automatic ? Self.rounds : nil
+    }
+
+    /// Name in the report.
+    var reportName: String {
+        self == .automatic ? "Automatisch" : "\(Int(seconds / 60)) min"
+    }
     var title: LocalizedStringKey {
         switch self {
+        case .automatic: "Automatisch"
         case .quick: "Schnell (2 min)"
         case .standard: "Standard (5 min)"
         case .high: "Hoch (15 min)"
@@ -24,6 +39,7 @@ enum ComputeQuality: String, CaseIterable, Identifiable {
     /// Extra time for a finished model.
     var sharpenTitle: LocalizedStringKey {
         switch self {
+        case .automatic: "Bis es nichts mehr bringt"
         case .quick: "+2 min"
         case .standard: "+5 min"
         case .high: "+15 min"
@@ -78,38 +94,54 @@ final class ReconstructModel {
     private(set) var stopping = false
     @ObservationIgnored private let control = RunControl()
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var recorder: RunRecorder?
+    /// Report of this run, once it has ended.
+    private(set) var report: RunReport?
 
     init(scan: URL) { self.scan = scan }
 
     /// `continuing`: train the finished model further instead of starting over.
-    func start(seconds: Double, continuing: Bool) {
+    func start(_ quality: ComputeQuality, continuing: Bool) {
         guard !started else { return }
         started = true
         let mode = ScanDatasetReader.mode(root: scan) ?? .room
         let control = control, scan = scan
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let photos = try? ScanDatasetReader.frames(root: scan).count
+        let recorder = RunRecorder(scan: scan, setup: .init(app: version, mode: mode, photos: photos, quality: quality.reportName, continuing: continuing))
+        self.recorder = recorder
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 var parameters = ScanReconstructor.Parameters()
-                parameters.seconds = seconds
+                quality.apply(to: &parameters)
                 parameters.previewEvery = 6
                 parameters.hidePeople = HidePeople.isOn
                 parameters.beforeStep = { control.proceed() }
                 parameters.depth = .best(parameters: DepthUpsampler.Parameters(maxDepth: mode.maxDepthMeters))
                 let report: (ScanReconstructor.Progress) -> Bool = { progress in
+                    recorder.update(progress)
                     let picture = progress.preview.flatMap { UIImage($0, quarterTurns: progress.previewTurns) }
                     Task { @MainActor [weak self] in self?.report(progress, picture) }
                     return control.proceed()
                 }
                 let reconstructor = ScanReconstructor(scan: scan, parameters: parameters)
                 let summary = continuing ? try reconstructor.continueTraining(progress: report) : try reconstructor.run(progress: report)
-                await self?.finish(.finished(summary))
+                let written = recorder.finish(.finished(summary))
+                await self?.finish(.finished(summary), written)
+            } catch ScanReconstructor.ReconstructError.cancelled {
+                let written = recorder.finish(.cancelled)
+                await self?.finish(.failed(String(describing: ScanReconstructor.ReconstructError.cancelled)), written)
             } catch {
-                await self?.finish(.failed(String(describing: error)))
+                let written = recorder.finish(.failed(String(describing: error)))
+                await self?.finish(.failed(String(describing: error)), written)
             }
         }
     }
 
-    func setPaused(_ value: Bool) { control.setPaused(value) }
+    func setPaused(_ value: Bool) {
+        control.setPaused(value)
+        recorder?.setPaused(value)
+    }
 
     /// Ends the training; the result so far is written.
     func stop() {
@@ -124,7 +156,8 @@ final class ReconstructModel {
         if let picture { preview = picture }
     }
 
-    private func finish(_ phase: Phase) {
+    private func finish(_ phase: Phase, _ report: RunReport) {
+        self.report = report
         if case .finished(let summary) = phase, summary.keptOld != true, let data = preview?.jpegData(compressionQuality: 0.85) {
             try? data.write(to: scan.appendingPathComponent(ScanSummary.previewFile), options: .atomic)
         }
@@ -142,6 +175,7 @@ struct ReconstructView: View {
     var onDone: (URL?) -> Void
 
     @State private var model: ReconstructModel
+    @State private var showsReport = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
@@ -174,7 +208,7 @@ struct ReconstructView: View {
         .environment(\.colorScheme, .dark)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            model.start(seconds: quality.seconds, continuing: continuing)
+            model.start(quality, continuing: continuing)
         }
         .onDisappear {
             model.stop()
@@ -186,6 +220,9 @@ struct ReconstructView: View {
             UIApplication.shared.isIdleTimerDisabled = phase == .running
             // Without a problem to report, go straight to the result.
             if case .finished(let summary) = phase, summary.note == nil, summary.peopleNote == nil, summary.keptOld != true { done() }
+        }
+        .sheet(isPresented: $showsReport) {
+            if let report = model.report { ReportView(reports: [report]) }
         }
         .sensoryFeedback(.success, trigger: model.phase) { _, phase in
             if case .finished = phase { true } else { false }
@@ -231,13 +268,17 @@ struct ReconstructView: View {
                 if model.progress.phase == .training {
                     Text("\(model.progress.splats.formatted()) Splats")
                     Spacer()
-                    Text("noch \(Self.clock(quality.seconds - model.progress.seconds))")
+                    Text(quality == .automatic ? "höchstens noch \(Self.clock(quality.seconds - model.progress.seconds))"
+                                               : "noch \(Self.clock(quality.seconds - model.progress.seconds))")
                 } else {
                     Text("Bitte die App geöffnet lassen")
                 }
             }
             .font(.footnote.monospacedDigit())
             .foregroundStyle(.secondary)
+            if let roundText {
+                Text(roundText).font(.footnote).foregroundStyle(.secondary)
+            }
             if model.progress.phase == .training {
                 Button(model.stopping ? "Wird gespeichert …" : "Jetzt fertigstellen") { model.stop() }
                     .frame(maxWidth: .infinity)
@@ -253,6 +294,15 @@ struct ReconstructView: View {
                 .buttonStyle(.bordered)
             }
         }
+    }
+
+    /// Automatic training: where it stands and what the last round brought.
+    private var roundText: LocalizedStringKey? {
+        guard model.progress.phase == .training, let round = model.progress.round else { return nil }
+        let done = model.progress.rounds.map(\.photos)
+        guard done.count > 1 else { return "Runde \(round). Hört von selbst auf, sobald eine Runde kaum noch etwas bringt." }
+        let gain = (done[done.count - 1] - done[done.count - 2]).formatted(.number.precision(.fractionLength(1)))
+        return "Runde \(round). Die letzte brachte \(gain) dB; unter \(ComputeQuality.rounds.minimumGain.formatted()) dB ist Schluss."
     }
 
     private func stage(_ phase: ScanReconstructor.Phase, _ text: LocalizedStringKey) -> some View {
@@ -301,6 +351,10 @@ struct ReconstructView: View {
         VStack(spacing: 14) {
             Label("Berechnung nicht möglich", systemImage: "exclamationmark.triangle.fill").font(.headline)
             Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if model.report != nil {
+                Button("Messbericht ansehen", systemImage: "chart.xyaxis.line") { showsReport = true }
+                    .buttonStyle(.bordered)
+            }
             Button("Schließen") {
                 onDone(nil)
                 dismiss()
@@ -343,5 +397,130 @@ extension UIImage {
                                     provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
         let orientations: [UIImage.Orientation] = [.up, .right, .down, .left]
         self.init(cgImage: picture, scale: 1, orientation: orientations[((quarterTurns % 4) + 4) % 4])
+    }
+}
+
+// MARK: Report (E80)
+
+/// Report of a computation: result, memory and heat over time, and the whole
+/// text for sharing.
+struct ReportView: View {
+    let reports: [RunReport]
+    @State private var index = 0
+    @State private var file: URL?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if reports.indices.contains(index) { content(reports[index]) } else {
+                    ContentUnavailableView("Kein Messbericht", systemImage: "chart.xyaxis.line")
+                }
+            }
+            .navigationTitle("Messbericht")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Schließen") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if let file {
+                        ShareLink(item: file) { Label("Teilen", systemImage: "square.and.arrow.up") }
+                    }
+                }
+            }
+        }
+        .task(id: index) { write() }
+    }
+
+    private func content(_ report: RunReport) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if reports.count > 1 {
+                    Picker("Berechnung", selection: $index) {
+                        ForEach(reports.indices, id: \.self) { i in
+                            Text(reports[i].started.formatted(.dateTime.day().month(.abbreviated).hour().minute())).tag(i)
+                        }
+                    }
+                }
+                Text(verbatim: report.outcomeText).font(.headline)
+                HStack(spacing: 10) {
+                    MetricCard(value: RunReport.clock(report.duration), label: "Dauer", symbol: "clock")
+                    MetricCard(value: "\(report.peakMemory / 1_048_576) MB", label: "Speicherspitze", symbol: "memorychip")
+                }
+                if report.samples.count > 2 {
+                    ReportChart(report: report)
+                }
+                Text(verbatim: report.text)
+                    .font(.caption2.monospaced())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("Der Bericht enthält Gerätetyp, iOS-Version, Datum und Messwerte, keine Bilder, Orte oder Namen.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(Theme.screenPadding)
+        }
+    }
+
+    private func write() {
+        guard reports.indices.contains(index) else { return }
+        let report = reports[index]
+        let day = report.started.formatted(.iso8601.year().month().day())
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("LiveSplat-Messbericht-\(day).txt")
+        do {
+            try Data(report.text.utf8).write(to: url, options: .atomic)
+            file = url
+        } catch {
+            file = nil
+        }
+    }
+}
+
+/// Memory over time with the limit iOS sets, and a strip with the heat below.
+private struct ReportChart: View {
+    let report: RunReport
+
+    private static func color(_ heat: RunReport.Heat?) -> Color {
+        switch heat {
+        case .nominal: Theme.coverage
+        case .fair: Theme.warning
+        case .serious: Theme.measure
+        case .critical: Theme.recording
+        case nil: Color.white.opacity(0.3)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Speicher").font(.caption).foregroundStyle(.secondary)
+            Canvas { context, size in
+                let end = max(report.duration, 1), top = Double(report.memoryLimit ?? report.peakMemory) * 1.05
+                let strip: CGFloat = 8, height = size.height - strip - 6
+                func point(_ time: Double, _ bytes: UInt64) -> CGPoint {
+                    CGPoint(x: CGFloat(time / end) * size.width, y: height * (1 - CGFloat(Double(bytes) / top)))
+                }
+                if let limit = report.memoryLimit {
+                    var line = Path()
+                    line.move(to: point(0, limit))
+                    line.addLine(to: point(end, limit))
+                    context.stroke(line, with: .color(Theme.recording), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                }
+                var memory = Path()
+                for (i, s) in report.samples.enumerated() {
+                    if i == 0 { memory.move(to: point(s.time, s.peak)) } else { memory.addLine(to: point(s.time, s.peak)) }
+                }
+                context.stroke(memory, with: .color(Theme.accent), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+                for (a, b) in zip(report.samples, report.samples.dropFirst()) {
+                    let x = CGFloat(a.time / end) * size.width, w = CGFloat((b.time - a.time) / end) * size.width
+                    context.fill(Path(CGRect(x: x, y: size.height - strip, width: w + 0.5, height: strip)), with: .color(Self.color(a.heat)))
+                }
+            }
+            .frame(height: 140)
+            Text(report.memoryLimit == nil ? "Streifen unten: Wärme" : "Gestrichelt: ab hier beendet iOS die App. Streifen unten: Wärme von Grün (normal) bis Rot (sehr heiß).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: Theme.cardRadius))
+        .accessibilityElement(children: .combine)
     }
 }

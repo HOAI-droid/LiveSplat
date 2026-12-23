@@ -100,7 +100,7 @@ struct DatasetShareView: View {
             let progress = ProgressRelay { value in fraction = value }
             _ = try await Task.detached(priority: .userInitiated) {
                 switch format {
-                case .nerfstudio: try ZipWriter.zip(folder: folder, to: destination, progress: { progress.send($0) })
+                case .nerfstudio: try ZipWriter.zip(folder: folder, to: destination, skip: ScanStorage.isPrivate, progress: { progress.send($0) })
                 case .colmap: try ZipWriter.zip(ColmapDataset.entries(scan: folder, name: name), to: destination, progress: { progress.send($0) })
                 }
             }.value

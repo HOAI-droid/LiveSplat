@@ -18,6 +18,9 @@ public struct SplatHit: Equatable, Sendable {
     public var coverage: Float
     /// Splat that crossed the threshold.
     public var splat: Int
+    /// How far the splats in front of and behind the surface spread along the
+    /// ray (half the distance between 16 and 84 % of the opacity, m).
+    public var spread: Float = 0
 }
 
 public enum SplatPicker {
@@ -62,15 +65,21 @@ public enum SplatPicker {
         }
         candidates.sort { $0.depth < $1.depth }
 
+        let total = 1 - candidates.reduce(Float(1)) { $0 * (1 - $1.alpha) }
         var transmittance: Float = 1
-        var hit: Int?
+        var hit: Int?, near: Float?, far: Float?
         for candidate in candidates {
             transmittance *= 1 - candidate.alpha
-            if hit == nil && 1 - transmittance >= threshold { hit = candidate.index }
+            let covered = 1 - transmittance
+            if hit == nil && covered >= threshold { hit = candidate.index }
+            if near == nil && covered >= 0.16 * total { near = candidate.depth }
+            if far == nil && covered >= 0.84 * total { far = candidate.depth }
         }
         guard let index = hit else { return nil }
         let t = surfaceDistance(cloud, index, origin: origin, direction: direction)
-        return SplatHit(point: origin + t * direction, distance: t, coverage: 1 - transmittance, splat: index)
+        // Depths are along the camera axis, the spread along the ray.
+        let spread = max(0, (far ?? 0) - (near ?? 0)) / 2 / max(0.2, (forward * direction).sum())
+        return SplatHit(point: origin + t * direction, distance: t, coverage: total, splat: index, spread: spread)
     }
 
     /// Where the ray meets one splat: its plane if it is flat (and the
@@ -97,17 +106,64 @@ public enum SplatPicker {
 /// splats, which use the same coordinates), else `<file>.measure.json`. Points are in the file's own coordinates;
 /// `scale` multiplies every length (1 = ARKit metric as recorded).
 public struct MeasurementSet: Codable, Equatable, Sendable {
+    /// How exactly a point could be set (E82), along the view and across it.
+    public struct PointError: Codable, Equatable, Sendable {
+        /// View direction, unit length.
+        public var direction: SIMD3<Float>
+        /// Spread of the splats along the view (m), see `SplatHit.spread`.
+        public var spread: Float
+        /// Reach of a fingertip on the surface (m).
+        public var touch: Float
+
+        /// `metersPerPoint`: size of a screen point at the distance of the hit.
+        public init(hit: SplatHit, from origin: SIMD3<Float>, metersPerPoint: Float) {
+            let d = hit.point - origin
+            direction = d / max((d * d).sum().squareRoot(), 1e-6)
+            spread = hit.spread
+            touch = 2 * metersPerPoint
+        }
+
+        /// Squared share in a length along `axis`.
+        func share(along axis: SIMD3<Float>) -> Float {
+            let c = (axis * direction).sum(), along = Tolerance.spread * spread * c
+            return along * along + touch * touch * max(0, 1 - c * c)
+        }
+    }
+
+    /// Measured against a laser scan of two rooms and two close-up objects
+    /// (Bench/README.md): 81 to 93 % of 53 000 lengths lie within the tolerance.
+    enum Tolerance {
+        /// Of every length, for both ends together (m).
+        static let base: Float = 0.008
+        /// Times the spread of the splats.
+        static let spread: Float = 2
+        /// Share of the length without and with a Kontrollmaß.
+        static let scale: Float = 0.025, calibrated: Float = 0.017
+    }
+
     public struct Segment: Codable, Equatable, Identifiable, Sendable {
         public var id = UUID()
         public var a: SIMD3<Float>
         public var b: SIMD3<Float>
         /// Rejects measurements whose rays found little opacity.
         public var weakest: Float
+        /// nil in measurements from before the tolerance existed.
+        public var errorA: PointError?
+        public var errorB: PointError?
 
-        public init(a: SIMD3<Float>, b: SIMD3<Float>, weakest: Float = 1) {
+        public init(a: SIMD3<Float>, b: SIMD3<Float>, weakest: Float = 1, errorA: PointError? = nil, errorB: PointError? = nil) {
             self.a = a
             self.b = b
             self.weakest = weakest
+            self.errorA = errorA
+            self.errorB = errorB
+        }
+
+        /// Uncertainty of the two ends (m, not scaled).
+        var ends: Float {
+            let axis = (b - a) / max(rawLength, 1e-6)
+            let share = [errorA, errorB].compactMap { $0?.share(along: axis) }.reduce(0, +)
+            return (Tolerance.base * Tolerance.base + share).squareRoot()
         }
 
         public var rawLength: Float {
@@ -125,11 +181,45 @@ public struct MeasurementSet: Codable, Equatable, Sendable {
         public var segment: UUID
         public var meters: Float
         public var measuredMeters: Float
+        /// Relative uncertainty the reference length itself brings in: large for short ones.
+        public var uncertainty: Float?
     }
 
     public init() {}
 
     public func length(_ segment: Segment) -> Float { segment.rawLength * scale }
+
+    /// The true length lies within `length` ± this in about nine of ten cases (m).
+    public func tolerance(_ segment: Segment) -> Float {
+        var share = Tolerance.scale
+        if let reference {
+            // Without a stored value (older files) the length tells how much its ends matter.
+            let own = reference.uncertainty ?? Tolerance.base / max(reference.meters, 0.01)
+            share = (Tolerance.calibrated * Tolerance.calibrated + own * own).squareRoot()
+        }
+        let ends = segment.ends * scale, length = share * length(segment)
+        return (ends * ends + length * length).squareRoot()
+    }
+
+    /// Whether a reference of this length makes other measurements more certain.
+    public static func isUseful(reference meters: Float, segment: Segment) -> Bool {
+        let own = segment.ends / max(meters, 0.01)
+        return (Tolerance.calibrated * Tolerance.calibrated + own * own).squareRoot() < Tolerance.scale
+    }
+
+    /// Length and tolerance as shown: "82,4 cm ± 0,9", "82 cm ± 2", "2,43 m ± 0,06".
+    /// No digits beyond what the tolerance allows.
+    public static func format(_ meters: Float, tolerance: Float, decimalSeparator: String = ",") -> String {
+        func text(_ v: Float, _ digits: Int) -> String {
+            String(format: "%.\(digits)f", Double(v)).replacingOccurrences(of: ".", with: decimalSeparator)
+        }
+        if meters >= 1 {
+            // Never "± 0,00".
+            return "\(text(meters, 2)) m ± \(text(max(tolerance, 0.01), 2))"
+        }
+        let cm = tolerance * 100
+        return cm < 0.95 ? "\(text(meters * 100, 1)) cm ± \(text(max(cm, 0.1), 1))" : "\(text(meters * 100, 0)) cm ± \(text(cm, 0))"
+    }
 
     /// Relative deviation of a measured length from the reference, (measured - true) / true.
     public static func deviation(measured: Float, reference: Float) -> Float {
@@ -139,7 +229,8 @@ public struct MeasurementSet: Codable, Equatable, Sendable {
     /// Sets the scale so that `segment` measures exactly `meters`.
     public mutating func calibrate(_ segment: Segment, toMeters meters: Float) {
         guard segment.rawLength > 0, meters > 0 else { return }
-        reference = Reference(segment: segment.id, meters: meters, measuredMeters: length(segment))
+        reference = Reference(segment: segment.id, meters: meters, measuredMeters: length(segment),
+                              uncertainty: segment.ends / meters)
         scale = meters / segment.rawLength
     }
 

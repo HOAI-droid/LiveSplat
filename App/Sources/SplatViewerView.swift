@@ -63,6 +63,7 @@ struct SplatViewerView: View {
     @State private var measuring = false
     @State private var measurements = MeasurementSet()
     @State private var pendingPoint: SIMD3<Float>?
+    @State private var pendingError: MeasurementSet.PointError?
     @State private var picking = false
     @State private var calibrating: MeasurementSet.Segment?
     @State private var measureMessage: String?
@@ -100,6 +101,22 @@ struct SplatViewerView: View {
     /// What the renderer holds.
     @State private var uploaded = Contents()
 
+    // Versions (E79)
+    @State private var versions: [ModelVersion] = []
+    @State private var comparison: Comparison?
+    @State private var loadingVersion = false
+    @State private var versionError: String?
+    @State private var pendingRemoval: ModelVersion?
+    /// Bumped to load the file again after another version took its place.
+    @State private var reloads = 0
+
+    /// An earlier version with its own renderer, so that switching takes no time.
+    private struct Comparison {
+        var version: ModelVersion
+        var renderer: MetalSplatRenderer
+        var visible = true
+    }
+
     /// Everything that decides which splats are drawn in which colors.
     private struct Contents: Equatable {
         var clip: ClipBox?
@@ -120,7 +137,9 @@ struct SplatViewerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let renderer, cloud != nil {
-                if mode == .photo, let cloud {
+                if let comparison {
+                    scene(comparison.visible ? comparison.renderer : renderer)
+                } else if mode == .photo, let cloud {
                     PhotoCompareView(cloud: cloud, scan: source.url.deletingLastPathComponent(), frames: frames, index: $photoIndex)
                 } else {
                     scene(renderer)
@@ -129,9 +148,10 @@ struct SplatViewerView: View {
                     Spacer()
                     if measuring { measurePanel }
                     if cutting { cutPanel }
-                    if mode != .photo { legend }
+                    if mode != .photo, comparison == nil { legend }
+                    if comparison != nil || loadingVersion || versionError != nil { versionPanel }
                     HStack(alignment: .bottom) {
-                        if walks, !measuring, !cutting, mode != .photo {
+                        if walks, !measuring, !cutting, comparison == nil, mode != .photo {
                             WalkStick(value: $walk)
                             if !walkHintSeen { walkHint }
                         }
@@ -145,7 +165,13 @@ struct SplatViewerView: View {
                                     resetView()
                                 }
                             }
-                            modeMenu
+                            if versions.count > 1, comparison == nil, mode != .photo {
+                                GlassIconButton(symbol: "clock.arrow.circlepath", label: "Mit älterer Version vergleichen") {
+                                    if let older = versions.first(where: { !$0.isCurrent }) { compare(older) }
+                                }
+                                .disabled(loadingVersion)
+                            }
+                            if comparison == nil { modeMenu }
                         }
                     }
                     if mode != .photo { controls(renderer) }
@@ -202,10 +228,22 @@ struct SplatViewerView: View {
                     .environment(\.colorScheme, .dark)
             }
         }
-        .task(id: source) { await load() }
+        .confirmationDialog("Version löschen?", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+                            titleVisibility: .visible) {
+            Button("Löschen", role: .destructive) { if let pendingRemoval { remove(pendingRemoval) } }
+        } message: {
+            Text("Diese ältere Version wird vom iPhone entfernt. Das aktuelle Modell bleibt.")
+        }
+        .task(id: Load(source: source, count: reloads)) { await load() }
         .task(id: wanted) { await applyContents() }
-        .onChange(of: notes) { saveNotes() }
+        .onChange(of: notes) { old, new in
+            saveNotes()
+            // The other version is cut like this one.
+            if let comparison, old.clip != new.clip || old.cuts != new.cuts { compare(comparison.version, visible: comparison.visible) }
+        }
     }
+
+    private struct Load: Hashable { var source: SplatSource; var count: Int }
 
     private func scene(_ renderer: MetalSplatRenderer) -> some View {
         GeometryReader { geometry in
@@ -236,8 +274,16 @@ struct SplatViewerView: View {
 
     private func controls(_ renderer: MetalSplatRenderer) -> some View {
         HStack {
-            FrameTimeBadge(timer: renderer.timer, splats: renderer.splatCount)
+            let shown = comparison.map { $0.visible ? $0.renderer : renderer } ?? renderer
+            FrameTimeBadge(timer: shown.timer, splats: shown.splatCount)
             Spacer()
+            if comparison == nil { tools }
+            GlassIconButton(symbol: "scope", label: "Ansicht zurücksetzen") { resetView() }
+        }
+    }
+
+    private var tools: some View {
+        Group {
             GlassIconButton(symbol: "ruler", label: "Messen", isOn: measuring) {
                 withAnimation(.snappy) {
                     measuring.toggle()
@@ -255,7 +301,6 @@ struct SplatViewerView: View {
                     }
                 }
             }
-            GlassIconButton(symbol: "scope", label: "Ansicht zurücksetzen") { resetView() }
         }
     }
 
@@ -296,10 +341,15 @@ struct SplatViewerView: View {
             mode = .model
             quality = nil
             objectBox = nil
+            comparison = nil
+            versions = source.securityScoped ? [] : ModelVersions.list(source.url.deletingLastPathComponent())
+            let again = cloud != nil // another version took the place: same camera
             insideStart = start
             outsideStart = OrbitCamera.framing(loaded)
-            inside = start != nil
-            resetView()
+            if !again {
+                inside = start != nil
+                resetView()
+            }
             self.cloud = loaded
             self.shown = loaded
             self.sceneBox = ClipBox.around(loaded)
@@ -320,7 +370,134 @@ extension SplatViewerView {
     }
 
     private func tapped(at location: CGPoint, size: CGSize) {
+        if comparison != nil { return }
         if measuring { pick(at: location, size: size) } else if walks, !cutting { goTo(location, size: size) }
+    }
+}
+
+// MARK: Versions (E79)
+
+extension SplatViewerView {
+    /// Loads an earlier version beside the current one, cut the same way.
+    private func compare(_ version: ModelVersion, visible: Bool = true) {
+        let clip = notes.clip, cuts = notes.cuts
+        withAnimation(.snappy) {
+            closeCutting()
+            measuring = false
+            loadingVersion = true
+            versionError = nil
+        }
+        if mode != .model { show(.model) }
+        Task {
+            defer { loadingVersion = false }
+            do {
+                let prepared = try await Task.detached(priority: .userInitiated) {
+                    PreparedSplats(try SplatFile.load(contentsOf: version.file).clipped(to: clip, cuts: cuts))
+                }.value
+                let renderer = try MetalSplatRenderer()
+                try renderer.load(prepared)
+                withAnimation(.snappy) { comparison = Comparison(version: version, renderer: renderer, visible: visible) }
+                renderVersion += 1
+            } catch {
+                versionError = error.localizedDescription
+            }
+        }
+    }
+
+    @ViewBuilder private var versionPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let comparison, !loadingVersion {
+                let current = versions.first(where: \.isCurrent)
+                Picker("Version", selection: Binding(get: { comparison.visible }, set: { value in
+                    self.comparison?.visible = value
+                    renderVersion += 1
+                })) {
+                    Text("Version \(comparison.version.number)").tag(true)
+                    Text("Version \(current?.number ?? 0) (aktuell)").tag(false)
+                }
+                .pickerStyle(.segmented)
+                Text(verbatim: (comparison.visible ? comparison.version : current)?.details ?? "")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    if versions.count > 2 {
+                        Menu("Andere") {
+                            ForEach(versions.filter { !$0.isCurrent }) { v in
+                                Button("Version \(v.number)") { compare(v) }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    if comparison.visible {
+                        Button("Diese verwenden") { use(comparison.version) }
+                            .buttonStyle(.bordered)
+                        Button("Löschen", systemImage: "trash", role: .destructive) { pendingRemoval = comparison.version }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.bordered)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Fertig") { closeComparison() }
+                        .buttonStyle(.bordered)
+                }
+                .font(.footnote)
+            } else if let versionError {
+                HStack {
+                    Text(versionError).font(.subheadline)
+                    Spacer(minLength: 0)
+                    Button("OK") { self.versionError = nil }.buttonStyle(.bordered)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Ältere Version laden …").font(.subheadline)
+                }
+            }
+        }
+        .padding(14)
+        .glassEffect(.regular, in: .rect(cornerRadius: Theme.cardRadius))
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func closeComparison() {
+        withAnimation(.snappy) { comparison = nil }
+        renderVersion += 1
+    }
+
+    /// The shown version becomes the current one; the other is kept.
+    private func use(_ version: ModelVersion) {
+        do {
+            try ModelVersions.activate(version.number, scan: source.url.deletingLastPathComponent())
+            closeComparison()
+            reloads += 1
+        } catch {
+            versionError = error.localizedDescription
+        }
+    }
+
+    private func remove(_ version: ModelVersion) {
+        pendingRemoval = nil
+        closeComparison()
+        do {
+            try ModelVersions.delete(version.number, scan: source.url.deletingLastPathComponent())
+        } catch {
+            versionError = error.localizedDescription
+        }
+        versions = ModelVersions.list(source.url.deletingLastPathComponent())
+    }
+}
+
+extension ModelVersion {
+    /// "22. Dez., 14:05 · 5:00 min gerechnet · 941.000 Splats · 210 MB"
+    var details: String {
+        var parts: [String] = []
+        if let date { parts.append(date.formatted(.dateTime.day().month(.abbreviated).hour().minute())) }
+        if let s = summary {
+            parts.append(String(localized: "\(RunReport.clock(s.totalSeconds ?? s.seconds)) gerechnet"))
+            parts.append(String(localized: "\(s.keyframes) Fotos"))
+            parts.append(String(localized: "\(s.splatsAfter.formatted()) Splats"))
+        }
+        parts.append(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -484,7 +661,7 @@ extension SplatViewerView {
             .font(.footnote)
             if let last = measurements.segments.last {
                 HStack(spacing: 8) {
-                    Text(MeasureOverlay.format(measurements.length(last)))
+                    Text(MeasureOverlay.format(measurements, last))
                         .font(.title2.weight(.semibold).monospacedDigit())
                     Spacer(minLength: 0)
                     Button("Kontrollmaß") { calibrating = last }
@@ -501,11 +678,20 @@ extension SplatViewerView {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.bordered)
                 }
+                Text(toleranceNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(14)
         .glassEffect(.regular, in: .rect(cornerRadius: Theme.cardRadius))
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private var toleranceNote: LocalizedStringKey {
+        measurements.reference == nil
+            ? "In etwa 9 von 10 Fällen liegt das wahre Maß in diesem Bereich. Näher heranzoomen und ein Kontrollmaß von über 1 m machen es genauer."
+            : "In etwa 9 von 10 Fällen liegt das wahre Maß in diesem Bereich. Näher heranzoomen macht es genauer."
     }
 
     /// Finds the surface under a tap (off the main thread) and adds a point.
@@ -538,13 +724,15 @@ extension SplatViewerView {
                 measureMessage = nil
                 return
             }
+            let error = MeasurementSet.PointError(hit: hit, from: camera.position, metersPerPoint: hit.distance / camera.intrinsics.fy)
             if let first = pendingPoint {
                 withAnimation(.snappy) {
-                    measurements.segments.append(MeasurementSet.Segment(a: first, b: hit.point, weakest: hit.coverage))
+                    measurements.segments.append(MeasurementSet.Segment(a: first, b: hit.point, weakest: hit.coverage, errorA: pendingError, errorB: error))
                     pendingPoint = nil
                 }
             } else {
                 pendingPoint = hit.point
+                pendingError = error
             }
         }
     }
@@ -937,7 +1125,8 @@ struct MetalSplatView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, MTKViewDelegate, UIGestureRecognizerDelegate {
         var parent: MetalSplatView
-        let renderer: MetalSplatRenderer
+        /// Changes when another version is shown.
+        var renderer: MetalSplatRenderer { parent.renderer }
         let queue: (any MTLCommandQueue)?
         var orbit = OrbitCamera(target: .zero, distance: 2)
         var version = 0
@@ -951,7 +1140,6 @@ struct MetalSplatView: UIViewRepresentable {
 
         init(_ parent: MetalSplatView) {
             self.parent = parent
-            renderer = parent.renderer
             queue = parent.renderer.device.makeCommandQueue()
         }
 

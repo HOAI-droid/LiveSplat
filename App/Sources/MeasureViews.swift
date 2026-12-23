@@ -28,7 +28,7 @@ struct MeasureOverlay: View {
             }
             ForEach(set.segments) { segment in
                 if let a = screen(segment.a), let b = screen(segment.b) {
-                    Text(Self.format(set.length(segment)))
+                    Text(Self.format(set, segment))
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
@@ -44,6 +44,11 @@ struct MeasureOverlay: View {
         let r: CGFloat = 6
         context.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)), with: .color(.white))
         context.fill(Path(ellipseIn: CGRect(x: p.x - r + 2, y: p.y - r + 2, width: 2 * r - 4, height: 2 * r - 4)), with: .color(Theme.measure))
+    }
+
+    /// "2,43 m ± 0,06" or "84,2 cm ± 0,9" (E82).
+    static func format(_ set: MeasurementSet, _ segment: MeasurementSet.Segment) -> String {
+        MeasurementSet.format(set.length(segment), tolerance: set.tolerance(segment), decimalSeparator: Locale.current.decimalSeparator ?? ",")
     }
 
     /// "2,431 m" or "84,2 cm".
@@ -67,7 +72,7 @@ struct CalibrationView: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Gemessen", value: MeasureOverlay.format(set.length(segment)))
+                    LabeledContent("Gemessen", value: MeasureOverlay.format(set, segment))
                     TextField("Sollmaß in cm", value: $centimeters, format: .number.precision(.fractionLength(0...1)))
                         .keyboardType(.decimalPad)
                 } footer: {
@@ -85,6 +90,9 @@ struct CalibrationView: View {
                             dismiss()
                         }
                     } footer: {
+                        if !MeasurementSet.isUseful(reference: reference, segment: segment) {
+                            Text("Diese Strecke ist zu kurz, um den Maßstab zu verbessern. Nimm besser eine von einem Meter oder mehr.")
+                        }
                         Text("Alle Maße und Exporte dieses Scans werden um den Faktor \(Self.factor(reference / max(set.length(segment), 1e-6))) skaliert.")
                     }
                 }

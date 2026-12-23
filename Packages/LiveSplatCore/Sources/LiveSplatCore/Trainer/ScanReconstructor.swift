@@ -17,9 +17,47 @@ import Foundation
 public final class ScanReconstructor: @unchecked Sendable {
     public enum Phase: String, Codable, Sendable { case masking, aligning, placing, training }
 
+    /// Training in rounds until another one brings too little (E81).
+    public struct Automatic: Sendable {
+        /// Length of the first run and of every further round. Like a fixed
+        /// time each ends its schedule, so every state in between is a finished model.
+        public var first: Budget
+        public var round: Budget
+        /// Gain on the photos (dB) below which no further round starts.
+        public var minimumGain: Double
+        public var maxRounds: Int
+
+        public init(first: Budget = Budget(seconds: 300), round: Budget = Budget(seconds: 240), minimumGain: Double = 0.3, maxRounds: Int = 6) {
+            self.first = first
+            self.round = round
+            self.minimumGain = minimumGain
+            self.maxRounds = maxRounds
+        }
+    }
+
+    public struct Budget: Sendable, Equatable {
+        public var seconds: Double
+        public var steps: Int
+        public init(seconds: Double, steps: Int = 30_000) {
+            self.seconds = seconds
+            self.steps = steps
+        }
+    }
+
+    /// One round of automatic training.
+    public struct Round: Codable, Hashable, Sendable {
+        /// Training time and steps of this round.
+        public var seconds: Double
+        public var steps: Int
+        /// PSNR on a sample of the photos afterwards.
+        public var photos: Double
+    }
+
     public struct Parameters: Sendable {
         /// Training time budget.
         public var seconds: Double = 300
+        /// Instead of a fixed time: rounds until the model hardly improves.
+        public var automatic: Automatic?
         public var maxSteps = 30_000
         /// Width of the training images; nil = by the scan's mode.
         public var workingWidth: Int?
@@ -55,6 +93,8 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var continueFrom = 0.5
         /// Gain (dB on the photos) below which `continueTraining` keeps the old model.
         public var minimumGain = 0.02
+        /// Move the model a run replaces into versions/ (E79) instead of overwriting it.
+        public var keepVersions = true
         /// Keep every n-th keyframe out of the training (measurements only, 0 = off).
         public var holdoutEvery = 0
         public init() {}
@@ -73,6 +113,9 @@ public final class ScanReconstructor: @unchecked Sendable {
         /// clockwise quarter turns that put it upright.
         public var preview: ColorImage?
         public var previewTurns = 0
+        /// Automatic training: the round running (from 1) and the finished ones.
+        public var round: Int?
+        public var rounds: [Round] = []
 
         public init(phase: Phase, fraction: Double, step: Int = 0, seconds: Double = 0, splats: Int = 0, psnr: Double? = nil,
                     preview: ColorImage? = nil, previewTurns: Int = 0) {
@@ -119,6 +162,12 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var photoShare: Double?
         /// True if continuing brought nothing and the old model stayed.
         public var keptOld: Bool?
+        /// Number of this model among the versions of the scan (E79).
+        public var version: Int?
+        /// Automatic training: what each round brought.
+        public var rounds: [Round]?
+        /// True for a model that continues the one before it.
+        public var continued: Bool?
     }
 
     public enum ReconstructError: Error, CustomStringConvertible {
@@ -384,7 +433,8 @@ public final class ScanReconstructor: @unchecked Sendable {
         guard start.count > 0 else { throw ReconstructError.noSplats }
         let placeSeconds = elapsed(began.duration(to: clock.now))
         let trainer = try makeTrainer(start: start, frames: frames)
-        let end = try train(trainer, from: 0, progress: progress)
+        let auto = parameters.automatic
+        let end = try train(trainer, from: 0, budget: auto?.first, round: auto == nil ? nil : (1, []), progress: progress)
         var summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.photoWidth,
                               splatsBefore: start.count, splatsAfter: trainer.count, psnr: end.psnr, cancelled: end.cancelled,
                               pixelsBefore: alignment?.pixelsBefore, pixelsAfter: alignment?.pixelsAfter, maxShift: alignment?.maxShift,
@@ -392,8 +442,19 @@ public final class ScanReconstructor: @unchecked Sendable {
         summary.imagesWithPeople = people.count
         summary.peopleNote = people.note
         summary.photoShare = Self.photoShare(trainer, frames)
-        try save(trainer, frames: frames, summary: summary, reached: end.reached, steps: trainer.step, seconds: end.seconds)
-        return summary
+        summary.version = try save(trainer, frames: frames, summary: summary, reached: end.reached, steps: trainer.step, seconds: end.seconds)
+        guard let auto, !end.cancelled, end.note == nil else { return summary }
+        // The finished model is safe by now; further rounds replace it only if they help.
+        do {
+            let first = try score(trainer)
+            summary.rounds = [Round(seconds: end.seconds, steps: trainer.step, photos: first)]
+            return try improve(trainer, summary: summary, best: first, auto, saved: true, progress: progress) { s, reached in
+                try save(trainer, frames: frames, summary: s, reached: reached, steps: s.steps, seconds: s.seconds)
+            }
+        } catch {
+            summary.note = String(describing: error)
+            return summary
+        }
         #else
         throw ReconstructError.noGPU
         #endif
@@ -423,40 +484,25 @@ public final class ScanReconstructor: @unchecked Sendable {
         }
         guard progress(Progress(phase: .placing, fraction: 0.5)) else { throw ReconstructError.cancelled }
         let trainer = try makeTrainer(start: start, frames: frames, gains: gains)
-        let sample = Array(stride(from: 0, to: frames.count, by: max(1, (frames.count + 11) / 12)))
-        func score() throws -> Double {
-            var sum = 0.0
-            for v in sample {
-                // As in training: iOS may refuse the GPU while the app leaves the screen.
-                var failures = 0
-                while true {
-                    parameters.beforeStep?()
-                    do { sum += try trainer.photoPSNR(v); break } catch {
-                        failures += 1
-                        if failures > 3 { throw error }
-                    }
-                }
-            }
-            return sum / Double(sample.count)
-        }
-        let before = try score()
+        let before = try score(trainer)
         let placeSeconds = elapsed(began.duration(to: clock.now))
-        let end = try train(trainer, from: min(state.reached, parameters.continueFrom), progress: progress)
-        let after = try score()
-        var summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.photoWidth,
-                              splatsBefore: start.count, splatsAfter: trainer.count, psnr: end.psnr, cancelled: end.cancelled,
-                              placeSeconds: placeSeconds, note: end.note)
+        var summary = Summary(steps: 0, seconds: 0, keyframes: frames.count, width: trainer.photoWidth,
+                              splatsBefore: start.count, splatsAfter: start.count, psnr: nil, cancelled: false, placeSeconds: placeSeconds)
         summary.imagesWithPeople = ScanDatasetReader.imagesWithPeople(root: scan)
         summary.photoShare = Self.photoShare(trainer, frames)
-        summary.totalSteps = state.steps + trainer.step
-        summary.totalSeconds = state.seconds + end.seconds
         summary.photosBefore = before
-        summary.photosAfter = after
-        if after < before + parameters.minimumGain {
-            summary.keptOld = true
-        } else {
-            try save(trainer, frames: frames, summary: summary, reached: end.reached, steps: summary.totalSteps!, seconds: summary.totalSeconds!)
+        summary.continued = true
+        let rounds = parameters.automatic ?? Automatic(round: Budget(seconds: parameters.seconds, steps: parameters.maxSteps),
+                                                       minimumGain: .infinity, maxRounds: 1)
+        if parameters.automatic != nil { summary.rounds = [] }
+        summary = try improve(trainer, summary: summary, best: before, rounds, from: min(state.reached, parameters.continueFrom), saved: false, progress: progress) { s, reached in
+            var s = s
+            s.totalSteps = state.steps + s.steps
+            s.totalSeconds = state.seconds + s.seconds
+            return try save(trainer, frames: frames, summary: s, reached: reached, steps: s.totalSteps!, seconds: s.totalSeconds!)
         }
+        summary.totalSteps = state.steps + summary.steps
+        summary.totalSeconds = state.seconds + summary.seconds
         return summary
         #else
         throw ReconstructError.noGPU
@@ -464,9 +510,63 @@ public final class ScanReconstructor: @unchecked Sendable {
     }
 
     #if canImport(Metal)
+    /// PSNR on a sample of the photos.
+    private func score(_ trainer: SceneTrainer) throws -> Double {
+        let count = trainer.gains.count
+        let sample = Array(stride(from: 0, to: count, by: max(1, (count + 11) / 12)))
+        var sum = 0.0
+        for v in sample {
+            // As in training: iOS may refuse the GPU while the app leaves the screen.
+            var failures = 0
+            while true {
+                parameters.beforeStep?()
+                do { sum += try trainer.photoPSNR(v); break } catch {
+                    failures += 1
+                    if failures > 3 { throw error }
+                }
+            }
+        }
+        return sum / Double(sample.count)
+    }
+
+    /// Trains rounds over the later part of the schedule and keeps each one
+    /// that matches the photos better than all before. Ends when a round
+    /// gains too little, after `maxRounds` or when stopped.
+    private func improve(_ trainer: SceneTrainer, summary: Summary, best start: Double, _ auto: Automatic, from first: Double? = nil, saved: Bool,
+                         progress: (Progress) -> Bool, save: (Summary, Double) throws -> Int?) throws -> Summary {
+        var summary = summary, best = start, saved = saved, rounds = summary.rounds, number = rounds?.count ?? 0
+        while number < auto.maxRounds {
+            number += 1
+            let before = trainer.step
+            trainer.restartSchedule()
+            let end = try train(trainer, from: first ?? parameters.continueFrom, budget: auto.round, round: rounds.map { (number, $0) },
+                                offset: summary.seconds, progress: progress)
+            let now = try score(trainer), gain = now - best
+            rounds?.append(Round(seconds: end.seconds, steps: trainer.step - before, photos: now))
+            summary.rounds = rounds
+            summary.cancelled = end.cancelled
+            summary.note = end.note
+            summary.steps = trainer.step
+            summary.seconds += end.seconds
+            summary.psnr = end.psnr
+            if summary.photosBefore != nil { summary.photosAfter = max(now, best) }
+            if gain >= parameters.minimumGain {
+                summary.splatsAfter = trainer.count
+                if let v = try save(summary, end.reached) { summary.version = v }
+                best = now
+                saved = true
+            } else if !saved {
+                summary.keptOld = true
+            }
+            if end.cancelled || end.note != nil || gain < auto.minimumGain { break }
+        }
+        return summary
+    }
+
     /// Trains until the time or step budget is used up. The schedule runs
     /// from `first` to 1.
-    private func train(_ trainer: SceneTrainer, from first: Double, progress: (Progress) -> Bool) throws
+    private func train(_ trainer: SceneTrainer, from first: Double, budget: Budget? = nil, round: (Int, [Round])? = nil, offset: Double = 0,
+                       progress: (Progress) -> Bool) throws
         -> (seconds: Double, reached: Double, psnr: Double?, cancelled: Bool, note: String?) {
         let clock = ContinuousClock()
         var seconds = 0.0, reached = first, error = 0.0, samples = 0.0, lastReport = -1.0, lastPreview = 0.0, failures = 0
@@ -474,14 +574,15 @@ public final class ScanReconstructor: @unchecked Sendable {
         // A whole photo, if some are cut out.
         let middle = trainer.gains.count / 2, whole = trainer.gains.indices.filter { trainer.camera($0).intrinsics.width == trainer.photoWidth }
         let previewCamera = trainer.camera(whole.min { abs($0 - middle) < abs($1 - middle) } ?? middle)
-        while trainer.step < parameters.maxSteps, seconds < parameters.seconds {
-            let share = max(seconds / parameters.seconds, Double(trainer.step) / Double(parameters.maxSteps))
+        let budget = budget ?? Budget(seconds: parameters.seconds, steps: parameters.maxSteps), begin = trainer.step
+        while trainer.step - begin < budget.steps, seconds < budget.seconds {
+            let share = max(seconds / budget.seconds, Double(trainer.step - begin) / Double(budget.steps))
             parameters.beforeStep?()
             let stepBegan = clock.now
             var preview: ColorImage?
             do {
                 try trainer.trainStep(fraction: first + (1 - first) * share)
-                if parameters.previewEvery > 0, seconds - lastPreview >= parameters.previewEvery || trainer.step == 1 {
+                if parameters.previewEvery > 0, seconds - lastPreview >= parameters.previewEvery || trainer.step == begin + 1 {
                     lastPreview = seconds
                     preview = try trainer.render(previewCamera)
                 }
@@ -490,7 +591,7 @@ public final class ScanReconstructor: @unchecked Sendable {
                 failures += 1
                 if failures <= 3 { continue }
                 // An error late in the run must not cost the whole result.
-                guard trainer.step > 200 else { throw error }
+                guard trainer.step > 200 || begin > 0 else { throw error }
                 note = String(describing: error)
                 break
             }
@@ -502,20 +603,37 @@ public final class ScanReconstructor: @unchecked Sendable {
             samples = samples * 0.98 + 1
             if preview != nil || seconds - lastReport > 0.3 {
                 lastReport = seconds
-                if !progress(Progress(phase: .training, fraction: share, step: trainer.step, seconds: seconds, splats: trainer.count,
-                                      psnr: Self.psnr(error / samples), preview: preview,
-                                      previewTurns: previewCamera.pose.uprightQuarterTurns)) { cancelled = true; break }
+                var now = Progress(phase: .training, fraction: share, step: trainer.step, seconds: offset + seconds, splats: trainer.count,
+                                   psnr: Self.psnr(error / samples), preview: preview, previewTurns: previewCamera.pose.uprightQuarterTurns)
+                now.round = round?.0
+                now.rounds = round?.1 ?? []
+                if !progress(now) { cancelled = true; break }
             }
         }
         return (seconds, reached, samples > 0 ? Self.psnr(error / samples) : nil, cancelled, note)
     }
 
-    /// Writes the splats, what more training needs, and the summary.
-    private func save(_ trainer: SceneTrainer, frames: [ScanFrameInfo], summary: Summary, reached: Double, steps: Int, seconds: Double) throws {
+    /// Writes the splats, what more training needs, and the summary. The
+    /// first time in a run the old model moves into the archive; returns the version.
+    @discardableResult
+    private func save(_ trainer: SceneTrainer, frames: [ScanFrameInfo], summary: Summary, reached: Double, steps: Int, seconds: Double) throws -> Int? {
         var cloud = trainer.cloud
         let scales = cloud.logScales
         if parameters.detailLimit > 0 { DetailLimit.bake(&cloud, cameras: frames.indices.map(trainer.camera), share: parameters.detailLimit) }
-        try GaussianPLY.write(cloud).write(to: scan.appendingPathComponent(Self.resultFile), options: .atomic)
+        let result = scan.appendingPathComponent(Self.resultFile)
+        var summary = summary
+        // Later rounds of one run replace their own result.
+        if parameters.keepVersions, summary.version == nil {
+            // Written completely before the old model leaves its place.
+            let ready = scan.appendingPathComponent("new_" + Self.resultFile)
+            try? FileManager.default.removeItem(at: ready)
+            try GaussianPLY.write(cloud).write(to: ready, options: .atomic)
+            summary.version = ModelVersions.next(scan)
+            try ModelVersions.archiveCurrent(scan)
+            try FileManager.default.moveItem(at: ready, to: result)
+        } else {
+            try GaussianPLY.write(cloud).write(to: result, options: .atomic)
+        }
         // Without it the model is still complete, it just cannot be continued.
         try? FileManager.default.removeItem(at: scan.appendingPathComponent(TrainingState.file))
         let cameras = frames.indices.map { TrainingState.Camera(image: frames[$0].imagePath, pose: trainer.camera($0).pose, gain: trainer.gains[$0]) }
@@ -523,6 +641,7 @@ public final class ScanReconstructor: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(summary).write(to: scan.appendingPathComponent(Self.summaryFile), options: .atomic)
+        return summary.version
     }
     #endif
 

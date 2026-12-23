@@ -21,7 +21,13 @@ struct ScanHomeView: View {
     @State private var pendingSharpen: ReconstructRequest?
     @State private var sharing: ScanSummary?
     @AppStorage(HidePeople.storageKey) private var hidePeople = true
-    @AppStorage(ComputeQuality.storageKey) private var computeQuality = ComputeQuality.standard
+    @AppStorage(ComputeQuality.storageKey) private var computeQuality = ComputeQuality.automatic
+    /// Reports of a scan to show (E80).
+    @State private var showingReports: ScanSummary?
+    /// The app was ended during its last computation.
+    @State private var interrupted: ScanSummary?
+    @State private var checkedReports = false
+    @State private var pendingCleanup: ScanSummary?
 
     var body: some View {
         ScrollView {
@@ -65,6 +71,9 @@ struct ScanHomeView: View {
             DatasetShareView(scan: scan)
                 .presentationDetents([.medium])
         }
+        .sheet(item: $showingReports) { scan in
+            ReportView(reports: RunReport.list(scan.url))
+        }
         .fullScreenCover(item: $computing, onDismiss: computeClosed) { request in
             ReconstructView(request: request) { result in
                 pendingView = result.map { SplatSource(url: $0, title: request.title) }
@@ -76,6 +85,26 @@ struct ScanHomeView: View {
             }
         } message: {
             Text("Bilder, Tiefe und Punktwolke dieses Scans werden vom iPhone entfernt.")
+        }
+        .confirmationDialog("Ältere Versionen löschen?", isPresented: Binding(get: { pendingCleanup != nil }, set: { if !$0 { pendingCleanup = nil } }),
+                            titleVisibility: .visible) {
+            Button("Löschen", role: .destructive) {
+                if let scan = pendingCleanup {
+                    for version in ModelVersions.list(scan.url) where !version.isCurrent { try? ModelVersions.delete(version.number, scan: scan.url) }
+                }
+                pendingCleanup = nil
+            }
+        } message: {
+            Text("Das aktuelle Modell bleibt. Die älteren belegen \(pendingCleanup?.olderVersionsSize ?? "").")
+        }
+        .alert("Berechnung unterbrochen", isPresented: Binding(get: { interrupted != nil }, set: { if !$0 { interrupted = nil } })) {
+            Button("Messbericht ansehen") {
+                showingReports = interrupted
+                interrupted = nil
+            }
+            Button("OK", role: .cancel) { interrupted = nil }
+        } message: {
+            Text("Die App wurde beendet, während sie „\(interrupted?.displayTitle ?? "")“ berechnet hat. Der Messbericht zeigt den Stand bis dahin.")
         }
         .alert("Nicht möglich", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK") { errorMessage = nil }
@@ -206,6 +235,12 @@ struct ScanHomeView: View {
                         } label: {
                             Label(scan.isComputed ? "Neu berechnen (von vorn)" : "Berechnen", systemImage: "sparkles")
                         }
+                        if scan.hasReports {
+                            Button("Messbericht", systemImage: "chart.xyaxis.line") { showingReports = scan }
+                        }
+                        if scan.hasOlderVersions {
+                            Button("Ältere Versionen löschen", systemImage: "clock.badge.xmark") { pendingCleanup = scan }
+                        }
                         Button("Datensatz teilen (.zip)", systemImage: "doc.zipper") { sharing = scan }
                         Button("Löschen", systemImage: "trash", role: .destructive) { pendingDelete = scan }
                     }
@@ -232,6 +267,11 @@ struct ScanHomeView: View {
 
     private func appeared() {
         reload()
+        // Once per start, before anything computes: reports without an end.
+        if !checkedReports {
+            checkedReports = true
+            for scan in scans where RunReport.closeInterrupted(scan.url) != nil { interrupted = interrupted ?? scan }
+        }
         guard let request = pendingSharpen else { return }
         pendingSharpen = nil
         computing = request
@@ -301,6 +341,13 @@ struct ScanRequest: Identifiable {
 extension ScanSummary {
     var isComputed: Bool { ScanReconstructor.result(in: url) != nil }
     var canSharpen: Bool { ScanReconstructor.canContinue(url) }
+    var hasReports: Bool { FileManager.default.fileExists(atPath: url.appendingPathComponent(RunReport.folder).path) }
+    var hasOlderVersions: Bool {
+        !((try? FileManager.default.contentsOfDirectory(atPath: url.appendingPathComponent(ModelVersions.folder).path)) ?? []).isEmpty
+    }
+    var olderVersionsSize: String {
+        ByteCountFormatter.string(fromByteCount: ModelVersions.list(url).filter { !$0.isCurrent }.map(\.bytes).reduce(0, +), countStyle: .file)
+    }
 
     /// "Raum" plus date, e.g. "Raum · 18. Dez., 14:30".
     var displayTitle: String {

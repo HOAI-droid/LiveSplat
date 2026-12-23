@@ -564,6 +564,10 @@ public final class SceneTrainer {
         }
     }
 
+    /// Before another round over the later part of the schedule: floating
+    /// splats are cleared again, as when a finished model is continued.
+    func restartSchedule() { clearings = 0 }
+
     /// Weight of a photo with `blur`, 0.5 at `half`.
     static func blurWeight(_ blur: Float, half: Float, floor: Float) -> Float {
         half > 0 ? max(floor, 1 / (1 + (blur / half) * (blur / half))) : 1

@@ -31,7 +31,7 @@ usage:
                          [--holdout 8] [--eval-width 480] [--preview <file.png>] [--view <n>]
                          [--detail-limit 1] [--set name=value,...]
                          [--place-width <px>] [--place-detail <mm>] [--crop 0] [--object x0,y0,z0,x1,y1,z1] [--box ...]
-                         [--continue 1 [--continue-from 0.5]]
+                         [--continue 1 [--continue-from 0.5]] [--auto 1 [--auto-gain 0.3] [--rounds 6]] [--report <file.txt>] [--versions 1]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
 eval      one method on one dataset
@@ -298,6 +298,17 @@ do {
         var p = ScanReconstructor.Parameters()
         p.seconds = Double(options["seconds"] ?? "") ?? 300
         if let v = options["steps"].flatMap(Int.init) { p.maxSteps = v; if options["seconds"] == nil { p.seconds = 1e9 } }
+        // --auto 1: rounds until one gains less than --auto-gain dB (E81); lengths in steps or seconds.
+        if options["auto"] == "1" {
+            var a = ScanReconstructor.Automatic()
+            if let v = options["steps"].flatMap(Int.init) {
+                a.first = .init(seconds: 1e9, steps: v)
+                a.round = .init(seconds: 1e9, steps: options["round-steps"].flatMap(Int.init) ?? v * 4 / 5)
+            } else if options["seconds"] != nil { a.first.seconds = p.seconds; a.round.seconds = p.seconds * 0.8 }
+            if let v = options["auto-gain"].flatMap(Double.init) { a.minimumGain = v }
+            if let v = options["rounds"].flatMap(Int.init) { a.maxRounds = v }
+            p.automatic = a
+        }
         p.workingWidth = options["width"].flatMap(Int.init)
         p.align = options["align"] != "0"
         p.hidePeople = options["people"] != "0"
@@ -306,6 +317,7 @@ do {
         p.objectBox = clipBox(options["object"])
         if let v = options["place-detail"].flatMap(Float.init) { p.placementDetail = v / 1000 }
         p.maxSplats = options["splats"].flatMap(Int.init)
+        p.keepVersions = options["versions"] == "1"
         p.holdoutEvery = Int(options["holdout"] ?? "") ?? 0
         if let v = options["detail-limit"].flatMap(Float.init) { p.detailLimit = v }
         #if canImport(Metal)
@@ -333,8 +345,18 @@ do {
             return true
         }
         // --continue 1 trains the finished model of an earlier run further.
-        let summary = options["continue"] == "1" ? try reconstructor.continueTraining(progress: report) : try reconstructor.run(progress: report)
+        // --report <file> writes the report the app shares (E80).
+        let recorder = options["report"].map { _ in
+            RunRecorder(scan: directory(path), setup: .init(app: "Bench", mode: ScanDatasetReader.mode(root: directory(path)),
+                                                            photos: try? ScanDatasetReader.frames(root: directory(path)).count,
+                                                            quality: p.automatic == nil ? "feste Zeit" : "automatisch", continuing: options["continue"] == "1"))
+        }
+        let plain = report
+        let recorded: (ScanReconstructor.Progress) -> Bool = { q in recorder?.update(q); return plain(q) }
+        let summary = options["continue"] == "1" ? try reconstructor.continueTraining(progress: recorded) : try reconstructor.run(progress: recorded)
+        if let file = options["report"], let r = recorder?.finish(.finished(summary)) { try Data(r.text.utf8).write(to: URL(fileURLWithPath: file)) }
         print("")
+        for (i, r) in (summary.rounds ?? []).enumerated() { print(String(format: "Runde %d: %d Schritte, %.0f s, %.2f dB an den Fotos", i + 1, r.steps, r.seconds, r.photos)) }
         print("| Berechnung | Wert |\n| --- | ---: |")
         if let a = summary.pixelsBefore, let b = summary.pixelsAfter, let m = summary.maxShift {
             print(String(format: "| Bildabgleich | %.2f → %.2f px, Kamera bis %.1f cm verschoben (%.0f s) |", a, b, m * 100, summary.alignSeconds ?? 0))
@@ -366,6 +388,17 @@ do {
             }
             try SceneBench.sheet([trained], frames: picks, reconstructor: reconstructor, width: 960).write(to: URL(fileURLWithPath: preview))
             print("written: \(preview) (Foto oben, Splats unten)")
+        }
+
+    case "tolerance":
+        // Lengths measured in the model against a laser scan of the same room (E82).
+        guard let path = options["dataset"], let file = options["file"], let laser = options["laser"] else { fail("tolerance needs --dataset --file --laser <dir>") }
+        let frames = try ScanDatasetReader.frames(root: directory(path))
+        let taps = try ToleranceBench.taps(GaussianPLY.read(contentsOf: URL(fileURLWithPath: file)), frames: frames, laser: directory(laser),
+                                           every: Int(options["every"] ?? "") ?? 8, perFrame: Int(options["taps"] ?? "") ?? 40)
+        print("frame,tx,ty,tz,fx,fy,fz,distance,coverage,spread,flat")
+        for t in taps {
+            print("\(t.frame),\(t.truth.x),\(t.truth.y),\(t.truth.z),\(t.found.x),\(t.found.y),\(t.found.z),\(t.hit.distance),\(t.hit.coverage),\(t.hit.spread),\(t.flat ? 1 : 0)")
         }
 
     case "score":

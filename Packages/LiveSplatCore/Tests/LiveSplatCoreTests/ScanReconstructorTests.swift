@@ -106,6 +106,39 @@ import Testing
         #expect(try Data(contentsOf: file) != old)
         let state = try TrainingState.read(from: scan)
         #expect(state.steps == 500 && state.cameras.count == 14)
+
+        // The model before is kept (E79).
+        let versions = ModelVersions.list(scan)
+        #expect(versions.map(\.number) == [2, 1] && first.version == 1 && more.version == 2)
+        #expect(try Data(contentsOf: versions[1].file) == old)
+    }
+
+    /// Rounds go on while they help, end by themselves, and leave one version (E81).
+    @Test func automaticTrainingEndsByItself() throws {
+        let room = TestRoom(count: 14, turns: 0.5)
+        let (scan, loader) = try room.scan(poses: room.poses)
+        defer { try? FileManager.default.removeItem(at: scan) }
+        var p = ScanReconstructor.Parameters()
+        p.workingWidth = 480
+        p.align = false
+        p.maxSplats = 60_000
+        p.automatic = .init(first: .init(seconds: 1e9, steps: 150), round: .init(seconds: 1e9, steps: 100), minimumGain: 0.2, maxRounds: 12)
+        var seen: Set<Int> = []
+        let s = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).run {
+            if let n = $0.round { seen.insert(n) }
+            return true
+        }
+        let rounds = try #require(s.rounds)
+        #expect(rounds.count > 1 && rounds.count < 12 && seen == Set(1...rounds.count), "\(rounds)")
+        #expect(rounds.dropLast().count == 1 || rounds.dropLast().last!.photos > rounds[0].photos)
+        #expect(s.steps == rounds.map(\.steps).reduce(0, +))
+        #expect(ModelVersions.list(scan).count == 1 && s.version == 1)
+        #expect(ScanReconstructor.canContinue(scan))
+        #expect(try TrainingState.read(from: scan).restore(GaussianPLY.read(contentsOf: #require(ScanReconstructor.result(in: scan)))) != nil)
+
+        // Stopped by hand during the second round: the first one's model is there.
+        let stopped = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).run { ($0.round ?? 0) < 2 }
+        #expect(stopped.cancelled && stopped.rounds?.count == 2 && ModelVersions.list(scan).count == 2)
     }
 
     /// The whole way on a small drifted scan: aligned, sharp from an unseen camera.

@@ -43,6 +43,12 @@ public struct ScanStorage: Sendable {
         self.root = root
     }
 
+    /// Files of a scan folder that do not belong into a shared dataset:
+    /// earlier models and the reports of the computations.
+    public static func isPrivate(_ path: String) -> Bool {
+        [ModelVersions.folder, RunReport.folder].contains { path.hasPrefix($0 + "/") }
+    }
+
     /// Documents/Scans of the app.
     public static func `default`() throws -> ScanStorage {
         let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)

@@ -24,6 +24,14 @@ public struct SplatDensifier: Sendable {
 
     public init() {}
 
+    /// For objects seen from close (E77): splits down to `detail` meters, and
+    /// asks for less error before it adds splats. Finer settings stay.
+    public mutating func refine(to detail: Float) {
+        splitScale = min(splitScale, detail)
+        growth = max(growth, 0.3)
+        gradientThreshold = min(gradientThreshold, 0.0001)
+    }
+
     public struct Result: Sendable {
         /// Old index per new splat; new splats point at their parent.
         public var source: [Int32]

@@ -56,7 +56,7 @@ public struct SplatChunks: Sendable, Equatable {
     public static func isVisible(min lo: SIMD3<Float>, max hi: SIMD3<Float>, camera: RenderCamera) -> Bool {
         let view = camera.view
         let k = camera.intrinsics
-        let limX = 1.3 * Float(k.width) * 0.5 / k.fx, limY = 1.3 * Float(k.height) * 0.5 / k.fy
+        let limX = k.guardSlope.x, limY = k.guardSlope.y
         // Camera looks along -Z: a corner is inside a plane when the value is >= 0.
         var outside = [true, true, true, true, true] // near, left, right, bottom, top
         for c in 0..<8 {

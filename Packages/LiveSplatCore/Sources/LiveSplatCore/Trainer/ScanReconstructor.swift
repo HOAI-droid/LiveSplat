@@ -30,8 +30,14 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var personDetector = PersonDetector.system
         public var align = true
         public var aligner = SceneAligner.Parameters()
-        /// Largest width at which the start splats are set; training adds detail.
-        public var placementWidth = 960
+        /// Largest width at which the start splats are set; training adds detail. nil = by scan mode.
+        public var placementWidth: Int?
+        /// Smallest start splat tile (m); nil = by scan mode.
+        public var placementDetail: Float?
+        /// Object scans: train on the part of the photos that shows the object (E77).
+        public var cropToObject = true
+        /// Where the object is; nil = found in the start splats.
+        public var objectBox: ClipBox?
         public var maxSplats: Int?
         /// Depth upsampling for the start splats (the app passes the GPU backend).
         public var depth: DepthBackend?
@@ -109,6 +115,8 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var imagesWithPeople: Int?
         /// Why people could not be looked for although they should have been.
         public var peopleNote: String?
+        /// Share of the photos' area used in training if they were cut to the object.
+        public var photoShare: Double?
         /// True if continuing brought nothing and the old model stayed.
         public var keptOld: Bool?
     }
@@ -271,7 +279,7 @@ public final class ScanReconstructor: @unchecked Sendable {
     /// Start splats from color and LiDAR depth, one keyframe at a time: as
     /// fine as the splat limit allows for the whole scan (E71).
     public func place(_ frames: [ScanFrameInfo], progress: (Double) -> Bool = { _ in true }) throws -> GaussianCloud {
-        var width = parameters.placementWidth, shown = 0.0
+        var width = parameters.placementWidth ?? Self.placementWidth(for: mode), shown = 0.0
         while true {
             let (cloud, reached) = try place(frames, width: width, last: width <= Self.coarsestPlacement) {
                 shown = max(shown, $0)
@@ -281,6 +289,13 @@ public final class ScanReconstructor: @unchecked Sendable {
             width = Self.coarserPlacement(width, reached: reached)
         }
     }
+
+    /// Objects are close, so their photos show more than 960 px hold (E77).
+    static func placementWidth(for mode: ScanMode) -> Int { mode == .component ? 1920 : 960 }
+
+    /// Smallest detail (m) for start splats and for splitting in training; nil
+    /// = as they come, for rooms finer ones cost much and bring little (E71).
+    var detail: Float? { parameters.placementDetail ?? (mode == .component ? 0.001 : nil) }
 
     static let coarsestPlacement = 360
     /// Share of the splat limit for the start; the rest is for new detail in training.
@@ -299,6 +314,7 @@ public final class ScanReconstructor: @unchecked Sendable {
         let backend = parameters.depth ?? .cpu(parameters: DepthUpsampler.Parameters(maxDepth: maxDepth))
         var p = InstantSplatter.Parameters()
         p.maxSplats = splatLimit
+        if let d = detail { p.minFootprint = d }
         var splatter = InstantSplatter(parameters: p)
         // The points of the capture come from ARKit's poses and may show people.
         var points = StartPointCloud()
@@ -369,12 +385,13 @@ public final class ScanReconstructor: @unchecked Sendable {
         let placeSeconds = elapsed(began.duration(to: clock.now))
         let trainer = try makeTrainer(start: start, frames: frames)
         let end = try train(trainer, from: 0, progress: progress)
-        var summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.camera(0).intrinsics.width,
+        var summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.photoWidth,
                               splatsBefore: start.count, splatsAfter: trainer.count, psnr: end.psnr, cancelled: end.cancelled,
                               pixelsBefore: alignment?.pixelsBefore, pixelsAfter: alignment?.pixelsAfter, maxShift: alignment?.maxShift,
                               alignSeconds: alignment?.seconds, placeSeconds: placeSeconds, note: end.note)
         summary.imagesWithPeople = people.count
         summary.peopleNote = people.note
+        summary.photoShare = Self.photoShare(trainer, frames)
         try save(trainer, frames: frames, summary: summary, reached: end.reached, steps: trainer.step, seconds: end.seconds)
         return summary
         #else
@@ -426,10 +443,11 @@ public final class ScanReconstructor: @unchecked Sendable {
         let placeSeconds = elapsed(began.duration(to: clock.now))
         let end = try train(trainer, from: min(state.reached, parameters.continueFrom), progress: progress)
         let after = try score()
-        var summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.camera(0).intrinsics.width,
+        var summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.photoWidth,
                               splatsBefore: start.count, splatsAfter: trainer.count, psnr: end.psnr, cancelled: end.cancelled,
                               placeSeconds: placeSeconds, note: end.note)
         summary.imagesWithPeople = ScanDatasetReader.imagesWithPeople(root: scan)
+        summary.photoShare = Self.photoShare(trainer, frames)
         summary.totalSteps = state.steps + trainer.step
         summary.totalSeconds = state.seconds + end.seconds
         summary.photosBefore = before
@@ -453,7 +471,9 @@ public final class ScanReconstructor: @unchecked Sendable {
         let clock = ContinuousClock()
         var seconds = 0.0, reached = first, error = 0.0, samples = 0.0, lastReport = -1.0, lastPreview = 0.0, failures = 0
         var cancelled = false, note: String?
-        let previewCamera = trainer.camera(trainer.gains.count / 2)
+        // A whole photo, if some are cut out.
+        let middle = trainer.gains.count / 2, whole = trainer.gains.indices.filter { trainer.camera($0).intrinsics.width == trainer.photoWidth }
+        let previewCamera = trainer.camera(whole.min { abs($0 - middle) < abs($1 - middle) } ?? middle)
         while trainer.step < parameters.maxSteps, seconds < parameters.seconds {
             let share = max(seconds / parameters.seconds, Double(trainer.step) / Double(parameters.maxSteps))
             parameters.beforeStep?()
@@ -520,29 +540,63 @@ public final class ScanReconstructor: @unchecked Sendable {
     static func psnr(_ mse: Double) -> Double { -10 * log10(max(mse, 1e-10)) }
 
     #if canImport(Metal)
+    /// The part of each photo to train on, for a photo of the given size.
+    private func cropping(_ start: GaussianCloud, _ frames: [ScanFrameInfo]) -> (Int, CameraIntrinsics) -> PhotoCrop {
+        guard parameters.cropToObject, mode == .component,
+              let box = parameters.objectBox
+                ?? ObjectProposal.find(in: start, cameras: frames.map { RenderCamera(pose: $0.cameraToWorld, intrinsics: $0.intrinsics, near: 0.05) })?.box else {
+            return { _, k in .whole(k) }
+        }
+        let depth = frames.map { f -> (width: Int, height: Int)? in
+            guard let path = f.depthPath, let d = try? StoredPNGReader.gray16(Data(contentsOf: scan.appendingPathComponent(path))) else { return nil }
+            return (d.width, d.height)
+        }
+        return { i, k in
+            i % PhotoCrop.wholeEvery == 0 ? .whole(k)
+                : .around(box, camera: RenderCamera(pose: frames[i].cameraToWorld, intrinsics: k, near: 0.05), depth: depth[i])
+        }
+    }
+
+    private static func photoShare(_ trainer: SceneTrainer, _ frames: [ScanFrameInfo]) -> Double? {
+        let share = frames.indices.reduce(0.0) { sum, i in
+            let part = trainer.camera(i).intrinsics, k = frames[i].intrinsics, w = Double(trainer.photoWidth)
+            return sum + Double(part.width * part.height) / (w * w * Double(k.height) / Double(k.width))
+        } / Double(max(1, frames.count))
+        return share < 0.99 ? share : nil
+    }
+
     /// Trainer on `frames` at the working width, after a check against the CPU.
     public func makeTrainer(start: GaussianCloud, frames: [ScanFrameInfo], gains: [SIMD3<Float>]? = nil) throws -> SceneTrainer {
         guard let first = frames.first else { throw ReconstructError.noFrames }
         let budget = parameters.imageBudgetBytes ?? ScanImage.defaultBudget()
-        let width = ScanImage.plannedWidth(fullWidth: first.intrinsics.width, fullHeight: first.intrinsics.height,
-                                           target: parameters.workingWidth ?? ScanImage.workingWidth(for: mode), keyframes: frames.count,
-                                           budgetBytes: budget, bytesPerPixel: 5)
+        let crops = cropping(start, frames)
+        // Share of the photos' pixels that is kept decides the resolution.
+        let full = first.intrinsics, target = min(full.width, parameters.workingWidth ?? ScanImage.workingWidth(for: mode))
+        let kept = frames.indices.reduce(0) { sum, i in
+            let k = frames[i].intrinsics.scaled(toWidth: target, height: target * full.height / full.width), c = crops(i, k)
+            return sum + Double(c.width * c.height) / Double(max(1, k.width * k.height))
+        }
+        let width = ScanImage.plannedWidth(fullWidth: full.width, fullHeight: full.height, target: target,
+                                           keyframes: Int(kept.rounded(.up)), budgetBytes: budget, bytesPerPixel: 5)
         let probe = try image(first, width: width)
         let filter = DepthEdgeFilter(), maxDepth = mode.maxDepthMeters
+        let sizes = frames.map { $0.intrinsics.scaled(toWidth: probe.width, height: probe.height) }, parts = frames.indices.map { crops($0, sizes[$0]) }
         let views = try frames.enumerated().map { i, f -> SceneTrainer.View in
             let gain = gains?[i] ?? .one
-            let camera = RenderCamera(pose: f.cameraToWorld, intrinsics: f.intrinsics.scaled(toWidth: probe.width, height: probe.height), near: 0.05)
+            let camera = parts[i].applied(to: RenderCamera(pose: f.cameraToWorld, intrinsics: sizes[i], near: 0.05))
             let blur = (f.blurPixels ?? 0) * Float(probe.width) / Float(f.intrinsics.width)
             guard f.depthPath != nil else { return SceneTrainer.View(camera: camera, depth: nil, gain: gain, blur: blur) }
             let (raw, confidence) = try depth(f, maxDepth: maxDepth)
             var d = filter.apply(raw, confidence: confidence).0
             if let c = confidence { for i in d.meters.indices where c.values[i] < ConfidenceMap.high { d.meters[i] = 0 } }
-            return SceneTrainer.View(camera: camera, depth: d, gain: gain, blur: blur)
+            return SceneTrainer.View(camera: camera, depth: parts[i].applied(to: d, size: sizes[i]), gain: gain, blur: blur)
         }
         var p = parameters.training
         p.densifier.maxSplats = splatLimit
-        let trainer = try SceneTrainer(cloud: start, views: views, parameters: p, mask: { try self.mask(frames[$0]) }) { i in
-            i == 0 ? probe : try self.image(frames[i], width: width)
+        if let d = detail { p.densifier.refine(to: d) }
+        p.photoWidth = probe.width
+        let trainer = try SceneTrainer(cloud: start, views: views, parameters: p, mask: { i in try self.mask(frames[i]).map { parts[i].applied(to: $0, size: sizes[i]) } }) { i in
+            parts[i].applied(to: i == 0 ? probe : try self.image(frames[i], width: width))
         }
         let deviation = try Self.selfCheck(trainer, start: start, camera: views[views.count / 2].camera)
         guard deviation < 0.02 else { throw ReconstructError.gpuMismatch(deviation) }

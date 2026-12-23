@@ -301,6 +301,51 @@ Die Verbreiterung zu feiner Splats am Ende (`DetailLimit`) kostet keine Schärfe
 
 Schwebende Splats erst **nach** dem Training zu löschen kostet 0,2 bis 0,4 dB, weil die Splats dahinter auf sie abgestimmt sind. Splats zu löschen, die weniger als 3 Kameras sehen, kostet rund 2 dB: Sie sind kein Müll, sondern der Rand des Scans.
 
+### Objekte schärfer (E77)
+
+Zwei Nahaufnahmen aus ARKitScenes, Modus Bauteil: a = Gerät mit Fernbedienungen (34 Fotos, 60 cm), b = Kommode mit Bilderrahmen (32 Fotos, 75 cm). 1920 px, 600 Schritte, jedes 5. Bild nie benutzt, `--align 0`. dB und feine Kanten auf der ruhigen Hälfte der nie gesehenen Bilder:
+
+| Variante | a: dB | a: feine Kanten | a: Splats | b: dB | b: feine Kanten | b: Splats |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| bisher (960 px, 4 mm) | 33,19 | 24 % | 34 746 | 31,77 | 62 % | 65 456 |
+| Start 1920 px | 33,19 | 25 % | 34 936 | 31,66 | 62 % | 65 413 |
+| Start 1920 px, 1 mm | 33,16 | 25 % | 65 526 | 31,66 | 65 % | 128 879 |
+| dazu `splitScale=0.001` | 33,26 | 29 % | 67 630 | 31,58 | 64 % | 130 249 |
+| Start wie bisher, `growth=0.3,threshold=0.0001,splitScale=0.001` | 33,30 | 29 % | 57 236 | 31,62 | 64 % | 108 767 |
+| **alles** | 33,34 | **30 %** | 95 297 | 31,51 | **66 %** | 191 752 |
+
+- Fertiger Stand ohne Sonderwerte (Szenen mit Y oben, Ausschnitt an): a 33,32 dB, 32 %, 92 415 Splats, 466 MB; b 31,61 dB, 64 %, 195 544 Splats, 597 MB. Wiederholte Läufe schwanken also um etwa 2 Prozentpunkte. Räume bleiben gleich (45260920, 60 Schritte: 20,56 dB vorher und nachher).
+- Die größere Breite allein bringt nichts; gebremst haben die Mindestgröße der Kacheln (4 mm) und die Grenze fürs Teilen (10 mm).
+- In b sinkt PSNR leicht, während die Kanten schärfer werden. 600 Schritte sind weniger, als das iPhone in 5 Minuten schaffen soll; dort ist das noch zu messen.
+
+**Bildausschnitt**, Szene a mit einem vorgegebenen kleinen Objekt (`--object`, 22 × 28 × 25 cm), 500 Schritte, bewertet nur am Objekt (`--box`), beide Läufe gleichzeitig:
+
+| Fotos | Fläche | Zeit | nie gesehen | ruhige Hälfte | feine Kanten |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ganz (`--crop 0`) | 100 % | 475 s | 32,40 dB | 33,95 dB | 30 % |
+| **beschnitten** | 62 % | 390 s | 32,75 dB | 34,07 dB | 30 % |
+
+Mit dem Objekt, das die App selbst findet, bleiben in a 100 % und in b 98 % der Fläche, weil es dort das Foto füllt.
+
+### Farben der Scan-Punkte (E78)
+
+```bash
+swift run -c release livesplat-bench coverage --dataset <scan> --file <splats> [--holdout 8] [--cell <mm>] [--detail <mm>]
+```
+
+Punkte aus den Trainingsfotos, bewertet auf den ruhigen, nie gesehenen. Feine Kanten je Farbe:
+
+| Szene | Punkte | orange | gelb | grün |
+| --- | ---: | ---: | ---: | ---: |
+| Raum 45260920 | 136 073 | 18 % | 22 % | 28 % |
+| Raum 41069021 | 120 886 | 14 % | 8 % | 11 % |
+| Objekt a | 38 660 | 20 % | 23 % | 25 % |
+| Objekt b | 62 379 | 50 % | 59 % | 60 % |
+
+- Orange ist in drei von vier Szenen klar schlechter. Gelb liegt nah an Grün, weil die Testfotos etwa aus demselben Abstand kommen wie die Trainingsfotos.
+- War das Testfoto mehr als doppelt so nah wie die Trainingsfotos, fallen die feinen Kanten in den Räumen auf 15 und 7 % (sonst 23 bis 32 und 8 bis 14 %). In den Objekt-Szenen zeigt sich das nicht so klar.
+- Kosten unter Linux, Punkte packen eingeschlossen: im Raum 4,5 bis 6 ms je Foto, höchstens 28 ms.
+
 ### Scan-Qualität im Viewer (E72)
 
 ```bash

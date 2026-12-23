@@ -127,8 +127,9 @@ kernel void splat_preprocess(device const uint* core [[buffer(0)]],  // 8 words 
 
     float fx = u.intrinsics.x, fy = u.intrinsics.y;
     float width = float(u.sizes.x), height = float(u.sizes.y);
-    float limX = 1.3f * width * 0.5f / fx;
-    float limY = 1.3f * height * 0.5f / fy;
+    // CameraIntrinsics.guardSlope
+    float limX = 1.3f * max(u.intrinsics.z, width - u.intrinsics.z) / fx;
+    float limY = 1.3f * max(u.intrinsics.w, height - u.intrinsics.w) / fy;
     float tx = clamp(t.x / depth, -limX, limX) * depth;
     float ty = clamp(t.y / depth, -limY, limY) * depth;
 

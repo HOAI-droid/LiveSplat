@@ -127,6 +127,12 @@ public struct CameraIntrinsics: Hashable, Sendable {
         self.height = height
     }
 
+    /// Slope up to which the projection of a splat follows its direction: 1.3
+    /// times the farther image edge (as 3DGS). Cutouts (E77) lie off the center.
+    public var guardSlope: SIMD2<Float> {
+        SIMD2(1.3 * max(cx, Float(width) - cx) / fx, 1.3 * max(cy, Float(height) - cy) / fy)
+    }
+
     /// Same camera, resampled to another resolution (e.g. LiDAR depth 256 x 192).
     public func scaled(toWidth newWidth: Int, height newHeight: Int) -> CameraIntrinsics {
         let sx = Float(newWidth) / Float(width)

@@ -133,14 +133,29 @@ struct ScanView: View {
                     MetricCard(value: "\(controller.status.keyframes)", label: "Keyframes", symbol: "photo.stack")
                     MetricCard(value: "\(Int(controller.status.coverage * 100)) %", label: "gut erfasst", progress: Double(controller.status.coverage))
                 }
-                Text("Orange Punkte aus einer weiteren Richtung aufnehmen, bis sie grün werden.")
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .multilineTextAlignment(.center)
-                    .shadow(radius: 4)
+                HStack(spacing: 14) {
+                    legend(.open, "andere Richtung")
+                    legend(.coarse, "näher, ruhiger")
+                    legend(.good, "gut")
+                }
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.9))
+                .shadow(radius: 4)
+                .accessibilityElement(children: .combine)
                 ShutterStopButton { controller.capture.stop() }
                     .disabled(controller.status.phase != .recording)
             }
+        }
+    }
+
+    /// What to do about dots of a color.
+    private func legend(_ state: CoverageMap.State, _ text: LocalizedStringKey) -> some View {
+        let c = CoverageMap.color(state)
+        return HStack(spacing: 5) {
+            Circle()
+                .fill(Color(red: Double(c.x), green: Double(c.y), blue: Double(c.z)))
+                .frame(width: 9, height: 9)
+            Text(text).lineLimit(1).minimumScaleFactor(0.8)
         }
     }
 
@@ -235,8 +250,8 @@ private struct RecordingDot: View {
     }
 }
 
-/// Coverage dots over the camera image: green where the surface has enough
-/// photos, amber where it needs more. Each frame takes the camera of the
+/// Coverage dots over the camera image: orange, yellow and green as in
+/// `CoverageMap`. Each frame takes the camera of the
 /// current ARFrame for the screen orientation, so dots stay locked to the
 /// scene. Transparent background; the camera view lies underneath.
 struct CoverageOverlay: UIViewRepresentable {

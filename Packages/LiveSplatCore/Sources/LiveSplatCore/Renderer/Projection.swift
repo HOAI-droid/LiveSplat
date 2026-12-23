@@ -71,8 +71,7 @@ public enum Projection {
         let k = camera.intrinsics
 
         // Limit the Jacobian's lever arm to 1.3x the field of view (as 3DGS).
-        let limX = 1.3 * Float(k.width) * 0.5 / k.fx
-        let limY = 1.3 * Float(k.height) * 0.5 / k.fy
+        let limX = k.guardSlope.x, limY = k.guardSlope.y
         let tx = min(max(t.x / depth, -limX), limX) * depth
         let ty = min(max(t.y / depth, -limY), limY) * depth
 

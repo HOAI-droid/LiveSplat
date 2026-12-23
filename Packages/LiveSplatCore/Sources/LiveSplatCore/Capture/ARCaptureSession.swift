@@ -318,7 +318,8 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
         }
         guard var depth else { return 0 }
         let maxDepth = mode.maxDepthMeters
-        coverage.add(depth: depth, confidence: confidence, intrinsics: intrinsics, cameraToWorld: keyframe.sample.pose, maxDepth: maxDepth)
+        coverage.add(depth: depth, confidence: confidence, intrinsics: intrinsics, cameraToWorld: keyframe.sample.pose, maxDepth: maxDepth,
+                     blurPixels: keyframe.blurPixels)
         onCoverage?(coverage.dots)
         depth.meters = depth.meters.map { $0 <= maxDepth ? $0 : 0 }
         return FrameConverter.withColorSampler(image) { sample in

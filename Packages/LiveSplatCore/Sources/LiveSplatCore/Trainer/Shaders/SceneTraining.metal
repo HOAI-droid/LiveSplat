@@ -158,8 +158,9 @@ kernel void scene_project(device const float* params [[buffer(0)]],
     if (!(d > u.cameraNear.w)) return;
     float fx = u.intrinsics.x, fy = u.intrinsics.y;
     float2 center = float2(fx * t.x / d + u.intrinsics.z, -fy * t.y / d + u.intrinsics.w);
-    float limX = 1.3f * float(u.sizes.x) * 0.5f / fx;
-    float limY = 1.3f * float(u.sizes.y) * 0.5f / fy;
+    // CameraIntrinsics.guardSlope
+    float limX = 1.3f * max(u.intrinsics.z, float(u.sizes.x) - u.intrinsics.z) / fx;
+    float limY = 1.3f * max(u.intrinsics.w, float(u.sizes.y) - u.intrinsics.w) / fy;
     float tx = clamp(t.x / d, -limX, limX) * d;
     float ty = clamp(t.y / d, -limY, limY) * d;
     float j00 = fx / d, j02 = fx * tx / (d * d);
@@ -569,8 +570,9 @@ kernel void scene_update(device float* params [[buffer(0)]],
     for (uint j = 0; j < SCREEN; ++j) sg[j] = 0.0f;
 
     float fx = u.intrinsics.x, fy = u.intrinsics.y;
-    float limX = 1.3f * float(u.sizes.x) * 0.5f / fx;
-    float limY = 1.3f * float(u.sizes.y) * 0.5f / fy;
+    // CameraIntrinsics.guardSlope
+    float limX = 1.3f * max(u.intrinsics.z, float(u.sizes.x) - u.intrinsics.z) / fx;
+    float limY = 1.3f * max(u.intrinsics.w, float(u.sizes.y) - u.intrinsics.w) / fy;
     float3 w0 = float3(u.view[0].x, u.view[1].x, u.view[2].x);
     float3 w1 = float3(u.view[0].y, u.view[1].y, u.view[2].y);
     float3 w2 = float3(u.view[0].z, u.view[1].z, u.view[2].z);

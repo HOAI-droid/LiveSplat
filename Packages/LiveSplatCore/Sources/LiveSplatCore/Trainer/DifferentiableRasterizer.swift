@@ -90,8 +90,7 @@ public enum DifferentiableRasterizer {
                                                    opacity: 0, color: .zero, colorActive: .zero), count: cloud.count)
         let v = camera.view
         let k = camera.intrinsics
-        let limX = 1.3 * Float(k.width) * 0.5 / k.fx
-        let limY = 1.3 * Float(k.height) * 0.5 / k.fy
+        let limX = k.guardSlope.x, limY = k.guardSlope.y
         let camPos = camera.position
         for i in 0..<cloud.count {
             let p = cloud.position(i)
@@ -304,8 +303,7 @@ public enum DifferentiableRasterizer {
         var gOmega = SIMD3<Float>.zero, gShift = SIMD3<Float>.zero
         let v = camera.view
         let k = camera.intrinsics
-        let limX = 1.3 * Float(k.width) * 0.5 / k.fx
-        let limY = 1.3 * Float(k.height) * 0.5 / k.fy
+        let limX = k.guardSlope.x, limY = k.guardSlope.y
         let w0 = SIMD3(v.c0.x, v.c1.x, v.c2.x), w1 = SIMD3(v.c0.y, v.c1.y, v.c2.y), w2 = SIMD3(v.c0.z, v.c1.z, v.c2.z)
         for i in 0..<cloud.count where projected[i].visible {
             let gCenter = g.center[i], gConic = g.conic[i], gOpacity = g.opacity[i], gColor = g.color[i]

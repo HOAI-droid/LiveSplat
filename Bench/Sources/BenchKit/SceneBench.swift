@@ -33,33 +33,98 @@ public enum SceneBench {
     /// photo. 1 = as sharp, lower = softer; noise and misplaced detail do not
     /// count, unlike in a plain comparison of edge strength.
     public static func detail(_ render: [Float], _ photo: [Float], width w: Int, height h: Int) -> Double {
-        func fine(_ p: [Float]) -> [Float] {
-            var luma = [Float](repeating: 0, count: w * h)
-            for i in luma.indices {
-                let r: Float = p[i * 3], g: Float = p[i * 3 + 1], b: Float = p[i * 3 + 2]
-                luma[i] = 0.299 * r + 0.587 * g + 0.114 * b
-            }
-            var out = [Float](repeating: 0, count: w * h)
-            for y in 1..<(h - 1) {
-                for x in 1..<(w - 1) {
-                    var sum: Float = 0
-                    for v in (y - 1)...(y + 1) { for u in (x - 1)...(x + 1) { sum += luma[v * w + u] } }
-                    out[y * w + x] = luma[y * w + x] - sum / 9
-                }
-            }
-            return out
-        }
-        let a = fine(render), b = fine(photo)
+        let a = fine(render, w, h), b = fine(photo, w, h)
         var ab = 0.0, bb = 1e-12
         for i in a.indices { ab += Double(a[i] * b[i]); bb += Double(b[i] * b[i]) }
         return ab / bb
     }
 
-    public static func score(_ cloud: GaussianCloud, frames: [ScanFrameInfo], reconstructor: ScanReconstructor, width: Int) throws -> Score {
+    /// Luma without everything coarser than a 3 x 3 mean.
+    private static func fine(_ p: [Float], _ w: Int, _ h: Int) -> [Float] {
+        var luma = [Float](repeating: 0, count: w * h)
+        for i in luma.indices {
+            let r: Float = p[i * 3], g: Float = p[i * 3 + 1], b: Float = p[i * 3 + 2]
+            luma[i] = 0.299 * r + 0.587 * g + 0.114 * b
+        }
+        var out = [Float](repeating: 0, count: w * h)
+        for y in 1..<(h - 1) {
+            for x in 1..<(w - 1) {
+                var sum: Float = 0
+                for v in (y - 1)...(y + 1) { for u in (x - 1)...(x + 1) { sum += luma[v * w + u] } }
+                out[y * w + x] = luma[y * w + x] - sum / 9
+            }
+        }
+        return out
+    }
+
+    /// Do the colors of the scan dots (E78) say how good the model will be there?
+    /// Dots from the photos of the training, judged on the calm ones it never saw.
+    public static func coverage(_ cloud: GaussianCloud, frames: [ScanFrameInfo], holdout: Int, reconstructor: ScanReconstructor, width: Int,
+                                parameters: CoverageMap.Parameters) throws -> String {
+        var map = CoverageMap(parameters: parameters), seconds = 0.0, slowest = 0.0
+        for (i, f) in frames.enumerated() where i % holdout != holdout / 2 && f.depthPath != nil {
+            let (depth, confidence) = try reconstructor.depth(f, maxDepth: 5), began = ContinuousClock.now
+            map.add(depth: depth, confidence: confidence, intrinsics: f.intrinsics, cameraToWorld: f.cameraToWorld, maxDepth: 5, blurPixels: f.blurPixels ?? 0)
+            _ = map.dots
+            let s = InstantBench.milliseconds(began.duration(to: .now)) / 1000
+            seconds += s
+            slowest = max(slowest, s)
+        }
+        struct Sum {
+            var ab = 0.0, bb = 1e-12, error = 0.0, n = 0.0
+            mutating func add(_ b: Sum) { ab += b.ab; bb += b.bb; error += b.error; n += b.n }
+        }
+        var sums = [Sum](repeating: Sum(), count: CoverageMap.State.allCases.count)
+        // By how much closer (or calmer) the test photo is than the second best one of the training.
+        let steps: [Float] = [0.5, 0.71, 1, 1.41, 2, .infinity]
+        var close = [Sum](repeating: Sum(), count: steps.count)
+        let held = calm(frames.enumerated().filter { $0.offset % holdout == holdout / 2 }.map(\.element))
+        for f in held where f.depthPath != nil {
+            let photo = try reconstructor.image(f, width: width), w = photo.width, h = photo.height, k = f.intrinsics.scaled(toWidth: w, height: h)
+            let render = exposed(CPURasterizer.render(cloud, camera: RenderCamera(pose: f.cameraToWorld, intrinsics: k, near: 0.05)).pixels, to: photo.rgb)
+            let a = fine(render, w, h), b = fine(photo.rgb, w, h), (depth, confidence) = try reconstructor.depth(f, maxDepth: 5)
+            for dy in 0..<depth.height { for dx in 0..<depth.width where depth[dx, dy] > 0 && (confidence?.values[dy * depth.width + dx] ?? 2) >= 2 {
+                let u = (Float(dx) + 0.5) * Float(w) / Float(depth.width), v = (Float(dy) + 0.5) * Float(h) / Float(depth.height)
+                let place = f.cameraToWorld.transform(k.unproject(u: u, v: v, depth: depth[dx, dy]))
+                guard let state = map.state(at: place), let trained = map.detail(at: place) else { continue }
+                var here = Sum()
+                for y in (dy * h / depth.height)..<((dy + 1) * h / depth.height) { for x in (dx * w / depth.width)..<((dx + 1) * w / depth.width) {
+                    let i = y * w + x
+                    here.ab += Double(a[i] * b[i])
+                    here.bb += Double(b[i] * b[i])
+                    here.n += 1
+                    for c in 0..<3 { here.error += Double((render[i * 3 + c] - photo.rgb[i * 3 + c]) * (render[i * 3 + c] - photo.rgb[i * 3 + c])) / 3 }
+                } }
+                let ratio = trained / (depth[dx, dy] * CoverageMap.detail(f.intrinsics, blurPixels: f.blurPixels ?? 0, trainingWidth: width))
+                sums[state.rawValue].add(here)
+                close[steps.firstIndex { ratio <= $0 } ?? steps.count - 1].add(here)
+            } }
+        }
+        let total = sums.reduce(0) { $0 + $1.n }, near = close.reduce(0) { $0 + $1.n }
+        var lines = [String(format: "%d Punkte im Raster %.0f mm, %.0f %% grün; je Foto %.1f ms, höchstens %.1f ms", map.count, map.parameters.cellSize * 1000,
+                            map.share * 100, seconds * 1000 / Double(frames.count), slowest * 1000),
+                     "| Punkte | Anteil der Bildfläche | PSNR | feine Kanten |", "| --- | ---: | ---: | ---: |"]
+        for (state, name) in [(CoverageMap.State.open, "orange"), (.coarse, "gelb"), (.good, "grün")] {
+            let s = sums[state.rawValue]
+            lines.append(String(format: "| %@ | %.0f %% | %.2f dB | %.0f %% |", name, 100 * s.n / max(1, total), -10 * log10(max(1e-10, s.error / max(1, s.n))), 100 * s.ab / s.bb))
+        }
+        lines += ["", "| feinstes Detail im Training zu dem im Testfoto | Anteil | PSNR | feine Kanten |", "| --- | ---: | ---: | ---: |"]
+        for (i, s) in close.enumerated() where s.n > 0 {
+            let name = i == steps.count - 1 ? "über 2 (Testfoto viel näher)" : String(format: "bis %.2f", steps[i])
+            lines.append(String(format: "| %@ | %.0f %% | %.2f dB | %.0f %% |", name, 100 * s.n / max(1, near), -10 * log10(max(1e-10, s.error / s.n)), 100 * s.ab / s.bb))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    public static func score(_ cloud: GaussianCloud, frames: [ScanFrameInfo], reconstructor: ScanReconstructor, width: Int, box: ClipBox? = nil) throws -> Score {
         var s = Score()
         for f in frames {
-            let photo = try reconstructor.image(f, width: width)
-            let camera = RenderCamera(pose: f.cameraToWorld, intrinsics: f.intrinsics.scaled(toWidth: photo.width, height: photo.height), near: 0.05)
+            var photo = try reconstructor.image(f, width: width)
+            var camera = RenderCamera(pose: f.cameraToWorld, intrinsics: f.intrinsics.scaled(toWidth: photo.width, height: photo.height), near: 0.05)
+            if let box { // only the part that shows this
+                let part = PhotoCrop.around(box, camera: camera, depth: nil, margin: 0)
+                (photo, camera) = (part.applied(to: photo), part.applied(to: camera))
+            }
             let pixels = exposed(CPURasterizer.render(cloud, camera: camera).pixels, to: photo.rgb)
             let a = RGBImage(width: photo.width, height: photo.height, pixels: pixels), b = RGBImage(width: photo.width, height: photo.height, pixels: photo.rgb)
             let psnr = Metrics.psnr(a, b)

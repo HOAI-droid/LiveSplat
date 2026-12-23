@@ -85,6 +85,8 @@ public final class SceneTrainer {
         public var posesFrom = 0.1
         public var poseRotation: Float = 0.000_1
         public var poseTranslation: Float = 0.000_2
+        /// Width of the whole photos if the views are cutouts of them; nil = as the first view.
+        public var photoWidth: Int?
         public var seed: UInt64 = 1
         public init() {}
     }
@@ -319,6 +321,9 @@ public final class SceneTrainer {
         }
         return c
     }
+
+    /// Width of the whole photos (cutouts are narrower).
+    public var photoWidth: Int { parameters.photoWidth ?? cameras[0].intrinsics.width }
 
     /// Camera of a keyframe with its correction.
     public func camera(_ v: Int) -> RenderCamera {
@@ -642,7 +647,7 @@ public final class SceneTrainer {
     func densify(grow: Bool, half: Bool) throws {
         let p = params.contents().assumingMemoryBound(to: Float.self), st = stats.contents().assumingMemoryBound(to: Float.self)
         // 3DGS measures the gradient in normalized image coordinates of a mean loss.
-        let toNormalized = Float(cameras[0].intrinsics.width) / (half ? 4 : 2) / Self.lossScale
+        let toNormalized = Float(photoWidth) / (half ? 4 : 2) / Self.lossScale
         let (plan, children) = parameters.densifier.plan(params: p, count: count, stride: stride, grow: grow, gradient: { i in
             st[i * 4 + 2] > 0 ? st[i * 4 + 1] / st[i * 4 + 2] * toNormalized : 0
         }, random: &random)

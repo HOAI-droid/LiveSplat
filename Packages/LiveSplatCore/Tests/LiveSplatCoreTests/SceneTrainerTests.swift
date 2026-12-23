@@ -244,6 +244,28 @@ import Testing
         #expect(abs(z[z.count / 2] - 2) < 0.05, "median depth \(z[z.count / 2])")
     }
 
+    /// Cutouts far off the image center, forward and backward.
+    @Test(.enabled(if: device != nil)) func cutoutsMatchCPU() throws {
+        let (cloud, views) = scene()
+        let crop = PhotoCrop(x: 0, y: 6, width: 24, height: 40)
+        let parts = views.map { Photo(image: crop.applied(to: $0.image), camera: crop.applied(to: $0.camera)) }
+        let gpu = try trainer(cloud, parts) { $0.shDegree = 0; $0.photoWidth = 80 }
+        let part = try gpu.render(parts[1].camera), cpu = CPURasterizer.render(cloud, camera: parts[1].camera).pixels
+        #expect(part.width == 24 && part.height == 40 && gpu.photoWidth == 80)
+        #expect((zip(part.rgb, cpu).map { abs($0 - $1) }.max() ?? 1) < 4e-3)
+        let g = try gpu.gradients(view: 2, fraction: 0.5).splats, s = gpu.floatsPerSplat
+        let c = ReferenceGradient.evaluate(cloud, camera: parts[2].camera, photo: parts[2].image, ssimWeight: 0.2).gradients
+        let scale = c.positions.map(abs).max() ?? 0
+        var worst: Float = 0
+        for i in 0..<cloud.count {
+            for axis in 0..<3 {
+                let own: Float = g[i * s + axis] / SceneTrainer.lossScale
+                worst = max(worst, abs(own - c.positions[i * 3 + axis]))
+            }
+        }
+        #expect(worst <= 0.01 * scale + 1e-9, "\(worst) of \(scale)")
+    }
+
     @Test(.enabled(if: device != nil)) func exposureIsRecovered() throws {
         let (cloud, base) = scene()
         // The middle photo is 20 % darker than the scene.

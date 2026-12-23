@@ -232,6 +232,28 @@ import Testing
         #expect(ScanReconstructor.coarserPlacement(400, reached: 0.1) == ScanReconstructor.coarsestPlacement)
     }
 
+    /// Objects start with finer splats than rooms (E77).
+    @Test func objectsGetFinerSplats() throws {
+        let room = TestRoom(count: 4, turns: 0.1)
+        let (scan, loader) = try room.scan(poses: room.poses)
+        defer { try? FileManager.default.removeItem(at: scan) }
+        let file = scan.appendingPathComponent("transforms.json")
+        func detail(_ mode: ScanMode) throws -> Float? {
+            var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+            var meta = json["livesplat"] as? [String: Any] ?? [:]
+            meta["mode"] = mode.rawValue
+            json["livesplat"] = meta
+            try JSONSerialization.data(withJSONObject: json).write(to: file)
+            #expect(ScanDatasetReader.mode(root: scan) == mode)
+            return ScanReconstructor(scan: scan, parameters: .init(), loadImage: loader).detail
+        }
+        #expect(try detail(.room) == nil && detail(.facade) == nil && detail(.component) == 0.001)
+        var densifier = SplatDensifier()
+        densifier.refine(to: 0.001)
+        #expect(densifier.splitScale == 0.001 && densifier.growth == 0.3 && densifier.gradientThreshold == 0.0001)
+        #expect(ScanReconstructor.placementWidth(for: .room) == 960 && ScanReconstructor.placementWidth(for: .component) == 1920)
+    }
+
     @Test func cancelKeepsTheResultSoFar() throws {
         let room = TestRoom(count: 6, turns: 0.25)
         let (scan, loader) = try room.scan(poses: room.poses)

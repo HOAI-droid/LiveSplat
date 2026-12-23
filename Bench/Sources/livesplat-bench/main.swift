@@ -19,6 +19,7 @@ usage:
   livesplat-bench pick [--picks 200] [--padding <n>]
   livesplat-bench score --dataset <scan-dir> --file <splats> [--holdout 8] [--preview <png> [--views 3,40]]
   livesplat-bench quality --dataset <scan-dir> --file <splats> [--holdout 8] [--preview <png>]
+  livesplat-bench coverage --dataset <scan-dir> --file <splats> [--detail <mm>] [--cell <mm>] [--holdout 8]
   livesplat-bench cutout --dataset <scan-dir> --file <splats> [--around x,y,z,r [--arc 220] [--up z]] [--preview <png>]
   livesplat-bench mesh --dataset <scan-dir> --file <splats> [--out <dir>] [--box x0,y0,z0,x1,y1,z1] [--voxel <mm>] [--triangles 400000]
                        [--texture 8192] [--pages 1] [--source both|splats|lidar] [--cache <dir>] [--set name=value,...] [--preview <png>]
@@ -29,6 +30,7 @@ usage:
   livesplat-bench refine --dataset <scan-dir> [--seconds 300 | --steps <n>] [--width 960] [--splats <n>] [--align 0] [--people 0]
                          [--holdout 8] [--eval-width 480] [--preview <file.png>] [--view <n>]
                          [--detail-limit 1] [--set name=value,...]
+                         [--place-width <px>] [--place-detail <mm>] [--crop 0] [--object x0,y0,z0,x1,y1,z1] [--box ...]
                          [--continue 1 [--continue-from 0.5]]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
@@ -300,6 +302,9 @@ do {
         p.align = options["align"] != "0"
         p.hidePeople = options["people"] != "0"
         if let v = options["place-width"].flatMap(Int.init) { p.placementWidth = v }
+        p.cropToObject = options["crop"] != "0"
+        p.objectBox = clipBox(options["object"])
+        if let v = options["place-detail"].flatMap(Float.init) { p.placementDetail = v / 1000 }
         p.maxSplats = options["splats"].flatMap(Int.init)
         p.holdoutEvery = Int(options["holdout"] ?? "") ?? 0
         if let v = options["detail-limit"].flatMap(Float.init) { p.detailLimit = v }
@@ -342,6 +347,7 @@ do {
                          summary.keptOld == true ? "altes Modell behalten" : "Modell ersetzt", summary.totalSteps ?? 0))
         }
         print("| Keyframes, Breite | \(summary.keyframes), \(summary.width) px |")
+        if let s = summary.photoShare { print(String(format: "| Fotos auf das Objekt beschnitten | %.0f %% der Fläche |", s * 100)) }
         print("| Splats vorher / nachher | \(summary.splatsBefore) / \(summary.splatsAfter) |")
         print("| Spitzenspeicher | \(MemoryFootprint.sample().map { String(format: "%.0f MB", Double($0.peakBytes) / 1_048_576) } ?? "–") |")
         let result = directory(path).appendingPathComponent(ScanReconstructor.resultFile)
@@ -349,7 +355,7 @@ do {
         let all = try ScanDatasetReader.frames(root: directory(path))
         let evalWidth = Int(options["eval-width"] ?? "") ?? 480
         if options["eval"] != "0" {
-            try printQuality(trained, all, holdout: p.holdoutEvery, width: evalWidth, reconstructor)
+            try printQuality(trained, all, holdout: p.holdoutEvery, width: evalWidth, reconstructor, box: clipBox(options["box"]))
         }
         print("written: \(result.path)")
         if let preview = options["preview"] {
@@ -373,7 +379,7 @@ do {
             try SceneBench.sheet([cloud], frames: picks, reconstructor: scan, width: 960).write(to: URL(fileURLWithPath: preview))
             print("written: \(preview) (Foto oben, Splats unten)")
         } else {
-            try printQuality(cloud, all, holdout: Int(options["holdout"] ?? "") ?? 8, width: Int(options["eval-width"] ?? "") ?? 480, scan)
+            try printQuality(cloud, all, holdout: Int(options["holdout"] ?? "") ?? 8, width: Int(options["eval-width"] ?? "") ?? 480, scan, box: clipBox(options["box"]))
         }
 
     case "quality":
@@ -383,6 +389,17 @@ do {
         let result = try SceneBench.quality(cloud, frames: try ScanDatasetReader.frames(root: directory(path)), holdout: Int(options["holdout"] ?? "") ?? 8,
                                             reconstructor: scan, preview: options["preview"].map { URL(fileURLWithPath: $0) })
         print(result)
+
+    case "coverage":
+        // Do the colors of the scan dots (E78) predict how good the model gets there?
+        guard let path = options["dataset"], let file = options["file"] else { fail("coverage needs --dataset <scan-dir> --file <splats>") }
+        let root = directory(path)
+        var p = CoverageMap.parameters(for: options["mode"].flatMap(ScanMode.init) ?? ScanDatasetReader.mode(root: root) ?? .room)
+        if let v = options["cell"].flatMap(Float.init) { p.cellSize = v / 1000 }
+        if let v = options["detail"].flatMap(Float.init) { p.detail = v / 1000 }
+        print(try SceneBench.coverage(try GaussianPLY.read(contentsOf: URL(fileURLWithPath: file)), frames: try ScanDatasetReader.frames(root: root),
+                                      holdout: Int(options["holdout"] ?? "") ?? 8, reconstructor: ScanReconstructor(scan: root, parameters: .init()),
+                                      width: Int(options["eval-width"] ?? "") ?? 960, parameters: p))
 
     case "cutout":
         // Proposal for cutting out an object (E74). --around x,y,z,r walks a circle of cameras
@@ -570,14 +587,20 @@ do {
 }
 
 /// Quality on photos the training never saw, and on some it did.
-func printQuality(_ cloud: GaussianCloud, _ all: [ScanFrameInfo], holdout h: Int, width: Int, _ reconstructor: ScanReconstructor) throws {
+/// x0,y0,z0,x1,y1,z1
+func clipBox(_ text: String?) -> ClipBox? {
+    let c = (text ?? "").split(separator: ",").compactMap { Float($0) }
+    return c.count == 6 ? ClipBox(min: SIMD3(c[0], c[1], c[2]), max: SIMD3(c[3], c[4], c[5])) : nil
+}
+
+func printQuality(_ cloud: GaussianCloud, _ all: [ScanFrameInfo], holdout h: Int, width: Int, _ reconstructor: ScanReconstructor, box: ClipBox? = nil) throws {
     let held = h > 1 ? all.enumerated().filter { $0.offset % h == h / 2 }.map(\.element) : []
     let seen = stride(from: 0, to: all.count, by: max(1, all.count / 16)).filter { h <= 1 || $0 % h != h / 2 }.map { all[$0] }
     var groups = [("nie gesehene Bilder", held), ("Trainingsbilder", seen)]
     let calm = SceneBench.calm(held)
     if calm.count < held.count { groups.insert(("davon ruhige Hälfte", calm), at: 1) }
     for (name, frames) in groups where !frames.isEmpty {
-        let s = try SceneBench.score(cloud, frames: frames, reconstructor: reconstructor, width: width)
+        let s = try SceneBench.score(cloud, frames: frames, reconstructor: reconstructor, width: width, box: box)
         print(String(format: "| PSNR / SSIM, %@ (%d, %d px) | %.2f dB / %.3f, schlechtestes %.2f dB, feine Kanten %.0f %% |", name, s.views, width, s.psnr, s.ssim, s.worst, s.detail * 100))
     }
     print(String(format: "| Schleier vor den Flächen | %.2f %% |", try SceneBench.veil(cloud, frames: held.isEmpty ? seen : held, reconstructor: reconstructor, width: 320) * 100))

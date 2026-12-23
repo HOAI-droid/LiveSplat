@@ -234,8 +234,12 @@ public struct RunReport: Codable, Sendable, Identifiable {
             out.append("Splats: \(n(s.splatsBefore)) → \(n(s.splatsAfter)), Bildbreite \(s.width) px" + (s.photoShare.map { ", Fotos auf \(f($0 * 100, 0)) % beschnitten" } ?? ""))
             out.append("Training: \(n(s.steps)) Schritte in \(Self.clock(s.seconds))" + (s.psnr.map { ", zuletzt \(f($0, 2)) dB" } ?? ""))
             if let a = s.photosBefore, let b = s.photosAfter { out.append("Vergleich mit den Fotos: \(f(a, 2)) → \(f(b, 2)) dB") }
-            if let rounds = s.rounds { out.append("Runden: " + rounds.map { "\(Self.clock($0.seconds)) \(f($0.photos, 2)) dB" }.joined(separator: ", ")) }
+            if let rounds = s.rounds { out.append("Runden: " + rounds.map { $0.early == true ? "\(Self.clock($0.seconds)) vorzeitig beendet" : "\(Self.clock($0.seconds)) \(f($0.photos, 2)) dB" }.joined(separator: ", ")) }
             if let a = s.pixelsBefore, let b = s.pixelsAfter { out.append("Kamerapositionen: \(f(Double(a), 1)) → \(f(Double(b), 1)) px" + (s.maxShift.map { ", bis \(f(Double($0) * 100, 1)) cm" } ?? "")) }
+            if let b = s.backward {
+                out.append("Rechenkern: einzeln \(f(b.single, 1)) ms, gebündelt \(f(b.grouped, 1)) ms, "
+                    + (b.agrees ? "benutzt: \(b.usesGroups ? "gebündelt" : "einzeln")" : "Ergebnisse verschieden, benutzt: einzeln"))
+            }
             if let p = s.imagesWithPeople { out.append("Fotos mit Personen: \(p)") }
             if let p = s.peopleNote { out.append("Personen nicht ausgeblendet: \(Self.clean(p))") }
         }

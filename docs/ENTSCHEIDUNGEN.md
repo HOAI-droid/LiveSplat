@@ -2,6 +2,14 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 23.12.2026 – Schneller rechnen
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E88 | „Automatisch“ vergleicht jede Runde schon bei 65 % des Lernplans (nach knapp einem Drittel der Runde) mit der Runde davor an derselben Stelle. Hat sie bis dahin nichts gebracht (`checkGain` 0 dB), endet sie dort, und das Modell davor bleibt | Seit E81 lief die letzte Runde immer umsonst zu Ende. Gemessen an zwei Objekten und zwei Räumen mit je vier Runden: Die Regel bricht genau die beiden Runden ab, die am Ende unter der Schwelle von 0,6 dB lagen, und keine nützliche | Spart in den beiden Objekten 16 und 22 % der Trainingszeit, in den Räumen nichts, weil dort jede der vier Runden half. Zuerst galt auch unterwegs 0,6 dB; das hätte im zweiten Raum eine Runde mit 1,1 dB Gewinn gekostet, denn der Zwischenwert streut |
+| E87 | Nicht übernommen: Teilbilder nach Fehler (Idee aus TurboGS, arXiv 2606.15924), vereinfachter Schärfevergleich (SSIM in Blöcken ohne Überlappung) und länger in kleiner Auflösung trainieren | Alle drei gebaut und bei gleicher Rechenzeit an nie gesehenen Bildern gemessen (`Bench/README.md`). Teilbilder: im langen Lauf −0,6 und −0,2 dB. Blöcke: −0,1 bis −0,2 dB. Auflösungsplan: +0,1 dB an einem, −0,8 dB am anderen Objekt. Regel des Nutzers: Was Schärfe kostet, fliegt raus | Der Trainer bleibt beim ganzen Bild je Schritt und beim SSIM mit Gauß-Fenster. Der Optimierer von TurboGS (Levenberg-Marquardt) ist nicht geprüft; ohne ihn lohnt sich die Bildauswahl hier nicht |
+| E86 | Zweiter Kernel für die Rückwärtsrechnung (`scene_backward_grouped`): Die Bildpunkte einer SIMD-Gruppe gehen gemeinsam durch die Splats ihrer Kachel und schreiben ihre Summe einmal statt jeder für sich. Beim ersten Schritt misst der Trainer beide Kernels und nimmt den schnelleren, aber nur, wenn die Ergebnisse auf ein Tausendstel übereinstimmen | Das Rückwärtsrechnen schreibt je Bildpunkt und Splat zehn Werte atomar in denselben Speicher, auf einer GPU vermutlich der teuerste Teil. Die Rechnung bleibt dieselbe, Schärfe kann nicht verloren gehen. Unter Linux mit nachgebildeten Gruppen geprüft | **Der Gewinn ist noch nicht gemessen**, das kann nur ein iPhone oder Mac. Die Selbstprüfung ist die Absicherung; beide Zeiten stehen im Messbericht. Kostet einmal sechs kurze Durchläufe |
+
 ## 23.12.2026 – Ergänzen, vergleichen, vertrauen
 
 | Nr. | Entscheidung | Begründung | Folge |

@@ -118,6 +118,9 @@ public final class SceneTrainer {
     public let device: any MTLDevice
     public var parameters: Parameters
     public private(set) var step = 0
+    /// How fast the two backward kernels are here; nil before the first step.
+    public private(set) var backwardTiming: ScanReconstructor.BackwardTiming?
+    private var compared = false
     public private(set) var count = 0
     public private(set) var lastStats = Stats()
     public let extent: Float
@@ -211,6 +214,8 @@ public final class SceneTrainer {
                 guard let f = library.makeFunction(name: name) else { throw SceneTrainerError.functionMissing(name) }
                 pipelines[name] = try device.makeComputePipelineState(function: f)
             }
+            // Needs SIMD reductions; where they are missing the plain kernel does the work.
+            if let f = library.makeFunction(name: Self.groupedKernel) { pipelines[Self.groupedKernel] = try? device.makeComputePipelineState(function: f) }
         }
         self.pipelines = pipelines
 
@@ -503,8 +508,14 @@ public final class SceneTrainer {
 
     /// Loss, backward pass and update after `rasterize`.
     private func encodeTraining(_ e: any MTLComputeCommandEncoder, _ u: Uniforms) throws {
-        let w = Int(u.sizes.x), h = Int(u.sizes.y), pixels = w * h, v = Int(u.counts.x)
-        let image = try work("image", 0), records = try work("records", 0)
+        try encodeLoss(e, u)
+        try encodeBackward(e, u, grouped: backwardTiming?.usesGroups ?? false)
+        try encodeUpdate(e, u)
+    }
+
+    private func encodeLoss(_ e: any MTLComputeCommandEncoder, _ u: Uniforms) throws {
+        let w = Int(u.sizes.x), h = Int(u.sizes.y), pixels = w * h
+        let image = try work("image", 0)
         let planes = try work("planes", pixels * 60), tmp = try work("blur", pixels * 60), moments = try work("moments", pixels * 60)
         let gradient = try work("gradient", pixels * 12), rows = try work("rows", h * 40)
         each(e, "scene_loss_prepare", w, h, [.buffer(image), .buffer(photos), .uniforms(u), .buffer(planes), .buffer(gradient)])
@@ -521,9 +532,49 @@ public final class SceneTrainer {
             blur(terms, moments, 9)
         }
         each(e, "scene_loss_combine", w, h, [.buffer(moments), .buffer(planes), .uniforms(u), .buffer(gradient), .buffer(photos)])
-        let finalT = try work("final", 0), ends = try work("ends", 0), splats = try work("splats-0", 0), ranges = try work("ranges", 0)
-        each(e, "scene_backward", w, h, [.buffer(records), .buffer(splats), .buffer(ranges), .uniforms(u), .buffer(finalT), .buffer(ends),
-                                         .buffer(gradient), .buffer(depths), .buffer(screen)])
+    }
+
+    private func encodeBackward(_ e: any MTLComputeCommandEncoder, _ u: Uniforms, grouped: Bool) throws {
+        each(e, grouped ? Self.groupedKernel : "scene_backward", Int(u.sizes.x), Int(u.sizes.y),
+             [.buffer(try work("records", 0)), .buffer(try work("splats-0", 0)), .buffer(try work("ranges", 0)), .uniforms(u),
+              .buffer(try work("final", 0)), .buffer(try work("ends", 0)), .buffer(try work("gradient", 0)), .buffer(depths), .buffer(screen)])
+    }
+
+    static let groupedKernel = "scene_backward_grouped"
+
+    /// Runs both backward kernels on the photo just rasterized and remembers the
+    /// faster one, unless they disagree (E86). Six passes once per training.
+    private func compareBackward(_ u: Uniforms) throws {
+        guard pipelines[Self.groupedKernel] != nil, u.counts.x > 0 else { return }
+        let n = count * 10, sums = screen.contents().assumingMemoryBound(to: Float.self)
+        var times = [Double.infinity, .infinity], single: [Float] = []
+        var apart = [Double](repeating: 0, count: 10), size = apart
+        for turn in 0..<3 {
+            for grouped in [false, true] {
+                memset(screen.contents(), 0, n * 4)
+                let start = DispatchTime.now().uptimeNanoseconds
+                try run { try encodeBackward($0, u, grouped: grouped) }
+                let k = grouped ? 1 : 0
+                times[k] = min(times[k], Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+                guard turn == 0 else { continue }
+                if grouped {
+                    for i in 0..<n {
+                        apart[i % 10] += Double(abs(single[i] - sums[i]))
+                        size[i % 10] += Double(abs(single[i]))
+                    }
+                } else {
+                    single = Array(UnsafeBufferPointer(start: sums, count: n))
+                }
+            }
+        }
+        memset(screen.contents(), 0, n * 4)
+        // NaN counts as completely different.
+        let worst = zip(apart, size).map { a, s in a == 0 ? 0 : a / s }.reduce(0) { $1.isFinite ? max($0, $1) : .infinity }
+        backwardTiming = .init(single: times[0], grouped: times[1], difference: worst.isFinite ? worst : 1)
+    }
+
+    private func encodeUpdate(_ e: any MTLComputeCommandEncoder, _ u: Uniforms) throws {
+        let v = Int(u.counts.x), records = try work("records", 0)
         let poseGradients = try work("pose-gradients", v * 24), poseSums = try work("pose-sums", (v + 255) / 256 * 24)
         guard v > 0 else { return }
         each(e, "scene_update", v, [.buffer(params), .buffer(moment1), .buffer(moment2), .buffer(records), .buffer(screen), .buffer(stats),
@@ -547,7 +598,17 @@ public final class SceneTrainer {
             if order.isEmpty { order = nextRound() }
             let v = order.removeLast()
             var u = uniforms(camera: camera(v), view: v, half: fraction < parameters.coarseUntil, train: true, fraction: fraction)
-            try rasterize(&u, then: encodeTraining)
+            if compared {
+                try rasterize(&u, then: encodeTraining)
+            } else {
+                compared = true
+                try rasterize(&u, then: encodeLoss)
+                try compareBackward(u)
+                try run {
+                    try encodeBackward($0, u, grouped: backwardTiming?.usesGroups ?? false)
+                    try encodeUpdate($0, u)
+                }
+            }
             step += 1
             finishStep(view: v, u, fraction: fraction)
             let p = parameters
@@ -723,11 +784,15 @@ public final class SceneTrainer {
 
     /// Raw gradient of one view's loss (interleaved, scaled by `lossScale`)
     /// and of its camera, without an update.
-    func gradients(view v: Int, fraction: Double) throws -> (splats: [Float], camera: [Float]) {
+    func gradients(view v: Int, fraction: Double, grouped: Bool = false) throws -> (splats: [Float], camera: [Float]) {
         memset(moment1.contents(), 0, moment1.length)
         var u = uniforms(camera: camera(v), view: v, half: fraction < parameters.coarseUntil, train: true, fraction: fraction)
         u.adam.w = 0
-        try rasterize(&u, then: encodeTraining)
+        try rasterize(&u) { e, ready in
+            try encodeLoss(e, ready)
+            try encodeBackward(e, ready, grouped: grouped)
+            try encodeUpdate(e, ready)
+        }
         let g = moment1.contents().assumingMemoryBound(to: Float.self)
         let out = Array(UnsafeBufferPointer(start: g, count: count * stride))
         memset(moment1.contents(), 0, moment1.length)

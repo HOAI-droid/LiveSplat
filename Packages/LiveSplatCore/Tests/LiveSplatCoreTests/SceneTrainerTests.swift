@@ -266,6 +266,24 @@ import Testing
         #expect(worst <= 0.01 * scale + 1e-9, "\(worst) of \(scale)")
     }
 
+    /// Both backward kernels are the same sum (E86).
+    @Test(.enabled(if: device != nil)) func groupedBackwardIsTheSame() throws {
+        let (cloud, views) = scene()
+        let gpu = try trainer(cloud, views) { $0.shDegree = 0 }
+        let single = try gpu.gradients(view: 1, fraction: 0.5), grouped = try gpu.gradients(view: 1, fraction: 0.5, grouped: true)
+        let scale = single.splats.map(abs).max() ?? 0
+        let worst = zip(single.splats, grouped.splats).map { abs($0 - $1) }.max() ?? 1
+        #expect(scale > 0 && worst < 1e-3 * scale, "\(worst) of \(scale)")
+        // The training looks at both and says which one it takes.
+        try gpu.trainStep(fraction: 0)
+        let timing = try #require(gpu.backwardTiming)
+        #expect(timing.agrees && timing.single > 0 && timing.grouped > 0, "\(timing)")
+        let before = gpu.cloud.positions
+        try gpu.trainStep(fraction: 0.01)
+        let after = gpu.cloud.positions, finite = after.allSatisfy { $0.isFinite }
+        #expect(before != after && finite)
+    }
+
     @Test(.enabled(if: device != nil)) func exposureIsRecovered() throws {
         let (cloud, base) = scene()
         // The middle photo is 20 % darker than the scene.

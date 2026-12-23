@@ -26,6 +26,12 @@ public final class ScanReconstructor: @unchecked Sendable {
         /// Gain on the photos (dB) below which no further round starts.
         public var minimumGain: Double
         public var maxRounds: Int
+        /// Place in the schedule where a round is compared with the one before
+        /// at the same place: gained less than `checkGain` (dB) by then, it ends there
+        /// (E88). nil = never.
+        public var checkAt: Double? = 0.65
+        /// Far below `minimumGain`: at that place the photos scatter by half a dB and more.
+        public var checkGain = 0.0
 
         public init(first: Budget = Budget(seconds: 300), round: Budget = Budget(seconds: 240), minimumGain: Double = 0.6, maxRounds: Int = 6) {
             self.first = first
@@ -44,6 +50,17 @@ public final class ScanReconstructor: @unchecked Sendable {
         }
     }
 
+    /// Milliseconds of the backward pass, pixel by pixel and in SIMD groups.
+    public struct BackwardTiming: Codable, Hashable, Sendable {
+        public var single: Double
+        public var grouped: Double
+        /// Largest difference between both results, relative.
+        public var difference: Double
+        /// Less than a thousandth apart is what the order of the additions explains.
+        public var agrees: Bool { difference < 1e-3 }
+        public var usesGroups: Bool { agrees && grouped < single }
+    }
+
     /// One round of automatic training.
     public struct Round: Codable, Hashable, Sendable {
         /// Training time and steps of this round.
@@ -51,6 +68,10 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var steps: Int
         /// PSNR on a sample of the photos afterwards.
         public var photos: Double
+        /// The same at `Automatic.checkAt`, while the splats still move.
+        public var check: Double?
+        /// Ended there, the splats of the round before stay.
+        public var early: Bool?
     }
 
     public struct Parameters: Sendable {
@@ -168,6 +189,8 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var rounds: [Round]?
         /// True for a model that continues the one before it.
         public var continued: Bool?
+        /// Speed of the two backward kernels on this device (E86).
+        public var backward: BackwardTiming?
     }
 
     public enum ReconstructError: Error, CustomStringConvertible {
@@ -473,7 +496,11 @@ public final class ScanReconstructor: @unchecked Sendable {
         let placeSeconds = elapsed(began.duration(to: clock.now))
         let trainer = try makeTrainer(start: start, frames: frames)
         let auto = parameters.automatic
-        let end = try train(trainer, from: 0, budget: auto?.first, round: auto == nil ? nil : (1, []), progress: progress)
+        var check: Double?
+        let end = try train(trainer, from: 0, budget: auto?.first, round: auto == nil ? nil : (1, []), checkAt: auto?.checkAt, check: {
+            check = try score(trainer)
+            return true
+        }, progress: progress)
         var summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.photoWidth,
                               splatsBefore: start.count, splatsAfter: trainer.count, psnr: end.psnr, cancelled: end.cancelled,
                               pixelsBefore: alignment?.pixelsBefore, pixelsAfter: alignment?.pixelsAfter, maxShift: alignment?.maxShift,
@@ -481,12 +508,13 @@ public final class ScanReconstructor: @unchecked Sendable {
         summary.imagesWithPeople = people.count
         summary.peopleNote = people.note
         summary.photoShare = Self.photoShare(trainer, frames)
+        summary.backward = trainer.backwardTiming
         summary.version = try save(trainer, frames: frames, summary: summary, reached: end.reached, steps: trainer.step, seconds: end.seconds)
         guard let auto, !end.cancelled, end.note == nil else { return summary }
         // The finished model is safe by now; further rounds replace it only if they help.
         do {
             let first = try score(trainer)
-            summary.rounds = [Round(seconds: end.seconds, steps: trainer.step, photos: first)]
+            summary.rounds = [Round(seconds: end.seconds, steps: trainer.step, photos: first, check: check)]
             return try improve(trainer, summary: summary, best: first, auto, saved: true, progress: progress) { s, reached in
                 try save(trainer, frames: frames, summary: s, reached: reached, steps: s.steps, seconds: s.seconds)
             }
@@ -576,18 +604,29 @@ public final class ScanReconstructor: @unchecked Sendable {
         var summary = summary, best = start, saved = saved, rounds = summary.rounds, number = rounds?.count ?? 0
         while number < auto.maxRounds {
             number += 1
-            let before = trainer.step
+            let before = trainer.step, last = rounds?.last?.check
+            var check: Double?, early = false
             trainer.restartSchedule()
             let end = try train(trainer, from: first ?? parameters.continueFrom, budget: auto.round, round: rounds.map { (number, $0) },
-                                offset: summary.seconds, progress: progress)
-            let now = try score(trainer), gain = now - best
-            rounds?.append(Round(seconds: end.seconds, steps: trainer.step - before, photos: now))
+                                offset: summary.seconds, checkAt: rounds == nil ? nil : auto.checkAt, check: {
+                let value = try score(trainer)
+                check = value
+                // Both were measured with the same step sizes, so the
+                // difference is what this round has brought so far.
+                early = last.map { value - $0 < auto.checkGain } ?? false
+                return !early
+            }, progress: progress)
+            let now = try early ? check ?? score(trainer) : score(trainer), gain = now - best
+            rounds?.append(Round(seconds: end.seconds, steps: trainer.step - before, photos: now, check: check, early: early ? true : nil))
             summary.rounds = rounds
             summary.cancelled = end.cancelled
             summary.note = end.note
             summary.steps = trainer.step
             summary.seconds += end.seconds
             summary.psnr = end.psnr
+            summary.backward = trainer.backwardTiming
+            // Halfway through its schedule: not a finished model, the one before stays.
+            if early { break }
             if summary.photosBefore != nil { summary.photosAfter = max(now, best) }
             if gain >= parameters.minimumGain {
                 summary.splatsAfter = trainer.count
@@ -605,11 +644,11 @@ public final class ScanReconstructor: @unchecked Sendable {
     /// Trains until the time or step budget is used up. The schedule runs
     /// from `first` to 1.
     private func train(_ trainer: SceneTrainer, from first: Double, budget: Budget? = nil, round: (Int, [Round])? = nil, offset: Double = 0,
-                       progress: (Progress) -> Bool) throws
+                       checkAt: Double? = nil, check: () throws -> Bool = { true }, progress: (Progress) -> Bool) throws
         -> (seconds: Double, reached: Double, psnr: Double?, cancelled: Bool, note: String?) {
         let clock = ContinuousClock()
         var seconds = 0.0, reached = first, error = 0.0, samples = 0.0, lastReport = -1.0, lastPreview = 0.0, failures = 0
-        var cancelled = false, note: String?
+        var cancelled = false, note: String?, checked = false
         // A whole photo, if some are cut out.
         let middle = trainer.gains.count / 2, whole = trainer.gains.indices.filter { trainer.camera($0).intrinsics.width == trainer.photoWidth }
         let previewCamera = trainer.camera(whole.min { abs($0 - middle) < abs($1 - middle) } ?? middle)
@@ -638,6 +677,10 @@ public final class ScanReconstructor: @unchecked Sendable {
             Self.coolDown()
             seconds += elapsed(stepBegan.duration(to: clock.now))
             reached = first + (1 - first) * share
+            if let mark = checkAt, !checked, reached >= mark {
+                checked = true
+                if try !check() { break }
+            }
             error = error * 0.98 + Double(trainer.lastStats.mse)
             samples = samples * 0.98 + 1
             if preview != nil || seconds - lastReport > 0.3 {

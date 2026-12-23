@@ -132,13 +132,22 @@ import Testing
         #expect(rounds.count > 1 && rounds.count < 12 && seen == Set(1...rounds.count), "\(rounds)")
         #expect(rounds.dropLast().count == 1 || rounds.dropLast().last!.photos > rounds[0].photos)
         #expect(s.steps == rounds.map(\.steps).reduce(0, +))
+        #expect(rounds.allSatisfy { $0.check != nil })
         #expect(ModelVersions.list(scan).count == 1 && s.version == 1)
         #expect(ScanReconstructor.canContinue(scan))
         #expect(try TrainingState.read(from: scan).restore(GaussianPLY.read(contentsOf: #require(ScanReconstructor.result(in: scan)))) != nil)
 
+        // A round without gain at the comparison ends there, and the model before stays (E88).
+        var strict = p
+        strict.automatic?.checkGain = 99
+        let early = try ScanReconstructor(scan: scan, parameters: strict, loadImage: loader).run()
+        let last = try #require(early.rounds?.last)
+        #expect(early.rounds?.count == 2 && last.early == true && last.steps < 60, "\(last)")
+        #expect(early.version == 2 && ModelVersions.list(scan).count == 2 && !early.cancelled)
+
         // Stopped by hand during the second round: the first one's model is there.
         let stopped = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).run { ($0.round ?? 0) < 2 }
-        #expect(stopped.cancelled && stopped.rounds?.count == 2 && ModelVersions.list(scan).count == 2)
+        #expect(stopped.cancelled && stopped.rounds?.count == 2 && ModelVersions.list(scan).count == 3)
     }
 
     /// The whole way on a small drifted scan: aligned, sharp from an unseen camera.

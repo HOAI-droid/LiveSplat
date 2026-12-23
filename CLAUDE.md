@@ -10,7 +10,8 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 - 22.12.2026, auf dem iPhone 16 Pro bestätigt: Viewer 10 bis 15 ms je Bild (E70, vorher 50 bis 82), Scan-Qualität, Foto-Vergleich und Laufen laufen. Danach gebaut, noch nicht auf dem Gerät: Export als texturiertes 3D-Netz (E75) mit geglätteten großen Flächen (E76) und die untere Viewer-Leiste, die in Räumen zu breit war.
 - 23.12.2026: Objekte schärfer (E77: feinere Start-Splats, feineres Teilen, Training auf dem Bildausschnitt) und Scan-Punkte halb so groß in Orange, Gelb und Grün (E78). **E77 auf dem iPhone 16 Pro bestätigt:** Adventskranz in 15 min mit rund 250 000 statt 94 741 Splats, 9 bis 15 ms je Bild, sehr nah am Foto.
 - 23.12.2026, unter Linux gemessen, noch nicht auf dem Gerät: Versionen (E79), Messbericht (E80), Automatik (E81), Maße mit Toleranz (E82), Modell im Raum ansehen (E83), Weiter scannen (E84), Scan-Qualität berichtigt (E85).
-- **Offen:** E78 bis E85 auf dem iPhone, Toleranz mit Lineal prüfen, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
+- 23.12.2026: Schneller rechnen: Rückwärtsrechnung in Gruppen mit Selbstprüfung (E86) und „Automatisch“ bricht nutzlose Runden früh ab (E88). TurboGS-Idee, vereinfachtes SSIM und Auflösungsplan gebaut, gemessen und verworfen (E87).
+- **Offen:** Gewinn von E86 auf einer echten GPU (Zeile „Rechenkern“ im Messbericht), E78 bis E85 auf dem iPhone, Toleranz mit Lineal prüfen, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -68,7 +69,7 @@ cd Bench && swift run -c release livesplat-bench refine --dataset <scan> [--seco
 # fertiges Modell weiter trainieren (Nachschärfen, E66)
 cd Bench && swift run -c release livesplat-bench refine --dataset <scan> --continue 1 --seconds 300
 # Runden wie „Automatisch“ (E81), mit Messbericht (E80)
-cd Bench && swift run -c release livesplat-bench refine --dataset <scan> --auto 1 --report bericht.txt
+cd Bench && swift run -c release livesplat-bench refine --dataset <scan> --auto 1 [--check 0.65] --report bericht.txt
 # Toleranz der Maße gegen einen Laserscan (E82)
 cd Bench && swift run -c release livesplat-bench tolerance --dataset <scan> --file <splats> --laser <ordner>
 # Weiter scannen (E84): alten Ort finden; zweite Aufnahme anhängen (verändert den Scan, nur mit Kopie)

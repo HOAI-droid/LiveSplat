@@ -24,6 +24,9 @@ Stand: 22.12.2026 – Umbau auf Qualität des Endergebnisses (E63–E65). Als N�
 - [x] Objekte schärfer (E77): feinere Start-Splats, feineres Teilen, Training auf dem Bildausschnitt. Auf dem iPhone 16 Pro bestätigt (23.12.2026): Kranz in 15 min mit rund 250 000 statt 94 741 Splats, 9 bis 15 ms je Bild, deutlich schärfer
 - [x] Scan-Punkte feiner und in drei Farben (E78). **Offen:** auf dem iPhone ausprobieren, Bildrate während des Scans mit bis zu 150 000 Punkten
 - [x] Versionen behalten und vergleichen (E79), Messbericht (E80), automatisch rechnen (E81), Maße mit Toleranz (E82), Modell im Raum ansehen (E83), Weiter scannen (E84), Scan-Qualität berichtigt (E85). **Offen:** alles davon auf dem iPhone ausprobieren
+- [x] Schneller rechnen: Rückwärtsrechnung in Gruppen (E86), „Automatisch“ bricht nutzlose Runden früh ab (E88); Teilbilder nach TurboGS, vereinfachtes SSIM und Auflösungsplan gemessen und verworfen (E87). **Offen:** Gewinn von E86 auf dem iPhone oder Mac ablesen („Rechenkern“ im Messbericht)
+- [ ] Zwischenstand schon nach 1 bis 2 min im Viewer zeigen, während das Training weiterläuft (Vorschlag des Nutzers, 23.12.2026)
+- [ ] Training schon während des Scans prüfen (Vorbild Dinovi, trainiert laut Entwickler mit Brush in kurzen Pausen). Widerspricht der jetzigen Regel „gerechnet wird erst danach“, daher erst entscheiden
 - [ ] Toleranz der Maße (E82) mit Lineal oder Laser am iPhone 16 Pro prüfen
 - [x] Erster Objekt-Scan auf dem iPhone (22.12.2026, Stand vor E70 und E71): Kranz auf einem Tisch, 2 × 5 min, 94 741 Splats, 40 bis 83 ms je Bild
 - [ ] Bauteile feiner setzen: Start bei 960 px gegen 1920 px an einem echten Objekt-Scan messen

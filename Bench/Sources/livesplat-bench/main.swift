@@ -360,6 +360,9 @@ do {
                 a.round = .init(seconds: 1e9, steps: options["round-steps"].flatMap(Int.init) ?? v * 4 / 5)
             } else if options["seconds"] != nil { a.first.seconds = p.seconds; a.round.seconds = p.seconds * 0.8 }
             if let v = options["auto-gain"].flatMap(Double.init) { a.minimumGain = v }
+            // 0 = compare every round only at its end
+            if let v = options["check"].flatMap(Double.init) { a.checkAt = v > 0 ? v : nil }
+            if let v = options["check-gain"].flatMap(Double.init) { a.checkGain = v }
             if let v = options["rounds"].flatMap(Int.init) { a.maxRounds = v }
             p.automatic = a
         }
@@ -410,7 +413,8 @@ do {
         let summary = options["continue"] == "1" ? try reconstructor.continueTraining(progress: recorded) : try reconstructor.run(progress: recorded)
         if let file = options["report"], let r = recorder?.finish(.finished(summary)) { try Data(r.text.utf8).write(to: URL(fileURLWithPath: file)) }
         print("")
-        for (i, r) in (summary.rounds ?? []).enumerated() { print(String(format: "Runde %d: %d Schritte, %.0f s, %.2f dB an den Fotos", i + 1, r.steps, r.seconds, r.photos)) }
+        for (i, r) in (summary.rounds ?? []).enumerated() { print(String(format: "Runde %d: %d Schritte, %.0f s, %.2f dB an den Fotos", i + 1, r.steps, r.seconds, r.photos)
+                + (r.check.map { String(format: ", unterwegs %.2f dB", $0) } ?? "") + (r.early == true ? ", vorzeitig beendet" : "")) }
         print("| Berechnung | Wert |\n| --- | ---: |")
         if let a = summary.pixelsBefore, let b = summary.pixelsAfter, let m = summary.maxShift {
             print(String(format: "| Bildabgleich | %.2f → %.2f px, Kamera bis %.1f cm verschoben (%.0f s) |", a, b, m * 100, summary.alignSeconds ?? 0))

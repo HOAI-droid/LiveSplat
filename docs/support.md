@@ -36,7 +36,7 @@ Jede Berechnung behält das vorige Modell. Der Uhr-Knopf im Viewer wechselt zwis
 
 ## Wie lange rechnen?
 
-„Automatisch“ rechnet in Runden, bis eine weitere kaum noch etwas bringt. Nach jeder Runde ist das Modell gespeichert, du kannst jederzeit aufhören. Der **Messbericht** (Menü des Scans) zeigt danach Zeit, Speicher und Wärme und lässt sich teilen.
+„Automatisch“ rechnet in Runden, bis eine weitere kaum noch etwas bringt. Merkt die App schon mitten in einer Runde, dass sie nichts bringt, bricht sie die Runde ab und behält das Modell davor. Nach jeder Runde ist das Modell gespeichert, du kannst jederzeit aufhören. Der **Messbericht** (Menü des Scans) zeigt danach Zeit, Speicher und Wärme und lässt sich teilen.
 
 ## Nachschärfen
 

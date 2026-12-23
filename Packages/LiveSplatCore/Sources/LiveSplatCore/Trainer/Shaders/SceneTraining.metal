@@ -529,6 +529,84 @@ kernel void scene_backward(device const float* records [[buffer(0)]],
     }
 }
 
+/// The same as scene_backward, but the pixels of a SIMD group, all of one
+/// tile, walk through the tile's splats together and add their sum once
+/// instead of up to 32 times (E86). SceneTrainer measures both on the device
+/// and takes this one only if it is faster and gives the same result.
+kernel void scene_backward_grouped(device const float* records [[buffer(0)]],
+                                   device const uint* splats [[buffer(1)]],
+                                   device const uint* ranges [[buffer(2)]],
+                                   constant SceneUniforms& u [[buffer(3)]],
+                                   device const float* finalT [[buffer(4)]],
+                                   device const uint* ends [[buffer(5)]],
+                                   device const float* dLdImage [[buffer(6)]],
+                                   device const half* depths [[buffer(7)]],
+                                   device atomic_float* screen [[buffer(8)]],
+                                   uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.sizes.x || gid.y >= u.sizes.y) return;
+    uint o = gid.y * u.sizes.x + gid.x;
+    float3 dC = float3(dLdImage[o * 3], dLdImage[o * 3 + 1], dLdImage[o * 3 + 2]);
+    float surface = 0.0f, dD = 0.0f, tolerance = 0.0f;
+    if (u.source.w > 0 && u.loss.y > 0.0f) {
+        uint x = min(gid.x * u.source.z / u.sizes.x, u.source.z - 1), y = min(gid.y * u.source.w / u.sizes.y, u.source.w - 1);
+        surface = float(depths[u.source.y + y * u.source.z + x]);
+        if (surface > 0.0f) {
+            dD = u.loss.y * u.gain.w / float(u.sizes.x * u.sizes.y);
+            tolerance = u.loss.z + u.loss.w * surface;
+        }
+    }
+    float2 pixel = float2(float(gid.x) + 0.5f, float(gid.y) + 0.5f);
+    float transmittance = finalT[o];
+    float3 behind = float3(0.0f);
+    float behindDepth = DEPTH_CAP * transmittance;
+    // The threads still here share the tile, so also `begin` and every k.
+    int begin = int(ranges[((gid.y / TILE) * u.tiles.x + gid.x / TILE) * 2]), end = int(ends[o]);
+    for (int k = simd_max(end) - 1; k >= begin; --k) {
+        uint index = splats[k];
+        device const float* r = records + index * REC;
+        float dx = pixel.x - r[0], dy = pixel.y - r[1];
+        float power = -0.5f * (r[4] * dx * dx + r[6] * dy * dy) - r[5] * dx * dy;
+        float gaussian = power > 0.0f || power < -5.55f ? 0.0f : exp(power);
+        float raw = r[7] * gaussian;
+        float alpha = min(0.99f, raw);
+        bool covered = k < end && alpha >= 1.0f / 255.0f;
+        if (!simd_any(covered)) continue;
+        float g[SCREEN];
+        for (uint j = 0; j < SCREEN; ++j) g[j] = 0.0f;
+        if (covered) {
+            transmittance /= (1.0f - alpha);
+            float weight = alpha * transmittance;
+            float3 color = float3(r[8], r[9], r[10]);
+            g[6] = dC.x * weight;
+            g[7] = dC.y * weight;
+            g[8] = dC.z * weight;
+            float dAlpha = dot(dC, color * transmittance - behind / (1.0f - alpha));
+            behind += color * weight;
+            if (dD > 0.0f) {
+                float offset = r[2] - surface, beyond = abs(offset) - tolerance;
+                float cost = clamp(beyond, 0.0f, DEPTH_CAP);
+                if (beyond > 0.0f && beyond < DEPTH_CAP) g[9] = (offset > 0.0f ? dD : -dD) * weight;
+                dAlpha += dD * (cost * transmittance - behindDepth / (1.0f - alpha));
+                behindDepth += cost * weight;
+            }
+            if (raw < 0.99f) {
+                float dPower = dAlpha * alpha;
+                g[0] = dPower * (r[4] * dx + r[5] * dy);
+                g[1] = dPower * (r[6] * dy + r[5] * dx);
+                g[2] = dPower * -0.5f * dx * dx;
+                g[3] = dPower * -dx * dy;
+                g[4] = dPower * -0.5f * dy * dy;
+                g[5] = dAlpha * gaussian;
+            }
+        }
+        bool writes = simd_is_first();
+        for (uint j = 0; j < SCREEN; ++j) {
+            float sum = simd_sum(g[j]);
+            if (writes) atomic_fetch_add_explicit(&screen[index * SCREEN + j], sum, memory_order_relaxed);
+        }
+    }
+}
+
 /// One Adam step on a value (bias correction by the splat's own step count).
 static void adam(device float* value, device float* m, device float* v, float g, float rate,
                  float c1, float c2, constant SceneUniforms& u) {

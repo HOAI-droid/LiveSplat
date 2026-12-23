@@ -359,6 +359,40 @@ Punkte aus den Trainingsfotos, bewertet auf den ruhigen, nie gesehenen. Feine Ka
 
 Die Schwelle von 0,6 dB beendet das Objekt nach Runde 3 und den Raum nach Runde 4. Die Runden der App dauern 4 min; ob sie dort gleich viele Schritte schaffen, zeigt der Messbericht.
 
+### Nutzlose Runden früh beenden (E88)
+
+`refine --auto 1 [--check 0.65] [--check-gain 0]`, `--check 0` schaltet es ab. Vier Runden ohne Abbruch, 23.12.2026, 320 px (Objekte 400 + je 320 Schritte, Räume 800 + je 640), Gewinn gegenüber der Runde davor an einer Stichprobe der Fotos:
+
+| Runde | | Objekt a | Objekt b | Raum 1 | Raum 2 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2 | unterwegs / am Ende | +1,49 / +2,01 | +2,05 / +1,27 | +1,49 / +1,73 | +1,93 / +2,13 |
+| 3 | unterwegs / am Ende | +0,92 / +1,02 | **−0,33 / +0,57** | +0,71 / +0,72 | +1,45 / +1,19 |
+| 4 | unterwegs / am Ende | **−1,09 / +0,31** | +1,20 / +0,50 | +0,95 / +0,69 | +0,53 / +1,10 |
+
+- Fett: Hier bricht die Regel ab (unterwegs unter 0 dB). Beide Runden hätten am Ende weniger als 0,6 dB gebracht, danach wäre ohnehin Schluss gewesen. Gespart werden je 70 % einer Runde, also 16 % (Objekt a) und 22 % (Objekt b) aller Schritte.
+- Der Zwischenwert streut stark, weil kurz davor schwebende Splats entfernt werden. Mit 0,6 dB als Grenze wäre in Raum 2 die vierte Runde weggefallen (+1,10 dB).
+
+### Schneller rechnen: was nichts gebracht hat (E87)
+
+Drei Ideen, gebaut und am 23.12.2026 gegen den bisherigen Trainer gemessen, bei **gleicher Rechenzeit** auf einem Kern je Lauf, vier Läufe gleichzeitig. Zwei Objekte (Ausschnitte aus ARKitScenes, jedes 5. Bild nie im Training), Werte an nie gesehenen Bildern: PSNR, feine Kanten.
+
+| Variante | Objekt a, 110 s, 480 px | Objekt b, 110 s, 480 px | Objekt a, 600 s, 320 px | Objekt b, 600 s, 320 px |
+| --- | ---: | ---: | ---: | ---: |
+| **bisher** (ganzes Bild, SSIM mit Gauß-Fenster) | 31,81 dB, 34 % | 29,82 dB, 50 % | **33,71 dB, 56 %** | **30,07 dB, 62 %** |
+| SSIM in Blöcken von 4 × 4 px | 31,69 dB, 33 % | 29,65 dB, 51 % | | |
+| dazu nur ein Drittel des Bildes je Schritt, nach Fehler gewählt (Idee aus TurboGS) | 32,06 dB, 34 % | 29,51 dB, 50 % | 33,12 dB, 51 % | 29,89 dB, 62 % |
+| Blöcke, Viertel- und halbe Auflösung bis 15 und 50 % des Laufs | 31,94 dB, 33 % | 29,02 dB, 45 % | | |
+| alles zusammen | 32,13 dB, 33 % | 29,20 dB, 45 % | | |
+
+- Zum Vergleich die doppelte Zeit mit dem bisherigen Trainer: Objekt b 30,63 dB, 57 % nach 220 s. Keine der Varianten kommt mit der halben Zeit in die Nähe.
+- Teilbilder schaffen etwa 1,5- bis 2-mal so viele Schritte, aber jeder Schritt lernt weniger, und es entstehen mehr Splats (234 000 statt 136 000 bei Objekt a). Nur im kurzen Lauf an Objekt a lagen sie vorn.
+- TurboGS kommt auf seine Zeiten zusätzlich mit einem anderen Optimierer (Levenberg-Marquardt) und einer Desktop-Karte; das ist hier nicht nachgebaut.
+- Räume sind nicht gemessen. Wiederholte Läufe schwanken um etwa 0,1 bis 0,2 dB.
+
+### Rückwärtsrechnung in Gruppen (E86)
+
+`scene_backward_grouped` liefert dieselben Gradienten wie `scene_backward`, schreibt aber je Gruppe von bis zu 32 Bildpunkten einmal statt einzeln. Unter Linux mit nachgebildeten Gruppen von 1, 16 und 32 Bildpunkten geprüft (`groupedBackwardIsTheSame`). **Wie viel schneller das ist, zeigt erst eine echte GPU:** Der Trainer misst beide beim ersten Schritt, nimmt den schnelleren und lässt den neuen weg, wenn sich die Ergebnisse unterscheiden. Die Zeiten stehen im Messbericht („Rechenkern“) und bei `refine --report`.
+
 ### Toleranz der Maße (E82)
 
 ```bash

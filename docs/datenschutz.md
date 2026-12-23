@@ -35,7 +35,7 @@ Daten verlassen das Gerät nur, wenn du sie selbst über das Teilen-Menü von iO
 
 ## Kamera
 
-Die App fragt beim ersten Scan nach dem Zugriff auf die Kamera. Ohne Kamera ist kein Scan möglich. Du kannst den Zugriff jederzeit in den iOS-Einstellungen unter „Datenschutz & Sicherheit › Kamera“ widerrufen.
+Die App fragt beim ersten Scan nach dem Zugriff auf die Kamera. Ohne Kamera ist kein Scan möglich. Auch die Ansicht eines Modells im eigenen Zimmer nutzt die Kamera; dabei wird nichts gespeichert. Du kannst den Zugriff jederzeit in den iOS-Einstellungen unter „Datenschutz & Sicherheit › Kamera“ widerrufen.
 
 ## Speicherdauer und Löschen
 
@@ -62,7 +62,7 @@ LiveSplat is a free, non-commercial iPhone app that captures rooms and objects w
 - **Data processed:** camera images, LiDAR depth, camera poses, the resulting scans and models, your measurements, saved views, exports and app settings. They live in the app's Documents folder, visible in the Files app.
 - **Not done:** no network connections, no account, no ads, no analytics or tracking, no third-party SDKs, no sharing with third parties.
 - **Sharing:** data leaves the device only when you share it yourself through the iOS share sheet. The service you choose is then responsible for it.
-- **Camera:** required for scanning; you can revoke access in iOS Settings at any time.
+- **Camera:** required for scanning and for viewing a model in your room (nothing is stored then); you can revoke access in iOS Settings at any time.
 - **Deletion:** scans stay until you delete them; deleting the app removes all of its data.
 - **Crash reports:** if you agreed to share analytics with app developers, Apple provides anonymous crash reports that contain no scans or images.
 - **Contact:** see the address above.

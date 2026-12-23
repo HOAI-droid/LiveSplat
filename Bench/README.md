@@ -346,7 +346,80 @@ Punkte aus den Trainingsfotos, bewertet auf den ruhigen, nie gesehenen. Feine Ka
 - War das Testfoto mehr als doppelt so nah wie die Trainingsfotos, fallen die feinen Kanten in den Räumen auf 15 und 7 % (sonst 23 bis 32 und 8 bis 14 %). In den Objekt-Szenen zeigt sich das nicht so klar.
 - Kosten unter Linux, Punkte packen eingeschlossen: im Raum 4,5 bis 6 ms je Foto, höchstens 28 ms.
 
-### Scan-Qualität im Viewer (E72)
+### Automatisch aufhören (E81)
+
+`refine --auto 1` rechnet Runden wie die App (`--round-steps`, `--auto-gain`, `--rounds`), `--report <datei>` schreibt den Messbericht (E80). Gewinn je Runde, Bilder zum Vergleich nie im Training (Raum 320 px, 1500 + je 1200 Schritte; Objekt 480 px, 1000 + je 800):
+
+| Runde | Objekt: Fotos | Objekt: nie gesehen | Raum: Fotos | Raum: nie gesehen |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | | 31,18 dB, 41 % | | 27,34 dB, 28 % |
+| 2 | +5,98 | 35,33 dB, 48 % | +1,70 | 28,20 dB, 34 % |
+| 3 | +0,56 | 35,35 dB, 49 % | +0,74 | 28,52 dB, 35 % |
+| 4 | +0,53 | 35,27 dB, 49 % | +0,54 | 28,69 dB, 36 % |
+
+Die Schwelle von 0,6 dB beendet das Objekt nach Runde 3 und den Raum nach Runde 4. Die Runden der App dauern 4 min; ob sie dort gleich viele Schritte schaffen, zeigt der Messbericht.
+
+### Toleranz der Maße (E82)
+
+```bash
+swift run -c release livesplat-bench tolerance --dataset <scan> --file <splats> --laser <ordner mit Tiefenbildern in mm> [--every 8] [--taps 40]
+```
+
+Zufällige Tipps in den Fotos, dieselben Pixel im Laserscan (ARKitScenes, `highres_depth`), Abstände aller Paare auf Flächen eines Fotos:
+
+| Länge | Fehler 68 % | 95 % |
+| --- | ---: | ---: |
+| 5 bis 20 cm | 7 mm | 21 mm |
+| 20 bis 50 cm | 12 mm | 30 mm |
+| 0,5 bis 1 m | 16 mm | 40 mm |
+| 1 bis 2 m | 23 mm | 52 mm |
+| 2 bis 4 m | 35 mm | 86 mm |
+
+- Das LiDAR selbst misst 1,27 und 1,07 % zu kurz, das Modell übernimmt das (0,7 bis 1,1 % zu kurz ab 50 cm). Ein langes Kontrollmaß gleicht es aus.
+- Fehler wächst mit der Streuung der Splats entlang des Blicks (Strecken von 5 bis 20 cm, 68 %: bis 3 mm Streuung 5 mm Fehler, über 30 mm 25 mm).
+- Mit der Formel aus E82 liegen je Szene 93, 87, 81 und 92 % in der Toleranz, mit Kontrollmaß 91, 84, 81 und 90 %. Nicht enthalten ist der Fehler durch einen danebengetippten Punkt; er wird aus dem Maßstab der Ansicht dazugerechnet.
+
+### Weiter scannen (E84)
+
+```bash
+swift run -c release livesplat-bench place --dataset <scan> --add <zweite Aufnahme> [--every 8] [--turn <Grad>]
+swift run -c release livesplat-bench extend --dataset <Kopie des Scans, wird ergänzt> --add <zweite Aufnahme>
+```
+
+Ort wiederfinden, zweite Aufnahme mit verdrehtem und verschobenem Ursprung (`--turn`):
+
+| Aufnahme | Drehung | gefunden | Abweichung zum ersten Treffer |
+| --- | ---: | ---: | ---: |
+| 45260925, anderes Sonnenlicht | 0°, 77°, 200° | 15, 14, 14 von 17 Bildern | bis 7,8 cm, meist unter 3 cm |
+| 45260928 | 0°, 77°, 200° | je 5 von 7 | bis 7,8 cm |
+| 41069025 gegen 41069021 und 45260920, andere Räume | 0° | 0 von 18 | |
+
+0,3 bis 0,5 s je Bild unter Linux (4 Kerne), alte Fotos lernen 1 bis 4 s.
+
+Scan 45260920 mit den ersten 60 % der Bilder, danach ergänzt, 1500 Schritte bei 320 px:
+
+| Fortsetzung | Bilder | Restfehler der Posen | nie gesehen | feine Kanten |
+| --- | ---: | ---: | ---: | ---: |
+| in einem Zug | 211 | 0,44 px | 27,28 dB | 29 % |
+| **die letzten 40 % mit fremdem Ursprung** | 187 | 0,43 px | 27,96 dB | 30 % |
+| Aufnahme mit anderem Sonnenlicht | 214 | 0,45 px | 26,16 dB | 26 % |
+
+Die Testbilder der drei Zeilen sind nicht dieselben, der Unterschied zwischen den ersten beiden besagt nur, dass nichts verloren geht.
+
+### Scan-Qualität im Viewer (E72, geändert mit E85)
+
+Seit E85 zählt die Abweichung im Verhältnis zum Kontrast des Fotos (alt: `--structure 1000`). `--soften 2` macht die Splats doppelt so groß, also absichtlich unscharf. Farbstufen und Anteile mit 12 verglichenen Fotos:
+
+| Modell | gut | mittel | schwach | kaum fotografiert |
+| --- | ---: | ---: | ---: | ---: |
+| Objekt a | 71 % | 2 % | 0 % | 26 % |
+| Objekt a, unscharf | 36 % | 18 % | 20 % | 26 % |
+| Objekt b | 82 % | 4 % | 0 % | 13 % |
+| Objekt b, unscharf | 26 % | 26 % | 36 % | 13 % |
+| Raum 45260920 | 45 % | 6 % | 1 % | 48 % |
+| Raum 41069021 | 38 % | 5 % | 4 % | 53 % |
+
+Rangkorrelation mit nie gesehenen Fotos jetzt 0,79 und 0,75 (Objekte), 0,64 und 0,64 (Räume). Die Zahlen darunter gelten für die frühere Fassung.
 
 ```bash
 swift run -c release livesplat-bench quality --dataset ~/Downloads/<scan> --file <splats> --preview qualitaet.png

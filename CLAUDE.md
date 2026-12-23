@@ -8,8 +8,9 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 - Vorher fertig und weiter gültig: Aufnahme (ARKit, Keyframes, Ebenen, Nerfstudio-Export), Dateiformate (.ply, .spz v2–v4, glTF), Metal-Renderer, Export mit Ausrichtung, Messen, Schnittbox, Ansichten, Scan-Hinweise, Store-Texte. Seit 22.12.2026 auch Nachschärfen (E66), Personen ausblenden (E67), COLMAP-Export (E68), verwackelte Fotos schwächer und schwebende Splats entfernen (E69).
 - 22.12.2026: **Der Umbau läuft auf dem iPhone 16 Pro** (Xcode-Bau ohne Fehler, erster Raum mit 976 226 Splats). Danach Viewer beschleunigt (E70), Start-Splats feiner (E71), Ansichten Scan-Qualität, Foto-Vergleich und Overdraw (E72), Laufen in Räumen (E73), Zuschneiden mit Vorschlag und Grundformen (E74). Erster Objekt-Scan mit dem alten Stand: 94 741 Splats.
 - 22.12.2026, auf dem iPhone 16 Pro bestätigt: Viewer 10 bis 15 ms je Bild (E70, vorher 50 bis 82), Scan-Qualität, Foto-Vergleich und Laufen laufen. Danach gebaut, noch nicht auf dem Gerät: Export als texturiertes 3D-Netz (E75) mit geglätteten großen Flächen (E76) und die untere Viewer-Leiste, die in Räumen zu breit war.
-- 23.12.2026: Objekte schärfer (E77: feinere Start-Splats, feineres Teilen, Training auf dem Bildausschnitt) und Scan-Punkte halb so groß in Orange, Gelb und Grün (E78). Unter Linux gemessen, noch nicht auf dem Gerät.
-- **Offen:** E77 und E78 auf dem iPhone, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
+- 23.12.2026: Objekte schärfer (E77: feinere Start-Splats, feineres Teilen, Training auf dem Bildausschnitt) und Scan-Punkte halb so groß in Orange, Gelb und Grün (E78). **E77 auf dem iPhone 16 Pro bestätigt:** Adventskranz in 15 min mit rund 250 000 statt 94 741 Splats, 9 bis 15 ms je Bild, sehr nah am Foto.
+- 23.12.2026, unter Linux gemessen, noch nicht auf dem Gerät: Versionen (E79), Messbericht (E80), Automatik (E81), Maße mit Toleranz (E82), Modell im Raum ansehen (E83), Weiter scannen (E84), Scan-Qualität berichtigt (E85).
+- **Offen:** E78 bis E85 auf dem iPhone, Toleranz mit Lineal prüfen, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -66,10 +67,17 @@ cd Bench && swift run -c release livesplat-bench refine --dataset <scan> [--seco
 #   Objekte (E77): [--place-width 1920] [--place-detail <mm>] [--crop 0] [--object x0,y0,z0,x1,y1,z1], bewertet nur dort mit --box
 # fertiges Modell weiter trainieren (Nachschärfen, E66)
 cd Bench && swift run -c release livesplat-bench refine --dataset <scan> --continue 1 --seconds 300
+# Runden wie „Automatisch“ (E81), mit Messbericht (E80)
+cd Bench && swift run -c release livesplat-bench refine --dataset <scan> --auto 1 --report bericht.txt
+# Toleranz der Maße gegen einen Laserscan (E82)
+cd Bench && swift run -c release livesplat-bench tolerance --dataset <scan> --file <splats> --laser <ordner>
+# Weiter scannen (E84): alten Ort finden; zweite Aufnahme anhängen (verändert den Scan, nur mit Kopie)
+cd Bench && swift run -c release livesplat-bench place --dataset <scan> --add <zweite Aufnahme> [--every 8] [--turn 77]
+cd Bench && swift run -c release livesplat-bench extend --dataset <Kopie> --add <zweite Aufnahme>
 # fertiges Modell bewerten: dB, ruhige Hälfte, feine Kanten, Schleier; oder mit --preview <png> zeichnen
 cd Bench && swift run -c release livesplat-bench score --dataset <scan> --file <splats> [--eval-width 960]
 cd Bench && swift run -c release livesplat-bench inspect --dataset <scan>
-# Scan-Qualität wie im Viewer (E72) und Vorschlag zum Freistellen (E74)
+# Scan-Qualität wie im Viewer (E72, E85; --soften 2 zur Probe unscharf) und Vorschlag zum Freistellen (E74)
 cd Bench && swift run -c release livesplat-bench quality --dataset <scan> --file <splats> [--preview <png>]
 # sagen die Farben der Scan-Punkte (E78) die Qualität voraus?
 cd Bench && swift run -c release livesplat-bench coverage --dataset <scan> --file <splats>
@@ -100,15 +108,15 @@ Packages/
   LiveSplatCore/     Swift-Paket für iOS und macOS
     Capture/         ARKit, Keyframes, Belichtung, Abdeckung, Datensatz
     Masking/         Personen in den Fotos finden und ausblenden (Vision, E67)
-    Alignment/       Kameraposen aus Bildmerkmalen und LiDAR (Bündelausgleich)
+    Alignment/       Kameraposen aus Bildmerkmalen und LiDAR (Bündelausgleich), alten Ort wiederfinden (E84)
     Depth/           Tiefe verdichten (GPU-Filter, Core ML)
-    SplatModel/      Datenstrukturen, kompakte Formate, Chunks, Schnitte und Objekt-Vorschlag
+    SplatModel/      Datenstrukturen, kompakte Formate, Chunks, Schnitte, Objekt-Vorschlag, Versionen (E79)
     Trainer/         SceneTrainer mit Metal-Kernels, Verdichtung, Ablauf (ScanReconstructor), CPU-Referenz
-    Renderer/        Sortierung, Rasterizer, MetalFX, Kamera, Ansichten (Scan-Qualität, Overdraw)
+    Renderer/        Sortierung, Rasterizer, MetalFX, Kamera, Ansichten (Scan-Qualität, Overdraw), Maße, Aufstellen im Raum (E83)
     Mesh/            Splats und LiDAR zu Dreiecksnetz, Textur aus den Fotos (E75)
     Export/          ply, spz, glTF KHR, Netze (GLB, USDZ, OBJ, STL), Nerfstudio, COLMAP
     Models/          Modell-Registry mit Lizenzfeld (model-registry.json)
-    Diagnostics/     Speicher- und Zeitmessung, gemeinsam für App und Bench
+    Diagnostics/     Speicher- und Zeitmessung, Messbericht (E80), gemeinsam für App und Bench
     Legal/           Daten der Lizenzseite (third-party-notices.json)
 Bench/               Swift-Paket mit livesplat-bench, Messprotokoll in Bench/README.md (Daten nicht im Git)
 Research/            Paper-Entwurf, Abbildungen, Ergebnistabellen

@@ -18,7 +18,7 @@ usage:
   livesplat-bench chunks [--size 1]
   livesplat-bench pick [--picks 200] [--padding <n>]
   livesplat-bench score --dataset <scan-dir> --file <splats> [--holdout 8] [--preview <png> [--views 3,40]]
-  livesplat-bench quality --dataset <scan-dir> --file <splats> [--holdout 8] [--preview <png>]
+  livesplat-bench quality --dataset <scan-dir> --file <splats> [--holdout 8] [--photos 48] [--structure 0.04] [--soften 2] [--preview <png>]
   livesplat-bench coverage --dataset <scan-dir> --file <splats> [--detail <mm>] [--cell <mm>] [--holdout 8]
   livesplat-bench cutout --dataset <scan-dir> --file <splats> [--around x,y,z,r [--arc 220] [--up z]] [--preview <png>]
   livesplat-bench mesh --dataset <scan-dir> --file <splats> [--out <dir>] [--box x0,y0,z0,x1,y1,z1] [--voxel <mm>] [--triangles 400000]
@@ -31,7 +31,7 @@ usage:
                          [--holdout 8] [--eval-width 480] [--preview <file.png>] [--view <n>]
                          [--detail-limit 1] [--set name=value,...]
                          [--place-width <px>] [--place-detail <mm>] [--crop 0] [--object x0,y0,z0,x1,y1,z1] [--box ...]
-                         [--continue 1 [--continue-from 0.5]] [--auto 1 [--auto-gain 0.3] [--rounds 6]] [--report <file.txt>] [--versions 1]
+                         [--continue 1 [--continue-from 0.5]] [--auto 1 [--auto-gain 0.6] [--rounds 6]] [--report <file.txt>] [--versions 1]
   livesplat-bench export [--file <splats.ply|.spz|.glb>] [--splats <n>] [--budget <n>] [--out <dir>]
 
 eval      one method on one dataset
@@ -274,7 +274,7 @@ do {
             let t = clock.now
             var image = try source.placeFrame(frames[i])
             image.cameraToWorld = start * image.cameraToWorld
-            let e = try finder.locate(image)
+            let e = finder.locate(image)
             let took = t.duration(to: clock.now)
             guard let e else { print("Bild \(i): nichts, \(took)"); continue }
             found += 1

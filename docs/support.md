@@ -20,6 +20,24 @@ LiveSplat erzeugt aus einem LiDAR-Scan mit dem iPhone fotorealistische 3D-Modell
 - Am Ende wieder am Anfang ankommen.
 - Nach dem Scan die App geöffnet lassen, bis das Modell berechnet ist. „Hoch (15 min)“ wird schärfer. Im Hintergrund pausiert die Berechnung.
 
+## Weiter scannen
+
+Fehlt etwas oder ist eine Stelle weich, lässt sich der Scan später ergänzen: im Viewer über den Zauberstab „Weiter scannen“, oder den Scan in der Liste gedrückt halten.
+
+1. Zeig langsam eine Stelle, die schon im Scan ist. Die App zeigt ein Foto davon.
+2. Sobald sie den Ort erkennt, geht die Aufnahme von selbst weiter. Die farbigen Punkte zeigen, was schon gut erfasst ist.
+3. Nur die schwachen Stellen aufnehmen, dann beenden. Das Modell wird mit allen Fotos neu berechnet.
+
+Am besten bei ähnlichem Licht. Ein Gegenstand, der inzwischen anders steht, wird unscharf. Maße, Schnitte und Ansichten bleiben erhalten.
+
+## Versionen
+
+Jede Berechnung behält das vorige Modell. Der Uhr-Knopf im Viewer wechselt zwischen beiden aus demselben Blickwinkel. Gefällt das ältere besser, „Diese verwenden“ tippen. Ältere Versionen löscht das Menü des Scans.
+
+## Wie lange rechnen?
+
+„Automatisch“ rechnet in Runden, bis eine weitere kaum noch etwas bringt. Nach jeder Runde ist das Modell gespeichert, du kannst jederzeit aufhören. Der **Messbericht** (Menü des Scans) zeigt danach Zeit, Speicher und Wärme und lässt sich teilen.
+
 ## Nachschärfen
 
 Ist das Modell noch zu weich, rechnet „Nachschärfen“ am fertigen Modell weiter (+2, +5 oder +15 min): im Viewer über den Zauberstab oben, oder den Scan in der Liste gedrückt halten. Das geht mehrmals, der Gewinn wird jedes Mal kleiner. Das bisherige Modell wird nur ersetzt, wenn das neue die Fotos besser trifft. Maße und gespeicherte Ansichten bleiben. Verwackelte Fotos und Stellen, die nicht aufgenommen wurden, verbessert es nicht.
@@ -43,9 +61,11 @@ Räume öffnen von innen, Bauteile von außen. Doppeltippen führt zurück zum S
 
 Der runde Knopf rechts über der Leiste schaltet die Darstellung um:
 
-- **Scan-Qualität:** Grün passt gut zu den Fotos, Rot weicht ab, Violett wurde kaum fotografiert. Rot wird oft durch Nachschärfen besser, Violett nur durch einen neuen Scan, der dort länger hinsieht.
+- **Scan-Qualität:** Grün passt gut zu den Fotos, Rot ist weich oder falsch, Violett wurde kaum fotografiert. Rot wird durch Nachschärfen oder nähere, ruhigere Fotos besser, Violett nur durch „Weiter scannen“. Bei Objekten ist Violett meist die Umgebung.
 - **Foto-Vergleich:** links das Foto, rechts das Modell vom selben Ort. Ziehen verschiebt die Grenze.
 - **Overdraw:** wie viele Schichten je Pixel gezeichnet werden. Rot kostet am meisten Zeit.
+
+**In echter Größe im Zimmer:** Der Würfel-Knopf rechts öffnet die Kamera. Auf Boden oder Tisch tippen, dort steht das Modell. Ein Finger verschiebt, zwei drehen. Echte Gegenstände davor verdecken es nicht.
 
 ## Zuschneiden
 
@@ -58,7 +78,7 @@ Der runde Knopf rechts über der Leiste schaltet die Darstellung um:
 
 ## Messen
 
-Im Viewer das Lineal wählen und zwei Punkte antippen. Für genaue Werte einmal ein bekanntes Maß messen (zum Beispiel eine Türbreite) und als Kontrollmaß eintragen.
+Im Viewer das Lineal wählen und zwei Punkte antippen. Hinter jedem Maß steht die Toleranz, zum Beispiel „82 cm ± 2“: In etwa neun von zehn Fällen liegt das wahre Maß darin. Näher heranzoomen macht sie kleiner. Für genauere Werte einmal ein bekanntes, möglichst langes Maß messen (Türhöhe, Wandlänge) und als Kontrollmaß eintragen. Kleine Dinge taugen dafür nicht.
 
 ## Exportieren
 

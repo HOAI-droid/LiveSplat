@@ -26,18 +26,20 @@ LiveSplat macht aus deinem iPhone einen 3D-Scanner für Räume und Gegenstände.
 SCANNEN
 • Farbige Punkte zeigen, welche Stellen schon gut erfasst sind
 • Hinweise, wenn du zu schnell bist oder das Licht nicht reicht
+• Später weiter scannen: fehlende Stellen einfach nachnehmen
 
 BERECHNEN
-• Startet nach dem Scan von selbst, mit Vorschau; Dauer wählbar
+• Startet nach dem Scan von selbst und hört auf, wenn mehr Zeit nichts mehr bringt
 • Kamerapositionen werden aus den Bildern genau bestimmt, Belichtung wird ausgeglichen
 • Personen, die durchs Bild laufen, werden ausgeblendet
-• Fertige Modelle lassen sich mit mehr Zeit nachschärfen
+• Fertige Modelle nachschärfen, alte und neue Version vergleichen
 
 MESSEN
-• Strecken durch Antippen messen, in Metern
+• Strecken durch Antippen messen, mit Angabe der Toleranz
 • Kontrollmaß eintragen, z. B. eine Türbreite, für noch genauere Werte
 
 ANSEHEN UND ZUSCHNEIDEN
+• Das Modell in echter Größe ins eigene Zimmer stellen
 • Im Raum stehen, umsehen und hindurchgehen, oder das Modell von außen drehen
 • Laufen mit dem Daumen oder per Tipp auf den Boden
 • Objekte mit einem Tipp freistellen, oder mit Kreis, Rechteck, Quader und Zylinder zuschneiden

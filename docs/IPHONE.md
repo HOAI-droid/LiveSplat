@@ -59,7 +59,7 @@ open LiveSplat.xcodeproj
 3. Scan beenden. Die Berechnung startet von selbst. App offen lassen, das iPhone wird warm.
 4. Ist das Ergebnis brauchbar, denselben Ablauf mit einem ganzen Raum und **Hoch (15 min)** wiederholen.
 
-Für die Auswertung notieren: Zahl der Keyframes und Splats, Meldungen, Dauer. Der Scan liegt in der Dateien-App unter „Auf meinem iPhone › LiveSplat › Scans“.
+Für die Auswertung: den Scan gedrückt halten, „Messbericht“, teilen. Der Scan liegt in der Dateien-App unter „Auf meinem iPhone › LiveSplat › Scans“.
 
 ## Wenn etwas nicht klappt
 

@@ -286,7 +286,7 @@ public final class ScanReconstructor: @unchecked Sendable {
         let known = ScanDatasetReader.imagesWithPeople(root: scan)
         guard parameters.hidePeople else {
             // After more photos were added nobody knows the number, but the old masks are still listed.
-            if try known != nil || ScanDatasetReader.frames(root: scan).contains { $0.maskPath != nil } { try ScanDatasetReader.writeMasks(root: scan, nil) }
+            if try known != nil || ScanDatasetReader.frames(root: scan).contains(where: { $0.maskPath != nil }) { try ScanDatasetReader.writeMasks(root: scan, nil) }
             return (nil, nil)
         }
         guard known == nil, let detector = parameters.personDetector else { return (known, nil) }

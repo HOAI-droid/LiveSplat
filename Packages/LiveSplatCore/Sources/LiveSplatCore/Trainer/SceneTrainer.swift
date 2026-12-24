@@ -327,6 +327,15 @@ public final class SceneTrainer {
         return c
     }
 
+    /// Current splats, packed for the viewer (E89).
+    public func prepared(shDegree degree: Int? = nil) -> PreparedSplats {
+        PreparedSplats(interleaved: params.contents().assumingMemoryBound(to: Float.self), stride: stride, count: count,
+                       shDegree: min(shDegree, degree ?? shDegree))
+    }
+
+    /// Highest SH degree of the splats.
+    public var degree: Int { shDegree }
+
     /// Width of the whole photos (cutouts are narrower).
     public var photoWidth: Int { parameters.photoWidth ?? cameras[0].intrinsics.width }
 

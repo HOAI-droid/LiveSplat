@@ -12,6 +12,22 @@ struct SplatSource: Identifiable, Hashable {
     var title: String
     /// Files picked in the Files app need security-scoped access.
     var securityScoped = false
+    /// Goes on from where someone looked while the model was computed (E89).
+    var start: ViewerStart?
+}
+
+struct ViewerStart: Hashable {
+    var orbit: OrbitCamera
+    var inside: Bool
+}
+
+/// Whether the splats fall into their places when a model opens (E90).
+enum FallingSplats {
+    static let storageKey = "viewer.fall"
+    /// Not for people who asked the system for less motion.
+    @MainActor static var isOn: Bool {
+        (UserDefaults.standard.object(forKey: storageKey) as? Bool ?? true) && !UIAccessibility.isReduceMotionEnabled
+    }
 }
 
 /// What the viewer shows (E72).
@@ -92,6 +108,10 @@ struct SplatViewerView: View {
     @State private var walk = SIMD2<Float>.zero
     @State private var destination: SIMD3<Float>?
     @AppStorage("viewer.walkHintSeen") private var walkHintSeen = false
+
+    // Opening (E90)
+    @State private var falling = false
+    @AppStorage(FallingSplats.storageKey) private var fallsOnOpening = true
 
     // Cutting (E74)
     /// Shape being adjusted: what it would remove is shown in red.
@@ -266,7 +286,7 @@ struct SplatViewerView: View {
     private func scene(_ renderer: MetalSplatRenderer) -> some View {
         GeometryReader { geometry in
             MetalSplatView(renderer: renderer, orbit: $orbit, version: renderVersion, upscale: upscale, inside: inside,
-                           walk: walk, destination: $destination,
+                           walk: walk, destination: $destination, falling: $falling,
                            onTap: { tapped(at: $0, size: geometry.size) }, onDoubleTap: resetView)
                 .overlay {
                     if measuring || !measurements.segments.isEmpty {
@@ -337,23 +357,24 @@ struct SplatViewerView: View {
     private func load() async {
         let source = self.source
         do {
-            let (loaded, prepared, start, photos, kind) = try await Task.detached(priority: .userInitiated) {
+            let old = notes
+            let (loaded, rest, prepared, starts, photos, kind, notes) = try await Task.detached(priority: .userInitiated) {
                 let scoped = source.securityScoped && source.url.startAccessingSecurityScopedResource()
                 defer { if scoped { source.url.stopAccessingSecurityScopedResource() } }
                 let cloud = try SplatFile.load(contentsOf: source.url)
                 let root = source.url.deletingLastPathComponent()
-                var start: OrbitCamera?
                 let kind = source.securityScoped ? nil : ScanDatasetReader.mode(root: root)
                 let photos = source.securityScoped ? [] : (try? ScanDatasetReader.frames(root: root)) ?? []
-                if let kind, kind != .component {
-                    start = OrbitCamera.start(in: cloud, cameras: photos.map(\.cameraToWorld))
-                }
-                return (cloud, PreparedSplats(cloud), start, photos, kind)
+                let starts = OrbitCamera.starts(in: cloud, mode: kind, cameras: photos.map(\.cameraToWorld))
+                // Cut right away: nothing falls that is gone a moment later.
+                let notes = source.securityScoped ? old : ViewerNotes.load(for: source.url)
+                let rest = notes.clip == nil && notes.cuts.isEmpty ? cloud : cloud.clipped(to: notes.clip, cuts: notes.cuts)
+                return (cloud, rest, PreparedSplats(rest), starts, photos, kind, notes)
             }.value
             let renderer = try MetalSplatRenderer()
             try renderer.load(prepared)
             self.renderer = renderer
-            uploaded = Contents()
+            uploaded = Contents(clip: notes.clip, cuts: notes.cuts)
             frames = photos
             scanMode = kind
             mode = .model
@@ -362,18 +383,25 @@ struct SplatViewerView: View {
             comparison = nil
             versions = source.securityScoped ? [] : ModelVersions.list(source.url.deletingLastPathComponent())
             let again = cloud != nil // another version took the place: same camera
-            insideStart = start
-            outsideStart = OrbitCamera.framing(loaded)
+            insideStart = starts.inside
+            outsideStart = starts.outside
             if !again {
-                inside = start != nil
+                inside = starts.inside != nil
                 resetView()
+                if let start = source.start {
+                    // Seen a moment ago: no jump and no second entrance.
+                    inside = start.inside && starts.inside != nil
+                    orbit = start.orbit
+                } else {
+                    falling = FallingSplats.isOn
+                }
             }
             self.cloud = loaded
-            self.shown = loaded
+            self.shown = rest
             self.sceneBox = ClipBox.around(loaded)
             if !source.securityScoped {
                 measurements = MeasurementSet.load(for: source.url)
-                notes = ViewerNotes.load(for: source.url)
+                self.notes = notes
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -1078,6 +1106,7 @@ extension SplatViewerView {
             Section("Darstellung") {
                 // R4, off by default until measured on the device.
                 Toggle("Hochskalieren (MetalFX)", systemImage: "arrow.up.left.and.arrow.down.right", isOn: $upscale)
+                Toggle("Splats fallen beim Öffnen", systemImage: "cloud.rain", isOn: $fallsOnOpening)
             }
         } label: {
             Label("Ansichten", systemImage: "bookmark")
@@ -1137,6 +1166,8 @@ struct MetalSplatView: UIViewRepresentable {
     /// Joystick (-1...1 per axis, y forward) and the place a tap leads to (E73).
     var walk = SIMD2<Float>.zero
     @Binding var destination: SIMD3<Float>?
+    /// Lets the splats fall into their places (E90); false again once they lie there.
+    var falling: Binding<Bool> = .constant(false)
     var onTap: (CGPoint) -> Void = { _ in }
     var onDoubleTap: () -> Void = {}
 
@@ -1162,6 +1193,8 @@ struct MetalSplatView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         if walk != .zero || destination != nil { coordinator.startWalking(view) }
+        // Left in the middle of the fall (other view, other version): all in place.
+        if falling.wrappedValue { coordinator.startFalling(view) } else { renderer.entranceTime = nil }
         guard coordinator.orbit != orbit || coordinator.version != version || coordinator.upscale != upscale else { return }
         if coordinator.orbit != orbit { coordinator.moved(view) }
         coordinator.orbit = orbit
@@ -1185,6 +1218,9 @@ struct MetalSplatView: UIViewRepresentable {
         private var settle: Task<Void, Never>?
         /// Time of the last step while walking, nil when standing.
         private var lastStep: CFTimeInterval?
+        private var falls = false
+        /// Time of the first picture of the fall.
+        private var fallBegan: CFTimeInterval?
 
         init(_ parent: MetalSplatView) {
             self.parent = parent
@@ -1270,9 +1306,47 @@ struct MetalSplatView: UIViewRepresentable {
         func startWalking(_ view: MTKView) {
             guard lastStep == nil else { return }
             lastStep = CACurrentMediaTime()
+            run(view)
+        }
+
+        /// The clock starts with the first picture, not while the view is still being set up.
+        func startFalling(_ view: MTKView) {
+            guard !falls else { return }
+            falls = true
+            fallBegan = nil
+            renderer.entranceTime = 0
+            run(view)
+        }
+
+        private func run(_ view: MTKView) {
             view.preferredFramesPerSecond = 60
             view.enableSetNeedsDisplay = false
             view.isPaused = false
+        }
+
+        /// Back to drawing only when something changes.
+        private func rest(_ view: MTKView) {
+            guard lastStep == nil, !falls else { return }
+            view.isPaused = true
+            view.enableSetNeedsDisplay = true
+            view.preferredFramesPerSecond = 120
+            moved(view) // sharp once more
+        }
+
+        private func fall(_ view: MTKView) {
+            guard falls else { return }
+            let now = CACurrentMediaTime(), began = fallBegan ?? now
+            fallBegan = began
+            let time = Float(now - began)
+            if time < SplatEntrance.duration {
+                renderer.entranceTime = time
+                moved(view)
+            } else {
+                renderer.entranceTime = nil
+                falls = false
+                parent.falling.wrappedValue = false
+                rest(view)
+            }
         }
 
         private func step(_ view: MTKView) {
@@ -1287,10 +1361,7 @@ struct MetalSplatView: UIViewRepresentable {
                 if camera.glide(to: place, seconds: seconds) { parent.destination = nil }
             } else {
                 lastStep = nil
-                view.isPaused = true
-                view.enableSetNeedsDisplay = true
-                view.preferredFramesPerSecond = 120
-                moved(view) // sharp once more
+                rest(view)
                 return
             }
             lastStep = now
@@ -1305,6 +1376,7 @@ struct MetalSplatView: UIViewRepresentable {
 
         func draw(in view: MTKView) {
             step(view)
+            fall(view)
             guard let queue, let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
                   let commandBuffer = queue.makeCommandBuffer() else { return }
             let size = view.drawableSize

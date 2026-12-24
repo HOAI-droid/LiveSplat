@@ -105,6 +105,14 @@ public final class ScanReconstructor: @unchecked Sendable {
         #endif
         /// Seconds of training between two preview pictures (0 = none).
         public var previewEvery = 0.0
+        /// Seconds of training after which `Progress.model` brings the splats
+        /// for the viewer (E89); nil = never.
+        public var modelAfter: Double?
+        /// Frayed before every photo has been used this often: the first one
+        /// waits for that, but not longer than twice `modelAfter`.
+        public var modelPasses = 2.0
+        /// Shortest time between two of them.
+        public var modelEvery = 5.0
         /// Called before every GPU step; may block (app in the background).
         public var beforeStep: (@Sendable () -> Void)?
         /// Widen splats finer than a training pixel at the end (DetailLimit); 0 = leave them.
@@ -134,6 +142,9 @@ public final class ScanReconstructor: @unchecked Sendable {
         /// clockwise quarter turns that put it upright.
         public var preview: ColorImage?
         public var previewTurns = 0
+        /// The splats to look at from now on, the best so far (E89): in the first
+        /// round every few seconds, later once a round has improved the model.
+        public var model: PreparedSplats?
         /// Automatic training: the round running (from 1) and the finished ones.
         public var round: Int?
         public var rounds: [Round] = []
@@ -515,6 +526,7 @@ public final class ScanReconstructor: @unchecked Sendable {
         do {
             let first = try score(trainer)
             summary.rounds = [Round(seconds: end.seconds, steps: trainer.step, photos: first, check: check)]
+            show(trainer, seconds: end.seconds, round: 1, progress)
             return try improve(trainer, summary: summary, best: first, auto, saved: true, progress: progress) { s, reached in
                 try save(trainer, frames: frames, summary: s, reached: reached, steps: s.steps, seconds: s.seconds)
             }
@@ -552,6 +564,7 @@ public final class ScanReconstructor: @unchecked Sendable {
         guard progress(Progress(phase: .placing, fraction: 0.5)) else { throw ReconstructError.cancelled }
         let trainer = try makeTrainer(start: start, frames: frames, gains: gains)
         let before = try score(trainer)
+        show(trainer, seconds: 0, round: nil, progress)
         let placeSeconds = elapsed(began.duration(to: clock.now))
         var summary = Summary(steps: 0, seconds: 0, keyframes: frames.count, width: trainer.photoWidth,
                               splatsBefore: start.count, splatsAfter: start.count, psnr: nil, cancelled: false, placeSeconds: placeSeconds)
@@ -633,12 +646,30 @@ public final class ScanReconstructor: @unchecked Sendable {
                 if let v = try save(summary, end.reached) { summary.version = v }
                 best = now
                 saved = true
+                show(trainer, seconds: summary.seconds, round: rounds == nil ? nil : number, rounds: rounds ?? [], progress)
             } else if !saved {
                 summary.keptOld = true
             }
             if end.cancelled || end.note != nil || gain < auto.minimumGain { break }
         }
         return summary
+    }
+
+    /// The current splats for the viewer; nil if there is no memory for them.
+    private func model(_ trainer: SceneTrainer) -> PreparedSplats? {
+        let used = MemoryFootprint.sample()?.currentBytes ?? 0
+        let free = min(SplatBudget.availableMemory(), SplatBudget.peakCeilingBytes - min(SplatBudget.peakCeilingBytes, used))
+        return PreparedSplats.affordableDegree(count: trainer.count, shDegree: trainer.degree, free: free).map { trainer.prepared(shDegree: $0) }
+    }
+
+    /// Sends a finished model to the viewer. Whether to stop is asked again at the next step.
+    private func show(_ trainer: SceneTrainer, seconds: Double, round: Int?, rounds: [Round] = [], _ progress: (Progress) -> Bool) {
+        guard parameters.modelAfter != nil, let model = model(trainer) else { return }
+        var now = Progress(phase: .training, fraction: seconds > 0 ? 1 : 0, step: trainer.step, seconds: seconds, splats: trainer.count)
+        now.model = model
+        now.round = round
+        now.rounds = rounds
+        _ = progress(now)
     }
 
     /// Trains until the time or step budget is used up. The schedule runs
@@ -648,6 +679,9 @@ public final class ScanReconstructor: @unchecked Sendable {
         -> (seconds: Double, reached: Double, psnr: Double?, cancelled: Bool, note: String?) {
         let clock = ContinuousClock()
         var seconds = 0.0, reached = first, error = 0.0, samples = 0.0, lastReport = -1.0, lastPreview = 0.0, failures = 0
+        // Later rounds start with large steps and are worse than the model before for a while.
+        var nextModel = first == 0 ? parameters.modelAfter ?? .infinity : .infinity, modelSent = false
+        let frames = trainer.gains.count
         var cancelled = false, note: String?, checked = false
         // A whole photo, if some are cut out.
         let middle = trainer.gains.count / 2, whole = trainer.gains.indices.filter { trainer.camera($0).intrinsics.width == trainer.photoWidth }
@@ -683,12 +717,21 @@ public final class ScanReconstructor: @unchecked Sendable {
             }
             error = error * 0.98 + Double(trainer.lastStats.mse)
             samples = samples * 0.98 + 1
-            if preview != nil || seconds - lastReport > 0.3 {
+            var model: PreparedSplats?
+            if seconds >= nextModel, modelSent || seconds >= 2 * nextModel || Double(trainer.step) >= parameters.modelPasses * Double(frames) {
+                modelSent = true
+                let began = clock.now
+                model = self.model(trainer)
+                // At most about 5 % on top of the training, which gets its full time.
+                nextModel = seconds + max(parameters.modelEvery, 20 * elapsed(began.duration(to: clock.now)))
+            }
+            if model != nil || preview != nil || seconds - lastReport > 0.3 {
                 lastReport = seconds
                 var now = Progress(phase: .training, fraction: share, step: trainer.step, seconds: offset + seconds, splats: trainer.count,
                                    psnr: Self.psnr(error / samples), preview: preview, previewTurns: previewCamera.pose.uprightQuarterTurns)
                 now.round = round?.0
                 now.rounds = round?.1 ?? []
+                now.model = model
                 if !progress(now) { cancelled = true; break }
             }
         }

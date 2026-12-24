@@ -124,11 +124,21 @@ import Testing
         p.maxSplats = 60_000
         p.automatic = .init(first: .init(seconds: 1e9, steps: 150), round: .init(seconds: 1e9, steps: 100), minimumGain: 0.2, maxRounds: 12)
         var seen: Set<Int> = []
+        // Splats for the viewer (E89): often in the first round, then once per round that helped.
+        var models: [(round: Int?, steps: Int, splats: Int)] = []
+        p.modelAfter = 0
+        p.modelEvery = 0.001
         let s = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).run {
             if let n = $0.round { seen.insert(n) }
+            if let m = $0.model { models.append(($0.round, $0.step, m.packed.count)) }
             return true
         }
+        p.modelAfter = nil
         let rounds = try #require(s.rounds)
+        #expect(models.count { $0.round == 1 } > 3 && models.allSatisfy { $0.splats > 0 })
+        let ends = rounds.indices.map { rounds[...$0].map(\.steps).reduce(0, +) }
+        #expect(models.filter { $0.round != 1 }.allSatisfy { ends.contains($0.steps) }, "\(models) \(ends)")
+        #expect(models.last?.splats == s.splatsAfter)
         #expect(rounds.count > 1 && rounds.count < 12 && seen == Set(1...rounds.count), "\(rounds)")
         #expect(rounds.dropLast().count == 1 || rounds.dropLast().last!.photos > rounds[0].photos)
         #expect(s.steps == rounds.map(\.steps).reduce(0, +))

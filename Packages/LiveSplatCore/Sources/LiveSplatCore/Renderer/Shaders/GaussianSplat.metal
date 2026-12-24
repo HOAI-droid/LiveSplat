@@ -20,6 +20,8 @@ struct Uniforms {
     float4 intrinsics;    // fx, fy, cx, cy
     float4 cameraNear;    // camera position xyz, near
     uint4 sizes;          // width, height, count, shDegree (+ 256: depth instead of color)
+    float4 entrance;      // seconds since the splats began to fall, floor, height, drop (E90)
+    float4 fall;          // longest delay, seconds of one fall (0: all in place), share of the height in the delay, smallest size
 };
 
 struct SplatRecord {
@@ -88,6 +90,18 @@ static float3 shColor(float3 dc, device const half* rest, uint i, uint degree, u
     return max(result, 0.0f);
 }
 
+// Same as SplatEntrance.state: lift, share of the size, share of the opacity.
+static float3 entranceState(constant Uniforms& u, float y, uint i) {
+    uint h = i * 2654435761u;
+    h ^= h >> 15;
+    h *= 2246822519u;
+    h ^= h >> 13;
+    float share = clamp((y - u.entrance.y) / u.entrance.z, 0.0f, 1.0f);
+    float delay = u.fall.x * (u.fall.z * share + (1.0f - u.fall.z) * float(h >> 8) / 16777216.0f);
+    float t = clamp((u.entrance.x - delay) / u.fall.y, 0.0f, 1.0f);
+    return float3(u.entrance.w * (1.0f - t * t), u.fall.w + (1.0f - u.fall.w) * t * t * t, min(1.0f, 5.0f * t));
+}
+
 kernel void splat_preprocess(device const uint* core [[buffer(0)]],  // 8 words per splat (R2)
                              device const half* shRest [[buffer(5)]],
                              constant Uniforms& u [[buffer(6)]],
@@ -121,6 +135,11 @@ kernel void splat_preprocess(device const uint* core [[buffer(0)]],  // 8 words 
     half2 scaleZOpacity = as_type<half2>(core[o + 5]);
     half2 dcRG = as_type<half2>(core[o + 6]);
     half2 dcB = as_type<half2>(core[o + 7]);
+    float3 falling = float3(0.0f, 1.0f, 1.0f);
+    if (u.fall.y > 0.0f) {
+        falling = entranceState(u, world.y, i);
+        world.y += falling.x;
+    }
     float3 t = (u.view * float4(world, 1.0f)).xyz;
     float depth = -t.z;
     if (!(depth > u.cameraNear.w)) return;
@@ -141,7 +160,7 @@ kernel void splat_preprocess(device const uint* core [[buffer(0)]],  // 8 words 
         float3(1.0f - 2.0f * (y * y + z * z), 2.0f * (x * y + w * z), 2.0f * (x * z - w * y)),
         float3(2.0f * (x * y - w * z), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z + w * x)),
         float3(2.0f * (x * z + w * y), 2.0f * (y * z - w * x), 1.0f - 2.0f * (x * x + y * y)));
-    float3 s = exp(float3(float(scaleXY.x), float(scaleXY.y), float(scaleZOpacity.x)));
+    float3 s = exp(float3(float(scaleXY.x), float(scaleXY.y), float(scaleZOpacity.x))) * falling.y;
     float3x3 M = R * float3x3(float3(s.x, 0, 0), float3(0, s.y, 0), float3(0, 0, s.z));
     float3x3 sigma = M * transpose(M);
 
@@ -163,7 +182,7 @@ kernel void splat_preprocess(device const uint* core [[buffer(0)]],  // 8 words 
     float2 center = float2(fx * t.x / depth + u.intrinsics.z, -fy * t.y / depth + u.intrinsics.w);
     if (center.x + radius < 0.0f || center.y + radius < 0.0f || center.x - radius > width || center.y - radius > height) return;
 
-    float opacity = 1.0f / (1.0f + exp(-float(scaleZOpacity.y)));
+    float opacity = falling.z / (1.0f + exp(-float(scaleZOpacity.y)));
     float3 dir = normalize(world - u.cameraNear.xyz);
     uint degree = u.sizes.w & 255u;
     uint restCount = (degree + 1) * (degree + 1) - 1;

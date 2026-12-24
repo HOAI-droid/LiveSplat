@@ -65,6 +65,36 @@ import Testing
         #expect(changed == 0, "\(changed) values differ with chunk culling")
     }
 
+    /// Falling splats (E90): nothing at first, in between as computed on the CPU, at the end the model itself.
+    @Test(.enabled(if: device != nil)) func splatsFallIntoTheirPlaces() throws {
+        let cloud = SplatChunksTests.room(3000)
+        let camera = OrbitCamera(target: SIMD3(0.5, 1.2, -0.3), distance: 0.5, yaw: 1.2, pitch: 0.2).renderCamera(width: 160, height: 120)
+        let renderer = try MetalSplatRenderer(device: Self.device)
+        let prepared = PreparedSplats(cloud)
+        try renderer.load(prepared)
+        let still = try render(renderer, camera: camera)
+        renderer.entranceTime = 0
+        let nothing = try render(renderer, camera: camera)
+        #expect(nothing.allSatisfy { $0 == 0 })
+        renderer.entranceTime = SplatEntrance.duration
+        let done = try render(renderer, camera: camera)
+        #expect(done == still)
+        renderer.entranceTime = 0.9
+        var falling = prepared.packed.unpacked()
+        for i in 0..<falling.count {
+            let s = prepared.entrance.state(y: falling.position(i).y, index: i, time: 0.9)
+            falling.positions[i * 3 + 1] += s.lift
+            for a in 0..<3 { falling.logScales[i * 3 + a] += log(s.size) }
+            let opacity = min(0.9999, max(1e-6, falling.opacity(i) * s.opacity))
+            falling.logitOpacities[i] = log(opacity / (1 - opacity))
+        }
+        let reference = CPURasterizer.render(falling, camera: camera).pixels.map { min(max($0, 0), 1) }
+        let image = try render(renderer, camera: camera)
+        let diffs = zip(image, reference).map { abs($0 - $1) }
+        let mean = diffs.reduce(0, +) / Float(diffs.count)
+        #expect(mean < 0.02, "mean difference \(mean)")
+    }
+
     /// Pictures from a photo's place (E72) match the CPU reference.
     @Test(.enabled(if: device != nil)) func snapshotsMatchTheCPU() throws {
         let cloud = SplatChunksTests.room(3000)
@@ -82,7 +112,9 @@ import Testing
         let snapshots = try SplatSnapshots(cloud, device: Self.device)
         _ = try snapshots.image(camera) // the target changes its format in between
         let depth = try snapshots.depth(camera), reference = CPURasterizer.depth(cloud, camera: camera)
-        let same = zip(depth.meters, reference.meters).filter { ($0 > 0) == ($1 > 0) && abs($0 - $1) <= 0.01 * $1 }.count
+        let same = zip(depth.meters, reference.meters).filter { (a: Float, b: Float) -> Bool in
+            (a > 0) == (b > 0) && abs(a - b) <= 0.01 * b
+        }.count
         #expect(same > reference.meters.count * 97 / 100, "\(same) of \(reference.meters.count)")
     }
 

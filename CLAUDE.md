@@ -11,7 +11,8 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 - 23.12.2026: Objekte schärfer (E77: feinere Start-Splats, feineres Teilen, Training auf dem Bildausschnitt) und Scan-Punkte halb so groß in Orange, Gelb und Grün (E78). **E77 auf dem iPhone 16 Pro bestätigt:** Adventskranz in 15 min mit rund 250 000 statt 94 741 Splats, 9 bis 15 ms je Bild, sehr nah am Foto.
 - 23.12.2026, unter Linux gemessen, noch nicht auf dem Gerät: Versionen (E79), Messbericht (E80), Automatik (E81), Maße mit Toleranz (E82), Modell im Raum ansehen (E83), Weiter scannen (E84), Scan-Qualität berichtigt (E85).
 - 23.12.2026: Schneller rechnen: Rückwärtsrechnung in Gruppen mit Selbstprüfung (E86) und „Automatisch“ bricht nutzlose Runden früh ab (E88). TurboGS-Idee, vereinfachtes SSIM und Auflösungsplan gebaut, gemessen und verworfen (E87).
-- **Offen:** Gewinn von E86 auf einer echten GPU (Zeile „Rechenkern“ im Messbericht), E78 bis E85 auf dem iPhone, Toleranz mit Lineal prüfen, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
+- 24.12.2026: Früher 3D-Blick während des Trainings (E89) und Splats, die beim Öffnen an ihren Platz fallen (E90). Unter Linux geprüft, noch nicht in Xcode oder auf dem Gerät.
+- **Offen:** Gewinn von E86 auf einer echten GPU (Zeile „Rechenkern“ im Messbericht), E78 bis E90 auf dem iPhone, Toleranz mit Lineal prüfen, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -70,6 +71,8 @@ cd Bench && swift run -c release livesplat-bench refine --dataset <scan> [--seco
 cd Bench && swift run -c release livesplat-bench refine --dataset <scan> --continue 1 --seconds 300
 # Runden wie „Automatisch“ (E81), mit Messbericht (E80)
 cd Bench && swift run -c release livesplat-bench refine --dataset <scan> --auto 1 [--check 0.65] --report bericht.txt
+# Zwischenstände schreiben, wie die App sie beim Rechnen zeigt (E89)
+cd Bench && swift run -c release livesplat-bench refine --dataset <scan> --live <ordner> [--live-every 5]
 # Toleranz der Maße gegen einen Laserscan (E82)
 cd Bench && swift run -c release livesplat-bench tolerance --dataset <scan> --file <splats> --laser <ordner>
 # Weiter scannen (E84): alten Ort finden; zweite Aufnahme anhängen (verändert den Scan, nur mit Kopie)
@@ -112,8 +115,8 @@ Packages/
     Alignment/       Kameraposen aus Bildmerkmalen und LiDAR (Bündelausgleich), alten Ort wiederfinden (E84)
     Depth/           Tiefe verdichten (GPU-Filter, Core ML)
     SplatModel/      Datenstrukturen, kompakte Formate, Chunks, Schnitte, Objekt-Vorschlag, Versionen (E79)
-    Trainer/         SceneTrainer mit Metal-Kernels, Verdichtung, Ablauf (ScanReconstructor), CPU-Referenz
-    Renderer/        Sortierung, Rasterizer, MetalFX, Kamera, Ansichten (Scan-Qualität, Overdraw), Maße, Aufstellen im Raum (E83)
+    Trainer/         SceneTrainer mit Metal-Kernels, Verdichtung, Ablauf (ScanReconstructor), Pause beim Umsehen (RunControl), CPU-Referenz
+    Renderer/        Sortierung, Rasterizer, MetalFX, Kamera, Ansichten (Scan-Qualität, Overdraw), Maße, Aufstellen im Raum (E83), fallende Splats (E90)
     Mesh/            Splats und LiDAR zu Dreiecksnetz, Textur aus den Fotos (E75)
     Export/          ply, spz, glTF KHR, Netze (GLB, USDZ, OBJ, STL), Nerfstudio, COLMAP
     Models/          Modell-Registry mit Lizenzfeld (model-registry.json)

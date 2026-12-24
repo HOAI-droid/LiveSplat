@@ -284,6 +284,16 @@ import Testing
         #expect(before != after && finite)
     }
 
+    /// What the viewer gets during the training (E89) is what the training holds.
+    @Test(.enabled(if: device != nil)) func packsItsSplatsForTheViewer() throws {
+        let (cloud, views) = scene()
+        let gpu = try trainer(cloud, views)
+        for i in 0..<5 { try gpu.trainStep(fraction: 0.8 + Double(i) / 100) }
+        let live = gpu.prepared(), reference = PreparedSplats(gpu.cloud)
+        #expect(live.packed.core == reference.packed.core && live.packed.rest == reference.packed.rest && live.chunks == reference.chunks)
+        #expect(gpu.prepared(shDegree: 0).packed.rest.isEmpty)
+    }
+
     @Test(.enabled(if: device != nil)) func exposureIsRecovered() throws {
         let (cloud, base) = scene()
         // The middle photo is 20 % darker than the scene.

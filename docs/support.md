@@ -19,6 +19,7 @@ LiveSplat erzeugt aus einem LiDAR-Scan mit dem iPhone fotorealistische 3D-Modell
 - Orange Punkte brauchen noch Bilder aus einer anderen Richtung. Gelbe sind oft genug fotografiert, aber von zu weit weg oder verwackelt: näher herangehen und ruhig halten. Grüne sind gut erfasst.
 - Am Ende wieder am Anfang ankommen.
 - Nach dem Scan die App geöffnet lassen, bis das Modell berechnet ist. „Hoch (15 min)“ wird schärfer. Im Hintergrund pausiert die Berechnung.
+- Nach ein bis zwei Minuten Training erscheint das Modell schon in 3D und wird laufend schärfer. Beim Drehen und Laufen wartet die Berechnung kurz, danach geht sie weiter.
 
 ## Weiter scannen
 

@@ -53,31 +53,6 @@ enum HidePeople {
     static var isOn: Bool { UserDefaults.standard.object(forKey: storageKey) as? Bool ?? true }
 }
 
-/// Lets the training thread pause (app in the background, where iOS refuses
-/// GPU work) and stop.
-final class RunControl: @unchecked Sendable {
-    private let condition = NSCondition()
-    private var paused = false
-    private var stopped = false
-
-    func setPaused(_ value: Bool) {
-        condition.withLock { paused = value; condition.broadcast() }
-    }
-
-    func stop() {
-        condition.withLock { stopped = true; condition.broadcast() }
-    }
-
-    /// Blocks while paused; false once stopped.
-    @discardableResult
-    func proceed() -> Bool {
-        condition.withLock {
-            while paused, !stopped { condition.wait() }
-            return !stopped
-        }
-    }
-}
-
 /// Runs the computation of one scan off the main thread and publishes progress.
 @MainActor @Observable
 final class ReconstructModel {
@@ -91,8 +66,10 @@ final class ReconstructModel {
     private(set) var phase = Phase.running
     private(set) var progress = ScanReconstructor.Progress(phase: HidePeople.isOn ? .masking : .aligning, fraction: 0)
     private(set) var preview: UIImage?
+    /// The splats in 3D, as soon as there is something worth seeing (E89).
+    private(set) var live: LiveModel?
     private(set) var stopping = false
-    @ObservationIgnored private let control = RunControl()
+    @ObservationIgnored private var control = RunControl()
     @ObservationIgnored private var started = false
     @ObservationIgnored private var recorder: RunRecorder?
     /// Report of this run, once it has ended.
@@ -105,23 +82,34 @@ final class ReconstructModel {
         guard !started else { return }
         started = true
         let mode = ScanDatasetReader.mode(root: scan) ?? .room
-        let control = control, scan = scan
+        let scan = scan
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let photos = try? ScanDatasetReader.frames(root: scan).count
         let recorder = RunRecorder(scan: scan, setup: .init(app: version, mode: mode, photos: photos, quality: quality.reportName, continuing: continuing))
         self.recorder = recorder
+        // Time in which someone moves through the model is not computing time.
+        let control = RunControl { recorder.setHeld($0) }
+        self.control = control
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 var parameters = ScanReconstructor.Parameters()
                 quality.apply(to: &parameters)
                 parameters.previewEvery = 6
+                // A finished model can be looked at right away.
+                parameters.modelAfter = continuing ? 0 : LiveModel.after
                 parameters.hidePeople = HidePeople.isOn
                 parameters.beforeStep = { control.proceed() }
                 parameters.depth = .best(parameters: DepthUpsampler.Parameters(maxDepth: mode.maxDepthMeters))
+                var starts: LiveModel.Starts?
                 let report: (ScanReconstructor.Progress) -> Bool = { progress in
                     recorder.update(progress)
+                    if let model = progress.model, starts == nil {
+                        let cameras = ((try? ScanDatasetReader.frames(root: scan)) ?? []).map(\.cameraToWorld)
+                        starts = OrbitCamera.starts(in: model.outline(), mode: mode, cameras: cameras)
+                    }
+                    let places = starts
                     let picture = progress.preview.flatMap { UIImage($0, quarterTurns: progress.previewTurns) }
-                    Task { @MainActor [weak self] in self?.report(progress, picture) }
+                    Task { @MainActor [weak self] in self?.report(progress, picture, places, mode) }
                     return control.proceed()
                 }
                 let reconstructor = ScanReconstructor(scan: scan, parameters: parameters)
@@ -149,11 +137,20 @@ final class ReconstructModel {
         control.stop()
     }
 
-    private func report(_ progress: ScanReconstructor.Progress, _ picture: UIImage?) {
+    /// Someone moves: the training waits, so that the picture stays smooth.
+    func looking(seconds: Double = 0.4) { control.hold(seconds) }
+
+    private func report(_ progress: ScanReconstructor.Progress, _ picture: UIImage?, _ starts: LiveModel.Starts?, _ mode: ScanMode) {
         guard phase == .running else { return }
         self.progress = progress
+        // Large, and not needed twice.
         self.progress.preview = nil
+        self.progress.model = nil
         if let picture { preview = picture }
+        guard let model = progress.model, let starts else { return }
+        // Without a view in 3D the pictures go on.
+        if live == nil { live = try? LiveModel(starts: starts, walks: mode == .room) }
+        live?.show(model)
     }
 
     private func finish(_ phase: Phase, _ report: RunReport) {
@@ -165,21 +162,102 @@ final class ReconstructModel {
     }
 }
 
+/// The splats of a running training on the screen (E89).
+@MainActor @Observable
+final class LiveModel {
+    typealias Starts = (inside: OrbitCamera?, outside: OrbitCamera)
+    /// Seconds of training before the first view.
+    nonisolated static let after = 60.0
+
+    let renderer: MetalSplatRenderer
+    let starts: Starts
+    /// Rooms are for walking, everything else is not.
+    let walks: Bool
+    var orbit: OrbitCamera
+    var inside: Bool
+    /// From the start, so that the model does not flash up before it falls (E90).
+    var falling = FallingSplats.isOn
+    /// Bumped with new splats, so that the resting view draws once more.
+    private(set) var version = 0
+
+    init(starts: Starts, walks: Bool) throws {
+        renderer = try MetalSplatRenderer()
+        self.starts = starts
+        self.walks = walks
+        inside = starts.inside != nil
+        orbit = starts.inside ?? starts.outside
+    }
+
+    func show(_ model: PreparedSplats) {
+        guard (try? renderer.load(model)) != nil else { return } // no memory: the last ones stay
+        version += 1
+    }
+
+    func reset() { orbit = (inside ? starts.inside : nil) ?? starts.outside }
+}
+
+/// Look around in the model while it is still being computed.
+private struct LiveModelView<Heading: View, Panel: View>: View {
+    @Bindable var live: LiveModel
+    /// Someone moves for at least so many seconds.
+    var onMove: (Double) -> Void
+    @ViewBuilder var heading: Heading
+    @ViewBuilder var panel: Panel
+
+    @State private var walk = SIMD2<Float>.zero
+    @State private var destination: SIMD3<Float>?
+
+    var body: some View {
+        ZStack {
+            MetalSplatView(renderer: live.renderer, orbit: $live.orbit, version: live.version, inside: live.inside,
+                           walk: walk, destination: $destination, falling: $live.falling, onDoubleTap: live.reset)
+                .ignoresSafeArea()
+                .accessibilityLabel(Text("Modell in 3D, wird noch berechnet"))
+            VStack(spacing: 12) {
+                heading
+                Spacer(minLength: 0)
+                HStack(alignment: .bottom) {
+                    if live.walks, live.inside { WalkStick(value: $walk) }
+                    Spacer(minLength: 0)
+                    VStack(spacing: 10) {
+                        if live.starts.inside != nil {
+                            GlassIconButton(symbol: live.inside ? "rotate.3d" : live.walks ? "figure.walk" : "figure.stand",
+                                            label: live.inside ? "Von außen ansehen" : "Im Raum umsehen") {
+                                live.inside.toggle()
+                                live.reset()
+                            }
+                        }
+                        GlassIconButton(symbol: "scope", label: "Ansicht zurücksetzen", action: live.reset)
+                    }
+                }
+                panel
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+        }
+        .onChange(of: live.orbit) { onMove(0.4) }
+        .onAppear {
+            if live.falling { onMove(Double(SplatEntrance.duration) + 0.3) }
+        }
+    }
+}
+
 /// Shown right after a scan: aligns the cameras, sets and trains the splats,
-/// then opens the viewer.
+/// lets one look at them in 3D meanwhile, then opens the viewer.
 struct ReconstructView: View {
     let title: String
     let quality: ComputeQuality
     let continuing: Bool
-    /// Called with the finished file, or nil when nothing was computed.
-    var onDone: (URL?) -> Void
+    /// Called with the finished file, or nil when nothing was computed, and
+    /// with the view someone had on it.
+    var onDone: (URL?, ViewerStart?) -> Void
 
     @State private var model: ReconstructModel
     @State private var showsReport = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
-    init(request: ReconstructRequest, onDone: @escaping (URL?) -> Void) {
+    init(request: ReconstructRequest, onDone: @escaping (URL?, ViewerStart?) -> Void) {
         title = request.title
         quality = request.quality
         continuing = request.continuing
@@ -188,21 +266,33 @@ struct ReconstructView: View {
     }
 
     var body: some View {
-        VStack(spacing: 20) {
-            VStack(spacing: 2) {
-                Text(title).font(.headline)
-                Text(continuing ? "Modell nachschärfen" : "Splats berechnen").font(.subheadline).foregroundStyle(.secondary)
-            }
-            .padding(.top, 12)
-            picture
-            switch model.phase {
-            case .running: running
-            case .finished(let summary): finished(summary)
-            case .failed(let message): failed(message)
+        ZStack {
+            // Stays until the viewer takes over with the same view.
+            if let live = model.live, model.phase == .running || goesOn(model.phase) {
+                LiveModelView(live: live, onMove: { model.looking(seconds: $0) }) {
+                    heading
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 8)
+                        .glassEffect(.regular, in: .capsule)
+                } panel: {
+                    livePanel
+                }
+                .transition(.opacity)
+            } else {
+                VStack(spacing: 20) {
+                    heading.padding(.top, 12)
+                    picture
+                    switch model.phase {
+                    case .running: running
+                    case .finished(let summary): finished(summary)
+                    case .failed(let message): failed(message)
+                    }
+                }
+                .padding(.horizontal, Theme.screenPadding)
+                .padding(.bottom, 12)
             }
         }
-        .padding(.horizontal, Theme.screenPadding)
-        .padding(.bottom, 12)
+        .animation(.smooth, value: model.live == nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
         .environment(\.colorScheme, .dark)
@@ -218,8 +308,7 @@ struct ReconstructView: View {
         .onChange(of: scenePhase) { _, phase in model.setPaused(phase != .active) }
         .onChange(of: model.phase) { _, phase in
             UIApplication.shared.isIdleTimerDisabled = phase == .running
-            // Without a problem to report, go straight to the result.
-            if case .finished(let summary) = phase, summary.note == nil, summary.peopleNote == nil, summary.keptOld != true { done() }
+            if goesOn(phase) { done() }
         }
         .sheet(isPresented: $showsReport) {
             if let report = model.report { ReportView(reports: [report]) }
@@ -229,7 +318,59 @@ struct ReconstructView: View {
         }
     }
 
+    /// Without a problem to report it goes straight to the result.
+    private func goesOn(_ phase: ReconstructModel.Phase) -> Bool {
+        guard case .finished(let summary) = phase else { return false }
+        return summary.note == nil && summary.peopleNote == nil && summary.keptOld != true
+    }
+
     // MARK: Parts
+
+    private var heading: some View {
+        VStack(spacing: 2) {
+            Text(title).font(.headline)
+            Text(continuing ? "Modell nachschärfen" : "Splats berechnen").font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    /// Below the model while it is still being computed (E89).
+    private var livePanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ProgressView(value: min(max(model.progress.fraction, 0), 1))
+                .tint(Theme.accent)
+            HStack {
+                Text("\(model.progress.splats.formatted()) Splats")
+                Spacer()
+                Text(remaining)
+            }
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(.secondary)
+            Text(liveNote).font(.footnote).foregroundStyle(.secondary)
+            finishButton
+        }
+        .padding(14)
+        .glassEffect(.regular, in: .rect(cornerRadius: Theme.cardRadius))
+    }
+
+    private var liveNote: LocalizedStringKey {
+        if continuing { return "Das ist das bisherige Modell. Es wird ersetzt, sobald das neue besser ist. Solange du dich bewegst, wartet die Berechnung." }
+        if let round = model.progress.round, round > 1 {
+            return "Runde \(round). Du siehst das beste Modell bis jetzt. Solange du dich bewegst, wartet die Berechnung."
+        }
+        return "Wird laufend schärfer. Solange du dich bewegst, wartet die Berechnung."
+    }
+
+    private var remaining: LocalizedStringKey {
+        let time = Self.clock(quality.seconds - model.progress.seconds)
+        return quality == .automatic ? "höchstens noch \(time)" : "noch \(time)"
+    }
+
+    private var finishButton: some View {
+        Button(model.stopping ? "Wird gespeichert …" : "Jetzt fertigstellen") { model.stop() }
+            .frame(maxWidth: .infinity)
+            .buttonStyle(.bordered)
+            .disabled(model.stopping)
+    }
 
     private var picture: some View {
         ZStack {
@@ -268,8 +409,7 @@ struct ReconstructView: View {
                 if model.progress.phase == .training {
                     Text("\(model.progress.splats.formatted()) Splats")
                     Spacer()
-                    Text(quality == .automatic ? "höchstens noch \(Self.clock(quality.seconds - model.progress.seconds))"
-                                               : "noch \(Self.clock(quality.seconds - model.progress.seconds))")
+                    Text(remaining)
                 } else {
                     Text("Bitte die App geöffnet lassen")
                 }
@@ -280,14 +420,11 @@ struct ReconstructView: View {
                 Text(roundText).font(.footnote).foregroundStyle(.secondary)
             }
             if model.progress.phase == .training {
-                Button(model.stopping ? "Wird gespeichert …" : "Jetzt fertigstellen") { model.stop() }
-                    .frame(maxWidth: .infinity)
-                    .buttonStyle(.bordered)
-                    .disabled(model.stopping)
+                finishButton
             } else {
                 Button(continuing ? "Abbrechen" : "Später berechnen") {
                     model.stop()
-                    onDone(nil)
+                    onDone(nil, nil)
                     dismiss()
                 }
                 .frame(maxWidth: .infinity)
@@ -356,7 +493,7 @@ struct ReconstructView: View {
                     .buttonStyle(.bordered)
             }
             Button("Schließen") {
-                onDone(nil)
+                onDone(nil, nil)
                 dismiss()
             }
             .buttonStyle(.bordered)
@@ -364,7 +501,7 @@ struct ReconstructView: View {
     }
 
     private func done() {
-        onDone(ScanReconstructor.result(in: model.scan))
+        onDone(ScanReconstructor.result(in: model.scan), model.live.map { ViewerStart(orbit: $0.orbit, inside: $0.inside) })
         dismiss()
     }
 

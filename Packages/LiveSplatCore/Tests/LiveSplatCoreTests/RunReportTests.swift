@@ -52,6 +52,25 @@ import Testing
         #expect(RunReport.closeInterrupted(scan) == nil, "only told once")
     }
 
+    /// Looking around in the model (E89) is no computing time either, and told apart from the background.
+    @Test func timeLookingAroundIsKeptApart() throws {
+        let scan = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scan) }
+        let recorder = RunRecorder(scan: scan, setup: setup)
+        recorder.setHeld(true)
+        Thread.sleep(forTimeInterval: 0.2)
+        recorder.setPaused(true)
+        Thread.sleep(forTimeInterval: 0.3)
+        recorder.setHeld(false)
+        recorder.setPaused(false)
+        let r = recorder.finish(.cancelled)
+        let looked = try #require(r.looked)
+        #expect(looked >= 0.19 && r.paused >= 0.29 && r.duration < 0.2, "\(looked) \(r.paused) \(r.duration)")
+        var long = r
+        long.looked = 65
+        #expect(long.text.contains("1:05 min beim Umsehen angehalten"))
+    }
+
     @Test func clockStandsStillInTheBackground() throws {
         let scan = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: scan) }

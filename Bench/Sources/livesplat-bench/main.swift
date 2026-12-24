@@ -408,8 +408,22 @@ do {
                                                             photos: try? ScanDatasetReader.frames(root: directory(path)).count,
                                                             quality: p.automatic == nil ? "feste Zeit" : "automatisch", continuing: options["continue"] == "1"))
         }
+        // --live <dir> writes what the app shows while it computes (E89), --live-every seconds apart.
+        let live = options["live"].map(directory)
+        if let live {
+            try FileManager.default.createDirectory(at: live, withIntermediateDirectories: true)
+            p.modelAfter = 0
+            p.modelEvery = options["live-every"].flatMap(Double.init) ?? 5
+            reconstructor.parameters = p
+        }
         let plain = report
-        let recorded: (ScanReconstructor.Progress) -> Bool = { q in recorder?.update(q); return plain(q) }
+        let recorded: (ScanReconstructor.Progress) -> Bool = { q in
+            recorder?.update(q)
+            if let live, let model = q.model {
+                try? GaussianPLY.write(model.packed.unpacked()).write(to: live.appendingPathComponent(String(format: "live-%05d.ply", q.step)))
+            }
+            return plain(q)
+        }
         let summary = options["continue"] == "1" ? try reconstructor.continueTraining(progress: recorded) : try reconstructor.run(progress: recorded)
         if let file = options["report"], let r = recorder?.finish(.finished(summary)) { try Data(r.text.utf8).write(to: URL(fileURLWithPath: file)) }
         print("")

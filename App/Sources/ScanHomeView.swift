@@ -77,8 +77,8 @@ struct ScanHomeView: View {
             ReportView(reports: RunReport.list(scan.url))
         }
         .fullScreenCover(item: $computing, onDismiss: computeClosed) { request in
-            ReconstructView(request: request) { result in
-                pendingView = result.map { SplatSource(url: $0, title: request.title) }
+            ReconstructView(request: request) { result, start in
+                pendingView = result.map { SplatSource(url: $0, title: request.title, start: start) }
             }
         }
         .confirmationDialog("Scan löschen?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {

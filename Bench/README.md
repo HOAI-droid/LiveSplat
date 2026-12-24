@@ -372,6 +372,29 @@ Die Schwelle von 0,6 dB beendet das Objekt nach Runde 3 und den Raum nach Runde 
 - Fett: Hier bricht die Regel ab (unterwegs unter 0 dB). Beide Runden hätten am Ende weniger als 0,6 dB gebracht, danach wäre ohnehin Schluss gewesen. Gespart werden je 70 % einer Runde, also 16 % (Objekt a) und 22 % (Objekt b) aller Schritte.
 - Der Zwischenwert streut stark, weil kurz davor schwebende Splats entfernt werden. Mit 0,6 dB als Grenze wäre in Raum 2 die vierte Runde weggefallen (+1,10 dB).
 
+### Zwischenstände für den frühen 3D-Blick (E89)
+
+`refine --live <ordner> [--live-every 5]` schreibt, was die App während des Trainings zeigen würde, als `live-<schritt>.ply`; `score` bewertet jede Datei. 23.12.2026, 320 px, jedes 8. Bild nie im Training, Werte dort (PSNR, feine Kanten):
+
+| Durchgänge durch die Fotos | Objekt a (30 Fotos, 400 Schritte) | Raum 1 (185 Fotos, 800 Schritte) |
+| --- | ---: | ---: |
+| Start-Splats | 20,0 dB, 2 % | 17,9 dB, 5 % |
+| 1,0 | | 21,5 dB, 13 % (22 % der Schritte) |
+| 1,4 | | 22,9 dB, 26 % (33 %) |
+| 2,0 | | 24,1 dB, 38 % (46 %) |
+| 3,4 | 28,0 dB, 16 % (26 % der Schritte) | |
+| 6,6 | 30,1 dB, 44 % (50 %) | |
+| fertig | 31,4 dB, 46 % | 26,2 dB, 47 % |
+
+- Die Ansicht wird mit jedem Stand besser, kein Rückschritt innerhalb der ersten Runde.
+- Der Raum sieht nach einem Durchgang noch zerrupft aus, nach zwei sind Stühle, Dielen und Tisch klar. Daher kommt der erste Blick erst dann (höchstens 2 min).
+- Zwischenstände haben die Verbreiterung feiner Splats (`DetailLimit`) noch nicht. Aus der Nähe können Nadeln zu sehen sein, die im fertigen Modell fehlen.
+- Verpacken von 300 000 Splats: 0,15 s auf einem Kern dieses Rechners, jetzt auf alle Kerne verteilt. Wie oft auf dem iPhone ein neuer Stand kommt, ist nicht gemessen.
+
+### Fallende Splats (E90)
+
+Unter Linux mit dem als C++ übersetzten Shader gezeichnet (Raum mit 909 633 und Objekt mit 104 934 Splats). `SplatEntrance.state` und `entranceState` im Shader stimmen bei 20 000 zufälligen Werten auf 0,0000012 überein. Während des Falls höchstens so viele Schichten je Pixel wie am Ende (Raum 2, 18, 55, 64, danach 64), es sollte also nicht langsamer sein als das ruhende Modell. Auf dem iPhone nicht gemessen.
+
 ### Schneller rechnen: was nichts gebracht hat (E87)
 
 Drei Ideen, gebaut und am 23.12.2026 gegen den bisherigen Trainer gemessen, bei **gleicher Rechenzeit** auf einem Kern je Lauf, vier Läufe gleichzeitig. Zwei Objekte (Ausschnitte aus ARKitScenes, jedes 5. Bild nie im Training), Werte an nie gesehenen Bildern: PSNR, feine Kanten.

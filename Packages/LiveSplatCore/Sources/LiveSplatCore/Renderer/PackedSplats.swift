@@ -46,6 +46,49 @@ public struct PackedSplats: Sendable {
         rest = cloud.shRest.map(halfBits)
     }
 
+    /// Packs `order` out of splats stored one after the other with `stride`
+    /// floats each: position, log scale, rotation, logit opacity, SH dc and
+    /// rest (SceneTrainer). Bands above `shDegree` are left out.
+    init(interleaved p: UnsafePointer<Float>, stride: Int, order: [UInt32], shDegree: Int) {
+        let n = order.count, words = Self.wordsPerSplat, values = GaussianCloud.restCoefficients(forDegree: shDegree) * 3
+        count = n
+        self.shDegree = shDegree
+        // Every core takes its own part; the training waits meanwhile.
+        nonisolated(unsafe) let p = p
+        let parts = LiveSplatCore.chunks(n)
+        core = [UInt32](unsafeUninitializedCapacity: n * words) { core, filled in
+            nonisolated(unsafe) let core = core
+            DispatchQueue.concurrentPerform(iterations: parts.count) { part in
+                for i in parts[part] {
+                    let s = p + Int(order[i]) * stride, o = i * words
+                    for a in 0..<3 { core[o + a] = s[a].bitPattern }
+                    core[o + 3] = SPZ.packSmallestThree(SIMD4(s[6], s[7], s[8], s[9]))
+                    core[o + 4] = Self.pair(s[3], s[4])
+                    core[o + 5] = Self.pair(s[5], s[10])
+                    core[o + 6] = Self.pair(s[11], s[12])
+                    core[o + 7] = Self.pair(s[13], 0)
+                }
+            }
+            filled = n * words
+        }
+        rest = [UInt16](unsafeUninitializedCapacity: n * values) { rest, filled in
+            nonisolated(unsafe) let rest = rest
+            DispatchQueue.concurrentPerform(iterations: parts.count) { part in
+                for i in parts[part] {
+                    let s = p + Int(order[i]) * stride + 14
+                    for k in 0..<values { rest[i * values + k] = halfBits(s[k]) }
+                }
+            }
+            filled = n * values
+        }
+    }
+
+    /// Center of splat `i`.
+    public func position(_ i: Int) -> SIMD3<Float> {
+        let o = i * Self.wordsPerSplat
+        return SIMD3(Float(bitPattern: core[o]), Float(bitPattern: core[o + 1]), Float(bitPattern: core[o + 2]))
+    }
+
     /// Decoded parameters of splat `i`, as the GPU sees them.
     public func unpack(_ i: Int) -> (position: SIMD3<Float>, logScale: SIMD3<Float>, rotation: SIMD4<Float>,
                                      logitOpacity: Float, dc: SIMD3<Float>) {
@@ -85,11 +128,54 @@ public struct PackedSplats: Sendable {
 public struct PreparedSplats: Sendable {
     public var packed: PackedSplats
     public var chunks: SplatChunks
+    /// How they fall into their places.
+    public var entrance: SplatEntrance
 
     public init(_ cloud: GaussianCloud) {
         let (ordered, chunks) = SplatChunks.build(cloud)
         self.packed = PackedSplats(ordered)
         self.chunks = chunks
+        entrance = SplatEntrance(count: ordered.count) { ordered.positions[$0 * 3 + 1] }
+    }
+
+    /// The same straight from the memory of a running training (E89), without
+    /// a copy in between.
+    init(interleaved p: UnsafePointer<Float>, stride: Int, count: Int, shDegree: Int) {
+        let (order, ranges) = SplatChunks.order(count: count) { i in SIMD3(p[i * stride], p[i * stride + 1], p[i * stride + 2]) }
+        chunks = SplatChunks(ranges: ranges, position: { i in
+            let s = p + Int(order[i]) * stride
+            return SIMD3(s[0], s[1], s[2])
+        }, reach: { i in
+            let s = p + Int(order[i]) * stride
+            return 3 * exp(max(s[3], s[4], s[5]))
+        })
+        let packed = PackedSplats(interleaved: p, stride: stride, order: order, shDegree: shDegree)
+        self.packed = packed
+        entrance = SplatEntrance(count: count) { packed.position($0).y }
+    }
+
+    /// Bytes for `count` splats on their way to the screen: packed twice (the
+    /// ones drawn so far and the new ones) and the renderer's working memory.
+    static func bytes(count: Int, shDegree: Int) -> UInt64 {
+        UInt64(count) * UInt64(2 * (PackedSplats.wordsPerSplat * 4 + GaussianCloud.restCoefficients(forDegree: shDegree) * 6) + 64)
+    }
+
+    /// SH degree a view of a running training can afford; nil: none at all.
+    static func affordableDegree(count: Int, shDegree: Int, free: UInt64) -> Int? {
+        // The training itself still grows.
+        let spare: UInt64 = 400 << 20
+        return [shDegree, 0].first { bytes(count: count, shDegree: $0) + spare < free }
+    }
+
+    /// Some of the centers, enough to find a place for the camera.
+    public func outline(_ most: Int = 100_000) -> GaussianCloud {
+        let every = max(1, packed.count / max(1, most)), picks = Array(stride(from: 0, to: packed.count, by: every))
+        var cloud = GaussianCloud(count: picks.count, shDegree: 0)
+        for (i, from) in picks.enumerated() {
+            let p = packed.position(from)
+            for a in 0..<3 { cloud.positions[i * 3 + a] = p[a] }
+        }
+        return cloud
     }
 }
 

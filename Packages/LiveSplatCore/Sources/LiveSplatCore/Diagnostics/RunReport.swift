@@ -108,6 +108,8 @@ public struct RunReport: Codable, Sendable, Identifiable {
     public var samples: [Sample] = []
     /// Time in the background, where nothing is computed.
     public var paused = 0.0
+    /// Time in which the training waited for someone looking around (E89).
+    public var looked: Double?
     /// nil while running.
     public var outcome: Outcome?
 
@@ -243,7 +245,8 @@ public struct RunReport: Codable, Sendable, Identifiable {
             if let p = s.imagesWithPeople { out.append("Fotos mit Personen: \(p)") }
             if let p = s.peopleNote { out.append("Personen nicht ausgeblendet: \(Self.clean(p))") }
         }
-        out.append("Dauer: \(Self.clock(duration))" + (paused >= 1 ? ", dazu \(Self.clock(paused)) im Hintergrund" : ""))
+        out.append("Dauer: \(Self.clock(duration))" + (paused >= 1 ? ", dazu \(Self.clock(paused)) im Hintergrund" : "")
+            + (looked ?? 0 >= 1 ? ", dazu \(Self.clock(looked ?? 0)) beim Umsehen angehalten" : ""))
         out.append("Speicher: Spitze \(mb(peakMemory))" + (memoryLimit.map { ", Grenze der App etwa \(mb($0))" } ?? "")
             + (leastAvailable.map { ", mindestens \(mb($0)) frei" } ?? ""))
         if !heatTimes.isEmpty { out.append("Wärme: " + heatTimes.map { "\($0.heat.title) \(Self.clock($0.seconds))" }.joined(separator: ", ")) }
@@ -296,7 +299,10 @@ public final class RunRecorder: @unchecked Sendable {
     private var report: RunReport
     private let clock = ContinuousClock()
     private let began: ContinuousClock.Instant
-    private var pausedAt: ContinuousClock.Instant?
+    /// The clock stands still since then: in the background, or held.
+    private var stoppedAt: ContinuousClock.Instant?
+    private var paused = false
+    private var held = false
     private var progress = ScanReconstructor.Progress(phase: .aligning, fraction: 0)
     private var peak: UInt64 = 0
     private var lastKept = -Double.infinity
@@ -323,6 +329,7 @@ public final class RunRecorder: @unchecked Sendable {
             let changed = progress.phase != self.progress.phase
             self.progress = progress
             self.progress.preview = nil
+            self.progress.model = nil
             if changed { keep() }
         }
     }
@@ -330,25 +337,37 @@ public final class RunRecorder: @unchecked Sendable {
     /// The app left the screen: nothing is computed and the clock stands still.
     public func setPaused(_ value: Bool) {
         lock.withLock {
-            guard report.outcome == nil, value != (pausedAt != nil) else { return }
-            if value {
-                keep()
-                pausedAt = clock.now
-            } else if let since = pausedAt {
-                report.paused += elapsed(since.duration(to: clock.now))
-                pausedAt = nil
-            }
+            guard report.outcome == nil, value != paused else { return }
+            if value, !held { keep() }
+            bookStop()
+            paused = value
+            stoppedAt = paused || held ? clock.now : nil
         }
+    }
+
+    /// The training waits for someone who looks around in the model.
+    public func setHeld(_ value: Bool) {
+        lock.withLock {
+            guard report.outcome == nil, value != held else { return }
+            bookStop()
+            held = value
+            stoppedAt = paused || held ? clock.now : nil
+        }
+    }
+
+    /// Adds the time since the clock was stopped to its reason (with the lock held).
+    private func bookStop() {
+        guard let since = stoppedAt else { return }
+        let seconds = elapsed(since.duration(to: clock.now))
+        if paused { report.paused += seconds } else { report.looked = (report.looked ?? 0) + seconds }
+        stoppedAt = nil
     }
 
     @discardableResult
     public func finish(_ outcome: RunReport.Outcome) -> RunReport {
         lock.withLock {
             guard report.outcome == nil else { return report }
-            if let since = pausedAt {
-                report.paused += elapsed(since.duration(to: clock.now))
-                pausedAt = nil
-            }
+            bookStop()
             report.outcome = outcome
             keep()
             timer?.cancel()
@@ -359,13 +378,13 @@ public final class RunRecorder: @unchecked Sendable {
 
     private func tick() {
         lock.withLock {
-            guard report.outcome == nil, pausedAt == nil else { return }
+            guard report.outcome == nil, stoppedAt == nil else { return }
             peak = max(peak, MemoryFootprint.sample()?.currentBytes ?? 0)
             if time - lastKept >= Self.interval { keep() }
         }
     }
 
-    private var time: Double { elapsed(began.duration(to: clock.now)) - report.paused }
+    private var time: Double { elapsed(began.duration(to: clock.now)) - report.paused - (report.looked ?? 0) }
 
     /// Adds a sample and writes the file (with the lock held).
     private func keep() {

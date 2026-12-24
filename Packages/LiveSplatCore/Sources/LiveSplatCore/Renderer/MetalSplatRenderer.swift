@@ -55,6 +55,8 @@ public final class MetalSplatRenderer {
     public var cullChunks = true
     /// Shows how many layers are drawn per pixel instead of the colors (E72).
     public var overdraw = false
+    /// Seconds since the splats began to fall into their places (E90); nil: all are there.
+    public var entranceTime: Float?
 
     private let preprocess: any MTLComputePipelineState
     private let histogram: any MTLComputePipelineState
@@ -78,12 +80,15 @@ public final class MetalSplatRenderer {
     private var counters: (any MTLBuffer)?
     private var shDegree = 0
     private var chunks = SplatChunks(chunks: [], count: 0)
+    private var entrance = SplatEntrance(floor: 0, height: 1)
 
     private struct Uniforms {
         var view: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
         var intrinsics: SIMD4<Float>
         var cameraNear: SIMD4<Float>
         var sizes: SIMD4<UInt32>
+        var entrance = SIMD4<Float>.zero
+        var fall = SIMD4<Float>.zero
     }
 
     private struct SortParams {
@@ -149,6 +154,7 @@ public final class MetalSplatRenderer {
     /// Uploads prepared splats (shared storage). Replaces the previous ones.
     public func load(_ prepared: PreparedSplats) throws {
         chunks = prepared.chunks
+        entrance = prepared.entrance
         func buffer<T>(_ a: [T]) throws -> any MTLBuffer {
             let b = a.isEmpty
                 ? device.makeBuffer(length: 16, options: .storageModeShared)
@@ -167,11 +173,17 @@ public final class MetalSplatRenderer {
         rest = try buffer(packed.rest)
         splatBytes = packed.bytes
         let n = packed.count
-        records = try empty(n * 48)
-        keys = try [empty(n * 4), empty(n * 4)]
-        values = try [empty(n * 4), empty(n * 4)]
-        let blocks = (n + RadixSort.blockSize - 1) / RadixSort.blockSize
-        counters = try empty(RadixSort.buckets * blocks * 4)
+        // A running training sends new splats every few seconds (E89): the
+        // working memory stays while it fits.
+        let room = (records?.length ?? 0) / 48
+        if n > room || n < room / 2 {
+            let size = records == nil || n < room ? n : n + n / 8
+            records = try empty(size * 48)
+            keys = try [empty(size * 4), empty(size * 4)]
+            values = try [empty(size * 4), empty(size * 4)]
+            let blocks = (size + RadixSort.blockSize - 1) / RadixSort.blockSize
+            counters = try empty(RadixSort.buckets * blocks * 4)
+        }
         shDegree = packed.shDegree
         splatCount = n
     }
@@ -191,7 +203,7 @@ public final class MetalSplatRenderer {
         var table: [UInt32] = []
         var n = splatCount
         if cullChunks && chunks.chunks.count > 1 {
-            (table, n) = chunks.visibleRanges(camera: camera)
+            (table, n) = chunks.visibleRanges(camera: camera, lift: entranceTime == nil ? 0 : entrance.drop)
             if n == splatCount { table = [] } // everything visible: identity mapping
         }
         // Small tables go inline with setBytes (limit 4 KB), larger ones in a buffer.
@@ -215,6 +227,10 @@ public final class MetalSplatRenderer {
             intrinsics: SIMD4(k.fx, k.fy, k.cx, k.cy),
             cameraNear: SIMD4(camera.position, camera.near),
             sizes: SIMD4(UInt32(k.width), UInt32(k.height), UInt32(n), UInt32(shDegree) | (depth ? 256 : 0)))
+        if let time = entranceTime {
+            uniforms.entrance = SIMD4(time, entrance.floor, entrance.height, entrance.drop)
+            uniforms.fall = SIMD4(SplatEntrance.duration - SplatEntrance.fall, SplatEntrance.fall, SplatEntrance.order, SplatEntrance.smallest)
+        }
 
         if let enc = commandBuffer.makeComputeCommandEncoder() {
             enc.setComputePipelineState(preprocess)

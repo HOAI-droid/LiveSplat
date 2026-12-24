@@ -2,6 +2,13 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 24.12.2026 – Nicht mehr warten
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E90 | Beim Öffnen eines Modells fallen die Splats von oben an ihren Platz (`SplatEntrance`, gerechnet im Shader `splat_preprocess`): die untersten zuerst, unterwegs klein, 1,8 s insgesamt und 0,6 s je Splat. Schalter „Splats fallen beim Öffnen“, Standard an; aus, wenn das System „Bewegung reduzieren“ verlangt | Wunsch des Nutzers. Braucht keinen Speicher und keine zweite Kopie, danach zeichnet der Renderer genau wie vorher | Nur beim ersten Öffnen, nicht beim Wechsel der Version und nicht, wenn man das Modell gerade schon beim Rechnen angesehen hat. Bildrate dabei auf dem iPhone offen |
+| E89 | Früher 3D-Blick: Während das Training läuft, zeigt die App das Modell schon in 3D, zum Drehen und in Räumen zum Laufen. Zum ersten Mal nach 1 min Training, wenn jedes Foto zweimal dran war, spätestens nach 2 min; danach höchstens alle 5 s ein neuer Stand. Ab der zweiten Runde und beim Nachschärfen wird erst getauscht, wenn das Modell besser ist. Solange sich jemand bewegt, wartet das Training (`RunControl`), diese Zeit steht getrennt im Messbericht. Der Viewer übernimmt danach den Blickwinkel | Wunsch des Nutzers: Die Wartezeit fühlt sich kürzer an. Gemessen (`Bench/README.md`): Ein Objekt hat nach einem Viertel der Zeit 28,0 von 31,4 dB; ein Raum ist da noch zerrupft und erst nach zwei Durchgängen durch die Fotos ordentlich, daher die Regel. Spätere Runden fallen zwischendurch ab, der Blick soll nie schlechter werden | Verpacken kostet höchstens rund 5 % zusätzlich zur Trainingszeit. Wer lange umsieht, wartet länger. Reicht der Speicher nicht, kommen die Zwischenstände ohne blickabhängige Farben oder gar nicht. Messen, Zuschneiden und Export bleiben dem fertigen Modell vorbehalten |
+
 ## 23.12.2026 – Schneller rechnen
 
 | Nr. | Entscheidung | Begründung | Folge |

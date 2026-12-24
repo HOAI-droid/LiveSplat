@@ -22,33 +22,70 @@ public struct SplatChunks: Sendable, Equatable {
 
     /// Reorders `cloud` by chunk; returns the reordered cloud and the chunks.
     public static func build(_ cloud: GaussianCloud, size: Float = 1) -> (GaussianCloud, SplatChunks) {
-        guard cloud.count > 0 else { return (cloud, SplatChunks(chunks: [], count: 0)) }
-        var keys = [(key: SIMD3<Int32>, index: Int)]()
-        keys.reserveCapacity(cloud.count)
-        for i in 0..<cloud.count {
-            let p = cloud.position(i) / size
-            keys.append((SIMD3(Int32(floor(p.x)), Int32(floor(p.y)), Int32(floor(p.z))), i))
-        }
-        keys.sort { a, b in
-            a.key.x != b.key.x ? a.key.x < b.key.x : a.key.y != b.key.y ? a.key.y < b.key.y : a.key.z != b.key.z ? a.key.z < b.key.z : a.index < b.index
-        }
-        let ordered = cloud.subset(keys.map(\.index))
-        var chunks: [Chunk] = []
-        var start = 0
-        while start < keys.count {
-            var end = start + 1
-            while end < keys.count && keys[end].key == keys[start].key { end += 1 }
+        let (order, ranges) = order(count: cloud.count, size: size, position: cloud.position)
+        let ordered = cloud.subset(order.map(Int.init))
+        return (ordered, SplatChunks(ranges: ranges, position: ordered.position, reach: { 3 * ordered.scale($0).max() }))
+    }
+
+    /// Bounding boxes around the splats of each range with their reach.
+    init(ranges: [Range<Int>], position: (Int) -> SIMD3<Float>, reach: (Int) -> Float) {
+        chunks = ranges.map { range in
             var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), hi = -lo
-            for i in start..<end {
-                let p = ordered.position(i)
-                let r = 3 * ordered.scale(i).max()
+            for i in range {
+                let p = position(i), r = reach(i)
                 lo = pointwiseMin(lo, p - r)
                 hi = pointwiseMax(hi, p + r)
             }
-            chunks.append(Chunk(range: start..<end, min: lo, max: hi))
-            start = end
+            return Chunk(range: range, min: lo, max: hi)
         }
-        return (ordered, SplatChunks(chunks: chunks, count: cloud.count))
+        count = ranges.last?.upperBound ?? 0
+    }
+
+    init(chunks: [Chunk], count: Int) {
+        self.chunks = chunks
+        self.count = count
+    }
+
+    /// Splats cube by cube (by x, y, z), in their old order inside a cube,
+    /// and the range of each cube. A counting sort: a running training packs
+    /// its splats every few seconds (E89).
+    static func order(count n: Int, size: Float = 1, position: (Int) -> SIMD3<Float>) -> (order: [UInt32], ranges: [Range<Int>]) {
+        guard n > 0 else { return ([], []) }
+        var ids: [SIMD3<Int32>: Int32] = [:], cells: [SIMD3<Int32>] = [], counts: [Int] = []
+        var last: (cell: SIMD3<Int32>, id: Int32)?
+        var of = [Int32](repeating: 0, count: n)
+        for i in 0..<n {
+            let p = position(i) / size
+            // Far outside (or not a number): the outermost cube instead of a crash.
+            func whole(_ v: Float) -> Int32 { v.isNaN ? 0 : Int32(min(1e6, max(-1e6, floor(v)))) }
+            let cell = SIMD3(whole(p.x), whole(p.y), whole(p.z))
+            if last?.cell != cell {
+                if let id = ids[cell] { last = (cell, id) } else {
+                    last = (cell, Int32(cells.count))
+                    ids[cell] = last!.id
+                    cells.append(cell)
+                    counts.append(0)
+                }
+            }
+            of[i] = last!.id
+            counts[Int(last!.id)] += 1
+        }
+        let sorted = cells.indices.sorted { i, j in
+            let a = cells[i], b = cells[j]
+            return a.x != b.x ? a.x < b.x : a.y != b.y ? a.y < b.y : a.z < b.z
+        }
+        var next = [Int](repeating: 0, count: cells.count), ranges: [Range<Int>] = [], start = 0
+        for c in sorted {
+            next[c] = start
+            ranges.append(start..<start + counts[c])
+            start += counts[c]
+        }
+        var order = [UInt32](repeating: 0, count: n)
+        for i in 0..<n {
+            order[next[Int(of[i])]] = UInt32(i)
+            next[Int(of[i])] += 1
+        }
+        return (order, ranges)
     }
 
     /// Whether any part of the box can be in front of the camera and inside
@@ -70,10 +107,11 @@ public struct SplatChunks: Sendable, Equatable {
     }
 
     /// Visible splat ranges, adjacent ones merged, as (first slot, first
-    /// splat) pairs for the renderer, and the total visible count.
-    public func visibleRanges(camera: RenderCamera) -> (table: [UInt32], visible: Int) {
+    /// splat) pairs for the renderer, and the total visible count. Splats may
+    /// be up to `lift` above their places.
+    public func visibleRanges(camera: RenderCamera, lift: Float = 0) -> (table: [UInt32], visible: Int) {
         var merged: [Range<Int>] = []
-        for chunk in chunks where Self.isVisible(min: chunk.min, max: chunk.max, camera: camera) {
+        for chunk in chunks where Self.isVisible(min: chunk.min, max: chunk.max + SIMD3(0, lift, 0), camera: camera) {
             if let last = merged.last, last.upperBound == chunk.range.lowerBound {
                 merged[merged.count - 1] = last.lowerBound..<chunk.range.upperBound
             } else {

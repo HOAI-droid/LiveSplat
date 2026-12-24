@@ -5,7 +5,7 @@ import Foundation
 
 /// Orbit camera around a target for the viewer: yaw about +Y, pitch above
 /// the horizon, distance in meters.
-public struct OrbitCamera: Equatable, Sendable, Codable {
+public struct OrbitCamera: Hashable, Sendable, Codable {
     public var target: SIMD3<Float>
     public var distance: Float
     public var yaw: Float
@@ -110,6 +110,12 @@ public struct OrbitCamera: Equatable, Sendable, Codable {
         let step = min(far, far * min(1, 5 * seconds) + 0.05 * seconds, 5 * seconds)
         target += way / far * step
         return far - step <= 0.01
+    }
+
+    /// Where the viewer starts: inside for scans of rooms and facades (nil
+    /// otherwise), and outside.
+    public static func starts(in cloud: GaussianCloud, mode: ScanMode?, cameras: [Pose]) -> (inside: OrbitCamera?, outside: OrbitCamera) {
+        (mode == nil || mode == .component ? nil : start(in: cloud, cameras: cameras), framing(cloud))
     }
 
     /// Meters at the target per point of a view `height` points high.

@@ -50,9 +50,9 @@
       "id": "sharp",
       "name": "SHARP",
       "purpose": "Single photo to splats (phase 2)",
-      "license": "unknown",
-      "licenseURL": "https://github.com/apple/ml-sharp",
-      "clearance": "unresolved",
+      "license": "Apple Machine Learning Research Model License",
+      "licenseURL": "https://github.com/apple/ml-sharp/blob/main/LICENSE_MODEL",
+      "clearance": "research",
       "bundledResource": null
     }
   ]

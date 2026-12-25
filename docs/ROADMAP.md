@@ -26,6 +26,7 @@ Stand: 22.12.2026 – Umbau auf Qualität des Endergebnisses (E63–E65). Als N�
 - [x] Versionen behalten und vergleichen (E79), Messbericht (E80), automatisch rechnen (E81), Maße mit Toleranz (E82), Modell im Raum ansehen (E83), Weiter scannen (E84), Scan-Qualität berichtigt (E85). **Offen:** alles davon auf dem iPhone ausprobieren
 - [x] Schneller rechnen: Rückwärtsrechnung in Gruppen (E86), „Automatisch“ bricht nutzlose Runden früh ab (E88); Teilbilder nach TurboGS, vereinfachtes SSIM und Auflösungsplan gemessen und verworfen (E87). **Offen:** Gewinn von E86 auf dem iPhone oder Mac ablesen („Rechenkern“ im Messbericht)
 - [x] Früher 3D-Blick: Modell nach 1 bis 2 min in 3D ansehen, während das Training weiterläuft (E89), Splats fallen beim Öffnen an ihren Platz (E90). **Offen:** beides auf dem iPhone ausprobieren, vor allem Ruckeln beim Umsehen und Speicher
+- [x] Kippen des iPhones bewegt das Modell räumlich (E91). **Offen:** Stärke, Richtung und Ruckeln auf dem iPhone prüfen
 - [ ] Training schon während des Scans prüfen (Vorbild Dinovi, trainiert laut Entwickler mit Brush in kurzen Pausen). Widerspricht der jetzigen Regel „gerechnet wird erst danach“, daher erst entscheiden
 - [ ] Toleranz der Maße (E82) mit Lineal oder Laser am iPhone 16 Pro prüfen
 - [x] Erster Objekt-Scan auf dem iPhone (22.12.2026, Stand vor E70 und E71): Kranz auf einem Tisch, 2 × 5 min, 94 741 Splats, 40 bis 83 ms je Bild

@@ -2,6 +2,12 @@
 
 Neue Einträge oben anfügen. Jede Entscheidung mit Datum, Begründung und dem, was sie ausschließt.
 
+## 25.12.2026 – Effekte
+
+| Nr. | Entscheidung | Begründung | Folge |
+| --- | --- | --- | --- |
+| E91 | Kippen des iPhones bewegt im Viewer die Kamera um den Punkt in der Bildmitte (`TiltEffect`): bis 12° von außen, bis 6° im Raum (bei 1,5 m rund 16 cm). Gerechnet aus der Drehrate des Bewegungssensors. Über 20° Neigung wandert die Ruhelage mit, Zittern bis 0,25° ändert nichts. Standard an, Schalter „Beim Kippen räumlich bewegen“, aus bei „Bewegung reduzieren“ | Wunsch des Nutzers. Nahes verschiebt sich gegen Fernes, das Modell wirkt räumlich, ohne den Finger zu benutzen. Keine neue Abhängigkeit, keine Berechtigung nötig | Ruht beim Messen, bei sichtbaren Maßen, beim Zuschneiden und im Versionsvergleich, und während des Trainings, weil es dort die Berechnung anhielte. Liegt das iPhone still, zeichnet nichts. SHARP (3D aus einem einzelnen Foto) bleibt draußen: Die Lizenz des Modells erlaubt nur nicht kommerzielle Forschung und schließt Produktentwicklung aus |
+
 ## 24.12.2026 – Nicht mehr warten
 
 | Nr. | Entscheidung | Begründung | Folge |

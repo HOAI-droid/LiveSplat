@@ -12,7 +12,8 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 - 23.12.2026, unter Linux gemessen, noch nicht auf dem Gerät: Versionen (E79), Messbericht (E80), Automatik (E81), Maße mit Toleranz (E82), Modell im Raum ansehen (E83), Weiter scannen (E84), Scan-Qualität berichtigt (E85).
 - 23.12.2026: Schneller rechnen: Rückwärtsrechnung in Gruppen mit Selbstprüfung (E86) und „Automatisch“ bricht nutzlose Runden früh ab (E88). TurboGS-Idee, vereinfachtes SSIM und Auflösungsplan gebaut, gemessen und verworfen (E87).
 - 24.12.2026: Früher 3D-Blick während des Trainings (E89) und Splats, die beim Öffnen an ihren Platz fallen (E90). Unter Linux geprüft, noch nicht in Xcode oder auf dem Gerät.
-- **Offen:** Gewinn von E86 auf einer echten GPU (Zeile „Rechenkern“ im Messbericht), E78 bis E90 auf dem iPhone, Toleranz mit Lineal prüfen, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
+- 25.12.2026: Kippen des iPhones bewegt das Modell räumlich (E91). Unter Linux geprüft, noch nicht in Xcode oder auf dem Gerät.
+- **Offen:** Gewinn von E86 auf einer echten GPU (Zeile „Rechenkern“ im Messbericht), E78 bis E91 auf dem iPhone, Toleranz mit Lineal prüfen, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -116,7 +117,7 @@ Packages/
     Depth/           Tiefe verdichten (GPU-Filter, Core ML)
     SplatModel/      Datenstrukturen, kompakte Formate, Chunks, Schnitte, Objekt-Vorschlag, Versionen (E79)
     Trainer/         SceneTrainer mit Metal-Kernels, Verdichtung, Ablauf (ScanReconstructor), Pause beim Umsehen (RunControl), CPU-Referenz
-    Renderer/        Sortierung, Rasterizer, MetalFX, Kamera, Ansichten (Scan-Qualität, Overdraw), Maße, Aufstellen im Raum (E83), fallende Splats (E90)
+    Renderer/        Sortierung, Rasterizer, MetalFX, Kamera, Ansichten (Scan-Qualität, Overdraw), Maße, Aufstellen im Raum (E83), fallende Splats (E90), Kippen (E91)
     Mesh/            Splats und LiDAR zu Dreiecksnetz, Textur aus den Fotos (E75)
     Export/          ply, spz, glTF KHR, Netze (GLB, USDZ, OBJ, STL), Nerfstudio, COLMAP
     Models/          Modell-Registry mit Lizenzfeld (model-registry.json)

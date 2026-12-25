@@ -36,7 +36,7 @@ Diese Tabelle ist mit `Packages/LiveSplatCore/Sources/LiveSplatCore/Models/model
 | [Depth Anything V2 Small, Core ML](https://huggingface.co/apple/coreml-depth-anything-v2-small) | Tiefe ohne LiDAR (F1) | Apache 2.0 | App Store | geprüft |
 | [DepthPro2-B, Core ML](https://huggingface.co/twn39/DepthPro2-B-CoreML) | metrische Tiefe ohne LiDAR | Apple AMLR, nur nichtkommerzielle Forschung | Forschung | nicht für den App Store |
 | [Learn2Splat](https://autonomousvision.github.io/learn2splat/) | Vorlage gelernter Optimierer (F7) | nicht angegeben | offen | klären |
-| [SHARP](https://github.com/apple/ml-sharp) | Einzelfoto zu Splats (Phase 2) | nicht geprüft | offen | klären |
+| [SHARP](https://github.com/apple/ml-sharp) | Einzelfoto zu Splats (Phase 2) | Code: Apple Sample Code License. Modell: Apple ML Research Model License, nur nicht kommerzielle Forschung, keine Produktentwicklung (gelesen 25.12.2026) | Forschung | nicht für den App Store |
 
 ## Datensätze
 

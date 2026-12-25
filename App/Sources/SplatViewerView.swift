@@ -1,5 +1,6 @@
 // Viewer for splat files. Scans of rooms and facades open from inside, at one
 // of the recorded camera positions; objects and imported files from outside.
+import CoreMotion
 import LiveSplatCore
 import MetalKit
 import QuartzCore
@@ -113,6 +114,10 @@ struct SplatViewerView: View {
     @State private var falling = false
     @AppStorage(FallingSplats.storageKey) private var fallsOnOpening = true
 
+    // Tilting (E91)
+    @AppStorage("viewer.tilt") private var tilting = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     // Cutting (E74)
     /// Shape being adjusted: what it would remove is shown in red.
     @State private var pendingCut: SplatCut?
@@ -157,6 +162,11 @@ struct SplatViewerView: View {
 
     /// Rooms are for walking, objects for circling.
     private var walks: Bool { inside && scanMode == .room }
+    /// Not where a still picture matters or lines are drawn over it.
+    private var tilts: Bool {
+        tilting && !reduceMotion && !measuring && measurements.segments.isEmpty && !cutting && comparison == nil
+            && roomModel == nil && !exporting
+    }
     private var isCut: Bool { notes.clip != nil || !notes.cuts.isEmpty }
 
     var body: some View {
@@ -286,8 +296,8 @@ struct SplatViewerView: View {
     private func scene(_ renderer: MetalSplatRenderer) -> some View {
         GeometryReader { geometry in
             MetalSplatView(renderer: renderer, orbit: $orbit, version: renderVersion, upscale: upscale, inside: inside,
-                           walk: walk, destination: $destination, falling: $falling,
-                           onTap: { tapped(at: $0, size: geometry.size) }, onDoubleTap: resetView)
+                           walk: walk, destination: $destination, falling: $falling, tilts: tilts,
+                           onTap: { tapped(at: $0, size: geometry.size, shown: $1) }, onDoubleTap: resetView)
                 .overlay {
                     if measuring || !measurements.segments.isEmpty {
                         MeasureOverlay(set: measurements, pending: pendingPoint, orbit: orbit, size: geometry.size)
@@ -415,9 +425,9 @@ extension SplatViewerView {
         orbit = (inside ? insideStart : nil) ?? outsideStart
     }
 
-    private func tapped(at location: CGPoint, size: CGSize) {
+    private func tapped(at location: CGPoint, size: CGSize, shown: OrbitCamera) {
         if comparison != nil { return }
-        if measuring { pick(at: location, size: size) } else if walks, !cutting { goTo(location, size: size) }
+        if measuring { pick(at: location, size: size) } else if walks, !cutting { goTo(location, size: size, from: shown) }
     }
 }
 
@@ -580,9 +590,8 @@ extension ModelVersion {
 
 extension SplatViewerView {
     /// A tap on the floor walks there, on furniture or a wall up to it.
-    private func goTo(_ location: CGPoint, size: CGSize) {
+    private func goTo(_ location: CGPoint, size: CGSize, from: OrbitCamera) {
         guard let cloud = shown ?? cloud else { return }
-        let from = orbit
         let camera = from.renderCamera(width: max(1, Int(size.width)), height: max(1, Int(size.height)))
         let pixel = SIMD2(Float(location.x), Float(location.y))
         Task {
@@ -1107,6 +1116,7 @@ extension SplatViewerView {
                 // R4, off by default until measured on the device.
                 Toggle("Hochskalieren (MetalFX)", systemImage: "arrow.up.left.and.arrow.down.right", isOn: $upscale)
                 Toggle("Splats fallen beim Öffnen", systemImage: "cloud.rain", isOn: $fallsOnOpening)
+                Toggle("Beim Kippen räumlich bewegen", systemImage: "gyroscope", isOn: $tilting)
             }
         } label: {
             Label("Ansichten", systemImage: "bookmark")
@@ -1168,7 +1178,10 @@ struct MetalSplatView: UIViewRepresentable {
     @Binding var destination: SIMD3<Float>?
     /// Lets the splats fall into their places (E90); false again once they lie there.
     var falling: Binding<Bool> = .constant(false)
-    var onTap: (CGPoint) -> Void = { _ in }
+    /// Tilting the phone moves the camera a little (E91).
+    var tilts = false
+    /// Place and the camera drawn there.
+    var onTap: (CGPoint, OrbitCamera) -> Void = { _, _ in }
     var onDoubleTap: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -1195,6 +1208,7 @@ struct MetalSplatView: UIViewRepresentable {
         if walk != .zero || destination != nil { coordinator.startWalking(view) }
         // Left in the middle of the fall (other view, other version): all in place.
         if falling.wrappedValue { coordinator.startFalling(view) } else { renderer.entranceTime = nil }
+        if tilts { coordinator.startTilting(view) }
         guard coordinator.orbit != orbit || coordinator.version != version || coordinator.upscale != upscale else { return }
         if coordinator.orbit != orbit { coordinator.moved(view) }
         coordinator.orbit = orbit
@@ -1202,6 +1216,8 @@ struct MetalSplatView: UIViewRepresentable {
         coordinator.upscale = upscale
         view.setNeedsDisplay()
     }
+
+    static func dismantleUIView(_ view: MTKView, coordinator: Coordinator) { coordinator.stopTilting() }
 
     @MainActor
     final class Coordinator: NSObject, MTKViewDelegate, UIGestureRecognizerDelegate {
@@ -1221,6 +1237,14 @@ struct MetalSplatView: UIViewRepresentable {
         private var falls = false
         /// Time of the first picture of the fall.
         private var fallBegan: CFTimeInterval?
+        private var tilt = TiltEffect()
+        private lazy var sensor = CMMotionManager()
+        /// Asks the sensor while the picture follows it; also ends the effect gently.
+        private var tiltLink: CADisplayLink?
+        private var lastTilt: CFTimeInterval?
+        private weak var tiltView: MTKView?
+        /// What is on the screen.
+        private var shown: OrbitCamera { tilt.applied(to: orbit, inside: parent.inside) }
 
         init(_ parent: MetalSplatView) {
             self.parent = parent
@@ -1286,7 +1310,52 @@ struct MetalSplatView: UIViewRepresentable {
         }
 
         @objc private func doubleTap(_ gesture: UITapGestureRecognizer) { parent.onDoubleTap() }
-        @objc private func tap(_ gesture: UITapGestureRecognizer) { parent.onTap(gesture.location(in: gesture.view)) }
+        @objc private func tap(_ gesture: UITapGestureRecognizer) { parent.onTap(gesture.location(in: gesture.view), shown) }
+
+        // MARK: Tilting (E91)
+
+        func startTilting(_ view: MTKView) {
+            guard tiltLink == nil, sensor.isDeviceMotionAvailable else { return }
+            tiltView = view
+            sensor.deviceMotionUpdateInterval = 1 / 60
+            sensor.startDeviceMotionUpdates()
+            let link = CADisplayLink(target: self, selector: #selector(followTilt(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            tiltLink = link
+        }
+
+        /// The link holds on to this object, so it has to end with the view.
+        func stopTilting() {
+            guard let tiltLink else { return }
+            tiltLink.invalidate()
+            self.tiltLink = nil
+            lastTilt = nil
+            sensor.stopDeviceMotionUpdates()
+        }
+
+        @objc private func followTilt(_ link: CADisplayLink) {
+            guard let view = tiltView else { return stopTilting() }
+            let seconds = Float(link.timestamp - (lastTilt ?? link.timestamp))
+            lastTilt = link.timestamp
+            var changed = false
+            if parent.tilts {
+                guard let rate = sensor.deviceMotion?.rotationRate else { return }
+                let turns = switch view.window?.windowScene?.effectiveGeometry.interfaceOrientation {
+                case .landscapeRight: 1
+                case .portraitUpsideDown: 2
+                case .landscapeLeft: 3
+                default: 0
+                }
+                changed = tilt.turn(rate: SIMD3(Float(rate.x), Float(rate.y), Float(rate.z)), seconds: seconds, quarterTurns: turns)
+            } else {
+                changed = tilt.release(seconds: seconds)
+                if tilt.isResting { stopTilting() }
+            }
+            guard changed else { return }
+            moved(view)
+            view.setNeedsDisplay()
+        }
 
         // MARK: Drawing
 
@@ -1380,7 +1449,7 @@ struct MetalSplatView: UIViewRepresentable {
             guard let queue, let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
                   let commandBuffer = queue.makeCommandBuffer() else { return }
             let size = view.drawableSize
-            let width = Int(size.width), height = Int(size.height)
+            let width = Int(size.width), height = Int(size.height), orbit = shown
             motion.update(secondsPerPixel: renderer.timer.secondsPerPixel, fullPixels: width * height)
             var factor: Float = upscale ? MetalFXUpscaler.defaultFactor : 1
             if moving { factor = min(factor, motion.factor) }

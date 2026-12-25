@@ -57,6 +57,7 @@ Ist „Personen ausblenden“ an (Standard), sucht die App nach dem Scan in jede
 Räume öffnen von innen, Bauteile von außen. Doppeltippen führt zurück zum Start.
 
 - **Laufen (nur Räume):** Der Joystick unten links bewegt dich auf gleicher Höhe. Mit dem anderen Daumen daneben wischen heißt umsehen. Ein Tipp auf den Boden geht dorthin.
+- **Kippen:** Neigst du das iPhone leicht, siehst du ein Stück um die Dinge herum. Beim Messen und Zuschneiden ruht das. Abschaltbar im Menü „Ansichten“.
 - **Umkreisen:** Der Knopf mit den Pfeilen wechselt zur Ansicht von außen, der Knopf mit der Figur zurück.
 - **Zwei Finger** verschieben, auf- und zuziehen geht vor und zurück oder zoomt.
 

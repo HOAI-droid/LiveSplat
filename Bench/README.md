@@ -393,7 +393,7 @@ Die Schwelle von 0,6 dB beendet das Objekt nach Runde 3 und den Raum nach Runde 
 
 ### Fallende Splats (E90)
 
-Unter Linux mit dem als C++ übersetzten Shader gezeichnet (Raum mit 909 633 und Objekt mit 104 934 Splats). `SplatEntrance.state` und `entranceState` im Shader stimmen bei 20 000 zufälligen Werten auf 0,0000012 überein. Während des Falls höchstens so viele Schichten je Pixel wie am Ende (Raum 2, 18, 55, 64, danach 64), es sollte also nicht langsamer sein als das ruhende Modell. Auf dem iPhone nicht gemessen.
+Unter Linux mit dem als C++ übersetzten Shader gezeichnet (Raum mit 909 633 und Objekt mit 104 934 Splats). `SplatEntrance.state` und `entranceState` im Shader stimmen bei 20 000 zufälligen Werten auf 0,0000012 überein. Während des Falls höchstens so viele Schichten je Pixel wie am Ende (Raum nach 0,4 / 0,8 / 1,1 / 1,4 s: 0, 33, 60, 62, danach 62; am 25.12.2026 mit richtiger Fallrichtung wiederholt, die ARKitScenes-Räume haben Z statt Y oben), es sollte also nicht langsamer sein als das ruhende Modell. Auf dem iPhone nicht gemessen.
 
 ### Schneller rechnen: was nichts gebracht hat (E87)
 

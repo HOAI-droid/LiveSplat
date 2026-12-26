@@ -9,10 +9,24 @@ import Testing
         let mb = 1 << 20, splats = 1_110_000, pixels = 960 * 720, photo = pixels * 4
         let free = TrainingMemory.free(available: UInt64(2150 * mb), used: UInt64(1226 * mb))
         let room = TrainingMemory.photos(splats: splats, pixels: pixels, free: free), count = min(266, room / photo)
-        #expect(count >= 106 && count < 266, "\(count)")
+        #expect(count >= 200, "\(count)")
         let peak = 1226 * mb + splats * TrainingMemory.perSplat + pixels * TrainingMemory.perPixel + TrainingMemory.fixed + count * photo
         #expect(peak <= Int(SplatBudget.peakCeilingBytes))
         #expect(TrainingMemory.photos(splats: 3_000_000, pixels: pixels, free: free) == 0)
+    }
+
+    /// The second report: 295 photos, 1629 MB used with the splats just read,
+    /// 1746 MB available. The first plan refused although there was room.
+    @Test func theRunThatWasRefusedFits() {
+        let mb = 1 << 20, splats = 930_000, pixels = 960 * 720, photo = pixels * 4 + TrainingMemory.perPhoto
+        let free = TrainingMemory.free(available: UInt64(1746 * mb), used: UInt64(1629 * mb))
+        #expect(TrainingMemory.photos(splats: splats, pixels: pixels, free: free, loaded: splats * 152) / photo >= 295 * 3 / 10)
+        // Without what the viewer held (about 800 MB) all of them do.
+        #expect(TrainingMemory.photos(splats: splats, pixels: pixels, free: free + 800 * mb, loaded: splats * 152) / photo >= 295)
+        // While they load: enough for the working buffers is left, or it stops.
+        #expect(!TrainingMemory.isShort(splats: splats, pixels: pixels, available: UInt64(700 * mb)))
+        #expect(TrainingMemory.isShort(splats: splats, pixels: pixels, available: UInt64(500 * mb)))
+        #expect(GaussianCloud(count: 1000, shDegree: 2).bytes == 152_000)
     }
 
     @Test func spreadsEvenly() {

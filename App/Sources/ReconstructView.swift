@@ -79,6 +79,7 @@ final class ReconstructModel {
     private(set) var stopping = false
     @ObservationIgnored private var control = RunControl()
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var closed = false
     @ObservationIgnored private var recorder: RunRecorder?
     /// Report of this run, once it has ended.
     private(set) var report: RunReport?
@@ -142,6 +143,14 @@ final class ReconstructModel {
         recorder?.setPaused(value)
     }
 
+    /// The view is gone: the viewer that opens next needs the memory.
+    func close() {
+        stop()
+        closed = true
+        live?.renderer.unload()
+        (live, preview) = (nil, nil)
+    }
+
     /// Ends the training; the result so far is written.
     func stop() {
         stopping = true
@@ -159,6 +168,7 @@ final class ReconstructModel {
         self.progress.model = nil
         if let picture { preview = picture }
         guard let model = progress.model, let starts else { return }
+        guard !closed else { return }
         // Without a view in 3D the pictures go on.
         if live == nil { live = try? LiveModel(starts: starts, walks: mode == .room) }
         live?.show(model)
@@ -496,7 +506,7 @@ struct ReconstructView: View {
             model.start(quality, continuing: continuing)
         }
         .onDisappear {
-            model.stop()
+            model.close()
             UIApplication.shared.isIdleTimerDisabled = false
         }
         // Already when leaving, not only in the background: the running GPU step still has to end.

@@ -185,7 +185,7 @@ public final class SceneTrainer {
         "scene_backward", "scene_update", "scene_pose_reduce",
     ]
 
-    public init(cloud: GaussianCloud, views: [View], parameters: Parameters = .init(),
+    public init(cloud: consuming GaussianCloud, views: [View], parameters: Parameters = .init(),
                 device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(),
                 mask: (Int) throws -> PersonMask? = { _ in nil },
                 image: (Int) throws -> ColorImage) throws {
@@ -228,6 +228,18 @@ public final class SceneTrainer {
             return b
         }
 
+        // Splats first: their copy is given back before the photos need the room.
+        let count = cloud.count
+        self.count = count
+        params = try make(count * stride * 4)
+        moment1 = try make(count * stride * 4)
+        moment2 = try make(count * stride * 4)
+        stats = try make(count * 16)
+        screen = try make(count * 40)
+        cloud.normalizeRotations()
+        Self.interleave(cloud, degree: shDegree, into: params.contents().bindMemory(to: Float.self, capacity: max(1, count * stride)), stride: stride)
+        cloud = GaussianCloud(count: 0, shDegree: 0)
+
         // Photos: full resolution, then the 2 x 2 box average, packed RGBA8.
         let halves = parameters.startsAt < parameters.coarseUntil
         var offsets: [(full: Int, half: Int)] = [], total = 0
@@ -266,16 +278,6 @@ public final class SceneTrainer {
         self.weights = weights
         PhotometricLoss.kernel.withUnsafeBytes { _ = memcpy(weights.contents(), $0.baseAddress!, $0.count) }
 
-        let count = cloud.count
-        self.count = count
-        params = try make(count * stride * 4)
-        moment1 = try make(count * stride * 4)
-        moment2 = try make(count * stride * 4)
-        stats = try make(count * 16)
-        screen = try make(count * 40)
-        var start = cloud
-        start.normalizeRotations()
-        Self.interleave(start, degree: shDegree, into: params.contents().bindMemory(to: Float.self, capacity: max(1, count * stride)), stride: stride)
     }
 
     private static func pack(_ img: ColorImage, full: UnsafeMutablePointer<UInt32>, half: UnsafeMutablePointer<UInt32>?) {
@@ -634,6 +636,8 @@ public final class SceneTrainer {
             }
             if step - lastDensify >= p.densifyEvery, fraction >= p.densifyFrom {
                 lastDensify = step
+                // Nobody reads them now, and a second copy of the splats needs the room.
+                freeWork()
                 try densify(grow: fraction < p.densifyUntil, half: isCoarse(fraction))
             }
         }

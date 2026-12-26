@@ -433,14 +433,20 @@ Raum 45260920, 975 149 Splats, 185 Fotos bei 960 px, Metal-Kernels als C++. 26.1
 | jetzt, alle Fotos (ohne die halb großen, die nur am Anfang des Lernplans gebraucht werden) | 1500 MB |
 | jetzt, gut die Hälfte der Fotos (`--photo-memory 260`) | **1285 MB** |
 
-Die Planung rechnet für den mittleren Fall mit rund 1650 MB, liegt also auf der sicheren Seite. Das stückweise Schreiben der Datei spart dazu rund 500 Byte je Splat (gerechnet).
+Das stückweise Schreiben der Datei spart dazu rund 500 Byte je Splat (gerechnet).
 
-Weniger Fotos schaden nicht (je 250 Schritte nach 200, 320 px, bewertet bei 480 px):
+Weniger Fotos schaden bis etwa 30 % nicht (je 250 Schritte nach 200, 320 px, bewertet bei 480 px):
 
 | | nie gesehene Bilder | ruhige Hälfte |
 | --- | ---: | ---: |
 | alle 185 Fotos | 25,02 dB / 0,881 | 25,66 dB / 0,875, 27 % |
 | 92 Fotos | 25,10 dB / 0,882 | 25,90 dB / 0,880, 29 % |
+| 54 Fotos (Untergrenze der App) | 25,07 dB / 0,877 | 25,78 dB / 0,874, 29 % |
+| 37 Fotos | 24,86 dB / 0,873 | 25,37 dB / 0,866, 27 % |
+
+Bei viel längerem Training kann der Abstand größer werden; das ist nicht gemessen.
+
+**Nachgemessen (E99).** Derselbe Raum, alle Fotos bei 960 px, 6 Schritte. Splats vor den Fotos laden und Arbeitspuffer vor dem Teilen zurückgeben: Spitze **1392 MB** statt 1534 MB. Der Plan rechnet dafür mit rund 1430 MB. Gemessen je Schritt: höchstens 0,8 Mio. Paare aus Splat und Kachel (je 20 Byte), nicht die vorher angesetzten 200 MB.
 
 ### Einrastende Messpunkte (E95)
 

@@ -343,6 +343,7 @@ struct SplatViewerView: View {
             // A cover over the view is no reason to stop.
             guard roomModel == nil else { return }
             background.leave(scan)
+            release()
         }
         .onChange(of: notes) { old, new in
             saveNotes()
@@ -707,6 +708,13 @@ extension SplatViewerView {
     private func busy(_ seconds: Double) {
         background.looking(seconds)
         gate.hold(seconds)
+    }
+
+    /// Closed: a computation that starts next needs the memory. Should the
+    /// view come back, it loads everything again.
+    private func release() {
+        renderer?.unload()
+        (renderer, cloud, shown, quality, comparison) = (nil, nil, nil, nil, nil)
     }
 
     private func loadDetails() async {
@@ -1428,7 +1436,7 @@ struct FrameTimeBadge: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-            let ms = timer.meanMilliseconds
+            let ms = timer.movingMilliseconds ?? timer.meanMilliseconds
             GlassCapsule {
                 Text(Self.short(splats))
                 Rectangle().fill(.white.opacity(0.3)).frame(width: 1, height: 16)
@@ -1437,7 +1445,7 @@ struct FrameTimeBadge: View {
             }
             .lineLimit(1)
             .fixedSize()
-            .accessibilityLabel(Text("\(splats) Splats, \(String(format: "%.1f", ms)) Millisekunden GPU-Zeit pro Bild"))
+            .accessibilityLabel(Text("\(splats) Splats, \(String(format: "%.1f", ms)) Millisekunden GPU-Zeit pro Bild beim Bewegen"))
         }
     }
 
@@ -1828,6 +1836,7 @@ struct MetalSplatView: UIViewRepresentable {
                 let last = renderer.timer.last
                 motion.moved(seconds: last.seconds, frame: last.frame, since: CACurrentMediaTime() - movingSince)
             }
+            renderer.isMoving = moving
             // The full detail comes back as soon as the camera rests.
             renderer.details?.limit = moving ? motion.photos : nil
             if factor < 1, upscaler?.outputSize.width != width || upscaler?.outputSize.height != height || upscaler?.factor != factor {

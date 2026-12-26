@@ -18,7 +18,9 @@ public enum CPURasterizer {
 
     public static func render(_ cloud: GaussianCloud, camera: RenderCamera, background: SIMD3<Float> = .zero) -> Image {
         let w = camera.intrinsics.width, h = camera.intrinsics.height
-        let projected = project(cloud, camera: camera)
+        // Only those in the picture: a record for every splat of a room would be large.
+        var projected: [ProjectedSplat?] = []
+        for i in 0..<cloud.count { if let p = Projection.project(cloud: cloud, index: i, camera: camera) { projected.append(p) } }
         let bins = TileBins.build(projected, width: w, height: h)
         var pixels = [Float](repeating: 0, count: w * h * 3)
         let s = Projection.tileSize

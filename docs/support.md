@@ -60,6 +60,7 @@ Räume öffnen von innen, Bauteile von außen. Doppeltippen führt zurück zum S
 
 - **Laufen (nur Räume):** Der Joystick unten links bewegt dich auf gleicher Höhe. Mit dem anderen Daumen daneben wischen heißt umsehen. Ein Tipp auf den Boden geht dorthin.
 - **Kippen:** Neigst du das iPhone leicht, siehst du ein Stück um die Dinge herum. Beim Messen und Zuschneiden ruht das. Stärke und Bewegung (direkt, weich, sehr weich) stehen in den Einstellungen.
+- **Zahl unten links:** Anzahl der Splats und Rechenzeit je Bild beim Bewegen. Bis 16 ms läuft es flüssig, darüber wird sie gelb.
 - **Umkreisen:** Der Knopf mit den Pfeilen wechselt zur Ansicht von außen, der Knopf mit der Figur zurück.
 - **Zwei Finger** verschieben, auf- und zuziehen geht vor und zurück oder zoomt.
 

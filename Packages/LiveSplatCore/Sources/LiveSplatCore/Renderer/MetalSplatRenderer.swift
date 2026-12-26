@@ -14,14 +14,20 @@ public final class FrameTimer: @unchecked Sendable {
     private var samples: [Double] = []
     private var perPixel = 0.0
     private var count = 0
+    private var moving: [Double] = []
     private let window: Int
 
     public init(window: Int = 60) { self.window = window }
 
-    public func record(seconds: Double, pixels: Int = 0) {
+    /// `moving`: drawn while the camera moved.
+    public func record(seconds: Double, pixels: Int = 0, moving isMoving: Bool = false) {
         lock.lock()
         defer { lock.unlock() }
         if pixels > 0 { perPixel = seconds / Double(pixels) }
+        if isMoving {
+            moving.append(seconds)
+            if moving.count > window { moving.removeFirst(moving.count - window) }
+        }
         samples.append(seconds)
         count += 1
         if samples.count > window { samples.removeFirst(samples.count - window) }
@@ -36,6 +42,12 @@ public final class FrameTimer: @unchecked Sendable {
 
     /// GPU time of the latest frame.
     public var last: (seconds: Double, frame: Int) { lock.withLock { (samples.last ?? 0, count) } }
+
+    /// Mean GPU time (ms) of the latest pictures drawn during a movement: they
+    /// decide whether it looks smooth, a sharp picture at rest may take longer.
+    public var movingMilliseconds: Double? {
+        lock.withLock { moving.isEmpty ? nil : moving.reduce(0, +) / Double(moving.count) * 1000 }
+    }
 
     /// Mean GPU time per frame in milliseconds over the window.
     public var meanMilliseconds: Double {
@@ -63,6 +75,8 @@ public final class MetalSplatRenderer {
     public var overdraw = false
     /// Seconds since the splats began to fall into their places (E90); nil: all are there.
     public var entranceTime: Float?
+    /// Set while the camera moves, for the time measurement only.
+    public var isMoving = false
     /// What the photos show beyond the splats (E92); nil: only the splats.
     public var details: MetalPhotoDetails?
     /// Draws the splats of another renderer, with the photos on the screen, whatever its own camera is.
@@ -236,6 +250,16 @@ public final class MetalSplatRenderer {
         splatCount = n
     }
 
+    /// Gives back all memory of the splats and photos; draws nothing until the
+    /// next `load`. For a view that closes: SwiftUI may hold on to it for a while.
+    public func unload() {
+        (core, rest, records, counters, planes, surfaceTarget, layers) = (nil, nil, nil, nil, nil, nil, nil)
+        (keys, values) = ([], [])
+        details = nil
+        chunks = SplatChunks(chunks: [], count: 0)
+        (splatCount, splatBytes, visibleCount) = (0, 0, 0)
+    }
+
     private func makeWorkingMemory(_ size: Int) throws {
         func empty(_ length: Int) throws -> any MTLBuffer {
             guard let b = device.makeBuffer(length: max(16, length), options: .storageModePrivate) else {
@@ -257,10 +281,10 @@ public final class MetalSplatRenderer {
 
     /// `depth` draws the surface instead of the colors, into a target of `depthFormat`.
     func encode(into commandBuffer: any MTLCommandBuffer, pass: MTLRenderPassDescriptor, camera: RenderCamera, depth: Bool) {
-        let timer = self.timer, pixels = camera.intrinsics.width * camera.intrinsics.height
+        let timer = self.timer, moving = isMoving, pixels = camera.intrinsics.width * camera.intrinsics.height
         commandBuffer.addCompletedHandler { cb in
             let t = cb.gpuEndTime - cb.gpuStartTime
-            if t > 0 { timer.record(seconds: t, pixels: pixels) }
+            if t > 0 { timer.record(seconds: t, pixels: pixels, moving: moving) }
         }
         var table: [UInt32] = []
         var n = splatCount

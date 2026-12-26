@@ -14,8 +14,9 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 - 24.12.2026: Früher 3D-Blick während des Trainings (E89) und Splats, die beim Öffnen an ihren Platz fallen (E90). Unter Linux geprüft, noch nicht in Xcode oder auf dem Gerät.
 - 25.12.2026: Kippen des iPhones bewegt das Modell räumlich (E91). Unter Linux geprüft, noch nicht in Xcode oder auf dem Gerät.
 - 26.12.2026: Tempo zuerst: Fotodetails im Viewer (E92), 1½ min Standarddauer (E93), Weiterrechnen im Viewer bis zum guten Export (E94), Vorarbeit beim Scannen, Setzen fast dreimal so schnell (E96). Messpunkte verschieben und einrasten mit Lupe und Haptik (E95). Unter Linux gemessen und geprüft, noch nicht in Xcode oder auf dem Gerät.
-- 26.12.2026, erster Test von E92 bis E96 auf dem iPhone 16 Pro: baut und läuft, Bilder sehr scharf. Zwei Fehler: Absturz beim Weiterrechnen im Viewer (Speicher, behoben mit E97) und Ruckeln, 47 ms je Bild mit Fotodetails (E98: weniger Fotos beim Bewegen, weiches Kippen, Einstellungsmenü). Beides noch nicht auf dem Gerät geprüft.
-- **Offen:** Gewinn von E86 auf einer echten GPU (Zeile „Rechenkern“ im Messbericht), E78 bis E98 auf dem iPhone, Toleranz mit Lineal prüfen, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
+- 26.12.2026, erster Test von E92 bis E96 auf dem iPhone 16 Pro: baut und läuft, Bilder sehr scharf. Zwei Fehler: Absturz beim Weiterrechnen im Viewer (Speicher, behoben mit E97) und Ruckeln, 47 ms je Bild mit Fotodetails (E98: weniger Fotos beim Bewegen, weiches Kippen, Einstellungsmenü). Danach auf dem Gerät: kein Absturz mehr, 27 bis 35 ms (Bewegung und Standbild gemischt), aber „Nachschärfen“ wurde bei 295 Fotos wegen Speicher abgelehnt.
+- 26.12.2026: Speicherplan nach Messung, Viewer gibt seinen Speicher beim Schließen frei, ms-Anzeige zeigt die Bewegung (E99). Unter Linux gemessen und geprüft, noch nicht auf dem Gerät.
+- **Offen:** Gewinn von E86 auf einer echten GPU (Zeile „Rechenkern“ im Messbericht), E78 bis E99 auf dem iPhone, Toleranz mit Lineal prüfen, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -123,7 +124,7 @@ Packages/
     Alignment/       Kameraposen aus Bildmerkmalen und LiDAR (Bündelausgleich), alten Ort wiederfinden (E84)
     Depth/           Tiefe verdichten (GPU-Filter, Core ML)
     SplatModel/      Datenstrukturen, kompakte Formate, Chunks, Schnitte, Objekt-Vorschlag, Versionen (E79)
-    Trainer/         SceneTrainer mit Metal-Kernels, Verdichtung, Ablauf (ScanReconstructor), Pause beim Umsehen (RunControl), Vorarbeit beim Scannen (E96), Weiterrechnen im Viewer (E94), Speicherplan (E97), CPU-Referenz
+    Trainer/         SceneTrainer mit Metal-Kernels, Verdichtung, Ablauf (ScanReconstructor), Pause beim Umsehen (RunControl), Vorarbeit beim Scannen (E96), Weiterrechnen im Viewer (E94), Speicherplan (E97, E99), CPU-Referenz
     Renderer/        Sortierung, Rasterizer, MetalFX, Kamera, Ansichten (Scan-Qualität, Overdraw), Maße, Aufstellen im Raum (E83), fallende Splats (E90), Kippen (E91), Fotodetails (E92), Einrasten (E95)
     Mesh/            Splats und LiDAR zu Dreiecksnetz, Textur aus den Fotos (E75)
     Export/          ply, spz, glTF KHR, Netze (GLB, USDZ, OBJ, STL), Nerfstudio, COLMAP

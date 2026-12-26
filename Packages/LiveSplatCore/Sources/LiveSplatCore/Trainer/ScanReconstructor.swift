@@ -225,7 +225,7 @@ public final class ScanReconstructor: @unchecked Sendable {
             case .noGPU: return "Die Berechnung braucht eine Metal-GPU."
             case .gpuMismatch(let d): return "Die GPU rechnet nicht wie erwartet (Abweichung \(d))."
             case .stateMismatch: return "Der gespeicherte Trainingsstand passt nicht zum Modell. Bitte neu berechnen."
-            case .noMemory: return "Für weiteres Training ist gerade zu wenig Speicher frei."
+            case .noMemory: return "Für weiteres Training ist gerade zu wenig Speicher frei. Bitte die App ganz schließen, neu öffnen und den Scan in der Liste gedrückt halten, dann „Nachschärfen“."
             case .cancelled: return "Abgebrochen."
             }
         }
@@ -240,6 +240,9 @@ public final class ScanReconstructor: @unchecked Sendable {
     public let scan: URL
     public var parameters: Parameters
     private let loadImage: ImageLoader
+    /// Set by tests.
+    var availableMemory: @Sendable () -> UInt64 = { SplatBudget.availableMemory() }
+    var freeMemory: @Sendable () -> Int = { TrainingMemory.free() }
 
     public init(scan: URL, parameters: Parameters = .init(), loadImage: ImageLoader? = nil) {
         self.scan = scan
@@ -558,7 +561,8 @@ public final class ScanReconstructor: @unchecked Sendable {
         let start = try place(frames) { progress(Progress(phase: .placing, fraction: $0)) }
         guard start.count > 0 else { throw ReconstructError.noSplats }
         let placeSeconds = elapsed(began.duration(to: clock.now))
-        let trainer = try makeTrainer(start: start, frames: frames)
+        let splatsBefore = start.count
+        let trainer = try makeTrainer(start: consume start, frames: frames)
         let auto = parameters.automatic
         var check: Double?
         let end = try train(trainer, from: 0, budget: auto?.first, round: auto == nil ? nil : (1, []), checkAt: auto?.checkAt, check: {
@@ -566,7 +570,7 @@ public final class ScanReconstructor: @unchecked Sendable {
             return true
         }, progress: progress)
         var summary = Summary(steps: trainer.step, seconds: end.seconds, keyframes: frames.count, width: trainer.photoWidth,
-                              splatsBefore: start.count, splatsAfter: trainer.count, psnr: end.psnr, cancelled: end.cancelled,
+                              splatsBefore: splatsBefore, splatsAfter: trainer.count, psnr: end.psnr, cancelled: end.cancelled,
                               pixelsBefore: alignment?.pixelsBefore, pixelsAfter: alignment?.pixelsAfter, maxShift: alignment?.maxShift,
                               alignSeconds: alignment?.seconds, placeSeconds: placeSeconds, note: end.note)
         summary.imagesWithPeople = people.count
@@ -604,9 +608,7 @@ public final class ScanReconstructor: @unchecked Sendable {
         #if canImport(Metal)
         let clock = ContinuousClock(), began = clock.now
         guard progress(Progress(phase: .placing, fraction: 0)) else { throw ReconstructError.cancelled }
-        guard let file = Self.result(in: scan) else { throw ReconstructError.noSplats }
         var state = try TrainingState.read(from: scan)
-        guard var start = state.restore(try GaussianPLY.read(contentsOf: file)) else { throw ReconstructError.stateMismatch }
         let stored = Dictionary(try ScanDatasetReader.frames(root: scan).map { ($0.imagePath, $0) }, uniquingKeysWith: { a, _ in a })
         var frames: [ScanFrameInfo] = [], gains: [SIMD3<Float>] = []
         for c in state.cameras {
@@ -615,13 +617,9 @@ public final class ScanReconstructor: @unchecked Sendable {
             frames.append(frame)
             gains.append(gain)
         }
-        guard progress(Progress(phase: .placing, fraction: 0.5)) else { throw ReconstructError.cancelled }
+        let (trainer, chosen) = try trainerThatFits(state, frames: frames, gains: gains, progress: progress)
         state.logScales = Data()
-        let splats = start.count, crops = cropping(start, frames)
-        let (chosen, width) = try photosThatFit(frames, splats: splats, crops: crops)
-        let trainer = try makeTrainer(start: start, frames: chosen.map { frames[$0] }, gains: chosen.map { gains[$0] }, continuing: (width, { crops(chosen[$0], $1) }))
-        // The trainer has its own copy.
-        start = GaussianCloud(count: 0, shDegree: 0)
+        let splats = trainer.count
         let before = try score(trainer)
         show(trainer, seconds: 0, round: nil, progress)
         let placeSeconds = elapsed(began.duration(to: clock.now))
@@ -884,33 +882,63 @@ public final class ScanReconstructor: @unchecked Sendable {
     /// Which photos a finished model is trained further on, and how wide:
     /// as wide as before, and as many of them as there is memory for.
     func photosThatFit(_ frames: [ScanFrameInfo], splats: Int, crops: (Int, CameraIntrinsics) -> PhotoCrop,
-                       free: Int = TrainingMemory.free()) throws -> (chosen: [Int], width: Int) {
+                       free: Int = TrainingMemory.free(), loaded: Int = 0, most: Int = .max) throws -> (chosen: [Int], width: Int) {
         guard let k = frames.first?.intrinsics else { throw ReconstructError.noFrames }
         let target = min(k.width, parameters.workingWidth ?? ScanImage.workingWidth(for: mode)), before = Self.summary(of: scan)?.width ?? 0
         func bytes(_ factor: Int) -> (all: Int, largest: Int) {
             let w = k.width / factor, h = k.height / factor
             let sizes = frames.indices.map { i in let c = crops(i, frames[i].intrinsics.scaled(toWidth: w, height: h)); return c.width * c.height }
-            return (sizes.reduce(0, +) * 4, sizes.max() ?? 0)
+            return (sizes.reduce(0, +) * 4 + frames.count * TrainingMemory.perPhoto, sizes.max() ?? 0)
         }
         var factor = max(1, k.width / max(1, target))
         while true {
-            let need = bytes(factor), planned = TrainingMemory.photos(splats: splats, pixels: need.largest, free: free)
+            let need = bytes(factor), planned = TrainingMemory.photos(splats: splats, pixels: need.largest, free: free, loaded: loaded)
             let room = Int(Double(parameters.imageBudgetBytes.map { Int(clamping: $0) } ?? min(1_536 << 20, planned)) * parameters.photoMemoryShare)
-            let count = min(frames.count, Int(Double(frames.count) * Double(room) / Double(max(1, need.all))))
-            if count == frames.count || count >= 3 && count * 5 >= frames.count * 2 { return (TrainingMemory.spread(count, of: frames.count), k.width / factor) }
+            let count = min(frames.count, most, Int(Double(frames.count) * Double(room) / Double(max(1, need.all))))
+            if count == frames.count || count >= 3 && count * 10 >= frames.count * 3 { return (TrainingMemory.spread(count, of: frames.count), k.width / factor) }
             factor += 1
             // Narrower photos than before would take sharpness away.
             guard k.width / factor >= max(before, 160) else { throw ReconstructError.noMemory }
         }
     }
 
+    /// The finished splats with as many photos as there is memory for. The
+    /// viewer may just have closed: waits a moment for what it gives back.
+    private func trainerThatFits(_ state: TrainingState, frames: [ScanFrameInfo], gains: [SIMD3<Float>],
+                                 progress: (Progress) -> Bool) throws -> (SceneTrainer, chosen: [Int]) {
+        guard let file = Self.result(in: scan) else { throw ReconstructError.noSplats }
+        var most = Int.max, waits = 20
+        while true {
+            guard let start = state.restore(try GaussianPLY.read(contentsOf: file)) else { throw ReconstructError.stateMismatch }
+            let crops = cropping(start, frames), splats = start.count, loaded = start.bytes
+            guard progress(Progress(phase: .placing, fraction: 0.5, splats: splats)) else { throw ReconstructError.cancelled }
+            func plan() throws -> (chosen: [Int], width: Int) {
+                try photosThatFit(frames, splats: splats, crops: crops, free: freeMemory(), loaded: loaded, most: most)
+            }
+            var fit = try? plan()
+            while waits > 0, parameters.imageBudgetBytes == nil, (fit?.chosen.count ?? 0) < min(frames.count, most) {
+                waits -= 1
+                Thread.sleep(forTimeInterval: 0.2)
+                guard progress(Progress(phase: .placing, fraction: 0.5, splats: splats)) else { throw ReconstructError.cancelled }
+                fit = try? plan()
+            }
+            let (chosen, width) = try fit ?? plan()
+            do {
+                return (try makeTrainer(start: consume start, frames: chosen.map { frames[$0] }, gains: chosen.map { gains[$0] },
+                                        continuing: (width, { crops(chosen[$0], $1) })), chosen)
+            } catch ReconstructError.noMemory where chosen.count > 3 {
+                most = chosen.count * 7 / 10 // the phone needs more than planned
+            }
+        }
+    }
+
     /// Trainer on `frames` at the working width, after a check against the CPU.
     /// `continuing` has the width and the cutouts of `photosThatFit`.
-    func makeTrainer(start: GaussianCloud, frames: [ScanFrameInfo], gains: [SIMD3<Float>]? = nil,
+    func makeTrainer(start: consuming GaussianCloud, frames: [ScanFrameInfo], gains: [SIMD3<Float>]? = nil,
                      continuing: (width: Int, crops: (Int, CameraIntrinsics) -> PhotoCrop)? = nil) throws -> SceneTrainer {
         guard let first = frames.first else { throw ReconstructError.noFrames }
         let budget = parameters.imageBudgetBytes ?? ScanImage.defaultBudget()
-        let crops = continuing?.crops ?? cropping(start, frames)
+        let crops = continuing?.crops ?? cropping(start, frames), splats = start.count
         // Share of the photos' pixels that is kept decides the resolution.
         let full = first.intrinsics, target = min(full.width, parameters.workingWidth ?? ScanImage.workingWidth(for: mode))
         let kept = frames.indices.reduce(0) { sum, i in
@@ -938,27 +966,36 @@ public final class ScanReconstructor: @unchecked Sendable {
             p.startsAt = parameters.continueFrom
             // Only as many more as fit beside the photos.
             let photos = parts.reduce(0) { $0 + $1.width * $1.height } * 4, largest = parts.map { $0.width * $0.height }.max() ?? 0
-            let room = TrainingMemory.photos(splats: 0, pixels: largest, free: TrainingMemory.free() - photos) / TrainingMemory.perSplat
-            p.densifier.maxSplats = min(p.densifier.maxSplats, max(start.count, room))
+            let room = TrainingMemory.photos(splats: 0, pixels: largest, free: TrainingMemory.free() - photos, loaded: start.bytes) / TrainingMemory.perSplat
+            p.densifier.maxSplats = min(p.densifier.maxSplats, max(splats, room))
         }
         if let d = detail { p.densifier.refine(to: d) }
         p.photoWidth = probe.width
+        // Before the photos take the memory: the splats are given away with the next step.
+        let check = Self.reference(start, camera: views[views.count / 2].camera), available = availableMemory
         let trainer = try SceneTrainer(cloud: start, views: views, parameters: p, mask: { i in try self.mask(frames[i]).map { parts[i].applied(to: $0, size: sizes[i]) } }) { i in
-            parts[i].applied(to: i == 0 ? probe : try self.image(frames[i], width: width))
+            if continuing != nil, i % 4 == 0, TrainingMemory.isShort(splats: splats, pixels: sizes[i].width * sizes[i].height, available: available()) {
+                throw ReconstructError.noMemory
+            }
+            return parts[i].applied(to: i == 0 ? probe : try self.image(frames[i], width: width))
         }
-        let deviation = try Self.selfCheck(trainer, start: start, camera: views[views.count / 2].camera)
+        let deviation = try Self.deviation(trainer, from: check)
         guard deviation < 0.02 else { throw ReconstructError.gpuMismatch(deviation) }
         return trainer
     }
 
-    /// Mean difference between the GPU and the CPU reference on a small render.
-    static func selfCheck(_ trainer: SceneTrainer, start: GaussianCloud, camera: RenderCamera) throws -> Float {
+    /// A small picture of the splats, drawn by the CPU.
+    static func reference(_ start: GaussianCloud, camera: RenderCamera) -> (camera: RenderCamera, pixels: [Float]) {
         var small = camera
         small.intrinsics = camera.intrinsics.scaled(toWidth: 160, height: max(1, 160 * camera.intrinsics.height / camera.intrinsics.width))
-        let gpu = try trainer.render(small)
         var normalized = start
         normalized.normalizeRotations()
-        let cpu = CPURasterizer.render(normalized, camera: small).pixels
+        return (small, CPURasterizer.render(normalized, camera: small).pixels)
+    }
+
+    /// Mean difference between the GPU and the CPU reference.
+    static func deviation(_ trainer: SceneTrainer, from reference: (camera: RenderCamera, pixels: [Float])) throws -> Float {
+        let gpu = try trainer.render(reference.camera), cpu = reference.pixels
         guard cpu.count == gpu.rgb.count else { return 1 }
         var sum: Float = 0
         for (a, b) in zip(cpu, gpu.rgb) { sum += abs(min(max(a, 0), 1) - min(max(b, 0), 1)) }

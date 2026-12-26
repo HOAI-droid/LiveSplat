@@ -152,19 +152,33 @@ import Testing
         // Memory for half of the photos: the others stay part of the model.
         let all = try TrainingState.read(from: scan).cameras.count, width = rest.width
         // Planned for the 480 px asked for; the test room loads its photos at half of that.
-        q.imageBudgetBytes = UInt64(480 * 360 * 4 * all / 2)
+        q.imageBudgetBytes = UInt64((480 * 360 * 4 + TrainingMemory.perPhoto) * all / 2)
         q.maxSteps = 20
         q.minimumGain = -100
         let half = try ScanReconstructor(scan: scan, parameters: q, loadImage: loader).continueTraining()
         #expect(half.photosUsed == all / 2 && half.width == width, "\(half.photosUsed ?? -1) of \(all) photos, \(half.width) of \(width) px")
         #expect(half.keptOld == nil)
         #expect(try TrainingState.read(from: scan).cameras.count == all && !ScanReconstructor.hasNewPhotos(scan))
+        // The viewer gives back its memory a moment later: waited for.
+        q.imageBudgetBytes = nil
+        let asked = Counter(), plenty = 1 << 30
+        var waiting = ScanReconstructor(scan: scan, parameters: q, loadImage: loader)
+        waiting.freeMemory = { asked.next() < 3 ? 0 : plenty }
+        let waited = try waiting.continueTraining()
+        #expect(waited.photosUsed == nil && asked.count == 4)
+        // The phone needs more than planned: fewer photos instead of a crash.
+        let looked = Counter()
+        waiting.freeMemory = { plenty }
+        waiting.availableMemory = { looked.next() == 2 ? 0 : UInt64(plenty) }
+        let fewer = try waiting.continueTraining()
+        #expect((fewer.photosUsed ?? all) < all && (fewer.photosUsed ?? 0) * 10 >= all * 3, "\(fewer.photosUsed ?? -1) of \(all)")
+
         q.imageBudgetBytes = 10_000
         #expect(throws: ScanReconstructor.ReconstructError.self) { try ScanReconstructor(scan: scan, parameters: q, loadImage: loader).continueTraining() }
 
         try BackgroundTraining.complete(scan)
         #expect(BackgroundTraining.missing(scan) == nil && ScanReconstructor.canContinue(scan))
-        #expect(ScanReconstructor.summary(of: scan)?.totalSteps == 320)
+        #expect(ScanReconstructor.summary(of: scan)?.totalSteps == 360)
     }
 
     /// Rounds go on while they help, end by themselves, and leave one version (E81).
@@ -372,4 +386,11 @@ import Testing
         #expect(summary.cancelled && summary.steps > 0 && ScanReconstructor.result(in: scan) != nil)
     }
     #endif
+}
+
+/// Counts calls from a sendable closure.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var count = 0
+    func next() -> Int { lock.withLock { count += 1; return count - 1 } }
 }

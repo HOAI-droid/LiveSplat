@@ -23,7 +23,7 @@ struct ScanHomeView: View {
     @State private var pendingContinue: ScanSummary?
     @State private var sharing: ScanSummary?
     @AppStorage(HidePeople.storageKey) private var hidePeople = true
-    @AppStorage(ComputeQuality.storageKey) private var computeQuality = ComputeQuality.automatic
+    @AppStorage(ComputeQuality.storageKey) private var computeQuality = ComputeQuality.quick
     /// Reports of a scan to show (E80).
     @State private var showingReports: ScanSummary?
     /// The app was ended during its last computation.
@@ -164,9 +164,10 @@ struct ScanHomeView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Berechnung nach dem Scan")
                         .font(.subheadline)
-                    Text("Länger heißt schärfer. Das iPhone wird dabei warm.")
+                    Text(computeQuality.explanation)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 Picker("Berechnung nach dem Scan", selection: $computeQuality) {
@@ -362,9 +363,13 @@ struct ScanHomeView: View {
     }
 
     private func delete(_ scan: ScanSummary) {
-        try? ScanStorage.default().delete(scan)
         pendingDelete = nil
-        withAnimation { reload() }
+        Task {
+            // It may still be writing the model of the viewer that just closed.
+            if BackgroundTrainer.shared.scan == scan.url { await BackgroundTrainer.shared.stop() }
+            try? ScanStorage.default().delete(scan)
+            withAnimation { reload() }
+        }
     }
 }
 

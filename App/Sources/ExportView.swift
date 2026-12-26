@@ -22,6 +22,10 @@ struct ExportView: View {
     var planes: [ScanPlane] = []
     /// nil for files without their scan: splats only.
     var mesh: MeshSource? = nil
+    /// Training of this model that still goes on (E94).
+    var training: BackgroundTrainer? = nil
+    /// The viewer shows more than the splats hold (E92).
+    var showsPhotoDetails = false
 
     private enum Kind: String { case splats, mesh }
 
@@ -59,6 +63,7 @@ struct ExportView: View {
                     }
                     .disabled(working)
                 }
+                if let training, training.isRunning || training.isComplete && training.fraction > 0 { trainingSection(training) }
                 if isMesh { meshSections } else { splatSections }
             }
             .navigationTitle("Exportieren")
@@ -82,7 +87,12 @@ struct ExportView: View {
             }
             .onChange(of: options) { result = nil }
             .onChange(of: [meshFormat.rawValue, detail.rawValue, "\(align)", "\(flatten)"]) { meshResult = nil }
-            .onDisappear { meshWork?.cancel() }
+            // Both at once would need too much memory, and the file should hold one model only.
+            .onChange(of: working) { training?.setPaused(working, by: .export) }
+            .onDisappear {
+                meshWork?.cancel()
+                training?.setPaused(false, by: .export)
+            }
             .alert("Export nicht möglich", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button("OK") { errorMessage = nil }
             } message: {
@@ -92,6 +102,25 @@ struct ExportView: View {
     }
 
     private var isMesh: Bool { mesh != nil && kind == .mesh }
+
+    private func trainingSection(_ training: BackgroundTrainer) -> some View {
+        Section {
+            if training.isRunning {
+                ProgressView(value: min(max(training.fraction, 0), 1)) {
+                    Text("Das Modell wird noch schärfer")
+                } currentValueLabel: {
+                    Text("noch \(RunReport.clock(training.remaining))")
+                }
+                .tint(Theme.accent)
+            } else {
+                Label("Das Modell ist fertig gerechnet", systemImage: "checkmark.circle.fill")
+            }
+        } footer: {
+            if training.isRunning {
+                Text("Für die beste Qualität kurz warten: Das iPhone rechnet hier weiter. Exportieren geht auch sofort.")
+            }
+        }
+    }
 
     @ViewBuilder private var splatSections: some View {
         Section {
@@ -135,6 +164,7 @@ struct ExportView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(cloud.count.formatted()) Splats, in Metern. Das Preset behält die Splats mit dem größten Anteil am Bild.")
                 if let note { Text(note) }
+                if showsPhotoDetails { Text("Fotodetails gibt es nur in der App. Exportiert werden die Splats selbst.") }
             }
         }
 

@@ -52,6 +52,17 @@ import Testing
         #expect(RunReport.closeInterrupted(scan) == nil, "only told once")
     }
 
+    /// Whoever closes the app while the model improves by itself (E94) lost nothing.
+    @Test func leavingDuringTheBackgroundTrainingIsNoAlarm() throws {
+        let scan = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scan) }
+        var quiet = setup
+        quiet.quality = BackgroundTraining.reportName
+        do { _ = RunRecorder(scan: scan, setup: quiet) }
+        #expect(RunReport.closeInterrupted(scan) == nil)
+        #expect(RunReport.list(scan).first?.outcome == .interrupted)
+    }
+
     /// Looking around in the model (E89) is no computing time either, and told apart from the background.
     @Test func timeLookingAroundIsKeptApart() throws {
         let scan = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

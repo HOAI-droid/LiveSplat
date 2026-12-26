@@ -123,6 +123,15 @@ public struct MeasurementSet: Codable, Equatable, Sendable {
             touch = 2 * metersPerPoint
         }
 
+        /// A point on the geometry (E95). At an edge or corner the picture
+        /// decides, not the fingertip.
+        public init(snapped hit: GeometrySnap.Hit, from origin: SIMD3<Float>, metersPerPoint: Float) {
+            let d = hit.point - origin
+            direction = d / max((d * d).sum().squareRoot(), 1e-6)
+            spread = hit.scatter
+            touch = (hit.kind == .surface ? 2 : 1.5) * metersPerPoint
+        }
+
         /// Squared share in a length along `axis`.
         func share(along axis: SIMD3<Float>) -> Float {
             let c = (axis * direction).sum(), along = Tolerance.spread * spread * c
@@ -186,6 +195,46 @@ public struct MeasurementSet: Codable, Equatable, Sendable {
     }
 
     public init() {}
+
+    /// One end of a segment.
+    public struct End: Hashable, Sendable {
+        public var segment: UUID
+        public var first: Bool
+        public init(segment: UUID, first: Bool) {
+            self.segment = segment
+            self.first = first
+        }
+    }
+
+    public func point(_ end: End) -> SIMD3<Float>? {
+        segments.first { $0.id == end.segment }.map { end.first ? $0.a : $0.b }
+    }
+
+    /// The end closest to a place on the screen, within `reach` points.
+    public func end(near at: SIMD2<Float>, camera: RenderCamera, reach: Float) -> End? {
+        var best: (End, Float)?
+        for s in segments {
+            for first in [true, false] {
+                guard let p = SplatPicker.screen(first ? s.a : s.b, camera: camera) else { continue }
+                let d = p - at, away = (d * d).sum().squareRoot()
+                if away <= reach, away < best?.1 ?? .infinity { best = (End(segment: s.id, first: first), away) }
+            }
+        }
+        return best?.0
+    }
+
+    /// Sets an end elsewhere. A segment with a known length keeps it: then the scale changes.
+    public mutating func move(_ end: End, to point: SIMD3<Float>, error: PointError?) {
+        guard let i = segments.firstIndex(where: { $0.id == end.segment }) else { return }
+        if end.first {
+            segments[i].a = point
+            segments[i].errorA = error
+        } else {
+            segments[i].b = point
+            segments[i].errorB = error
+        }
+        if let reference, reference.segment == end.segment { calibrate(segments[i], toMeters: reference.meters) }
+    }
 
     public func length(_ segment: Segment) -> Float { segment.rawLength * scale }
 

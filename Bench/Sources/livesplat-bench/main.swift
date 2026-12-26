@@ -17,7 +17,7 @@ usage:
                           [--sigma 0.65] [--opacity 0.95] [--min-tile 2] [--lift 0] [--out <file.ply>] [--preview <file.png>]
   livesplat-bench chunks [--size 1]
   livesplat-bench pick [--picks 200] [--padding <n>]
-  livesplat-bench score --dataset <scan-dir> --file <splats> [--holdout 8] [--preview <png> [--views 3,40]]
+  livesplat-bench score --dataset <scan-dir> --file <splats> [--holdout 8] [--photos 1] [--preview <png> [--views 3,40]]
   livesplat-bench quality --dataset <scan-dir> --file <splats> [--holdout 8] [--photos 48] [--structure 0.04] [--soften 2] [--preview <png>]
   livesplat-bench coverage --dataset <scan-dir> --file <splats> [--detail <mm>] [--cell <mm>] [--holdout 8]
   livesplat-bench cutout --dataset <scan-dir> --file <splats> [--around x,y,z,r [--arc 220] [--up z]] [--preview <png>]
@@ -253,8 +253,19 @@ do {
         var p = ScanReconstructor.Parameters()
         if let v = options["motion-sigma"].flatMap(Double.init) { p.aligner.motionSigma = v }
         if let v = options["intrinsics"] { p.aligner.refineIntrinsics = v != "0" }
+        if let v = options["patch-share"].flatMap(Float.init) { p.aligner.patchShare = v }
+        // --prepared 1: with the features the app finds while scanning (E96)
+        if options["prepared"] == "1" {
+            let scan = directory(path), frames = try ScanDatasetReader.frames(root: scan, arkit: true), began = Date()
+            let preparation = ScanPreparation(scan: scan, detector: nil, rest: { false })
+            for f in frames { preparation.add(f) }
+            while preparation.counts.features < frames.count { Thread.sleep(forTimeInterval: 0.01) }
+            print(String(format: "Vorarbeit: %.0f ms je Foto auf einem Kern", Date().timeIntervalSince(began) * 1000 / Double(frames.count)))
+            p.preparation = preparation
+        }
         guard let r = try ScanReconstructor(scan: directory(path), parameters: p).align() else { fail("too few matches") }
         print(String(format: "Bildabgleich: %d Bildpaare, %d Punkte, %d Beobachtungen, %d von %d Bildern gebunden", r.pairs, r.tracks, r.observations, r.constrained, r.poses.count))
+        if options["prepared"] == "1" { print("Merkmale von vorher benutzt: \(r.prepared) von \(r.poses.count)") }
         print(String(format: "Reprojektionsfehler (Median, 960 px): ARKit %.2f px, danach %.2f px", r.pixelsBefore, r.pixelsAfter))
         print(String(format: "Kamera verschoben: Median %.1f cm, max %.1f cm; Brennweite × %.4f, Verzeichnung %.4f; %.1f s",
                      r.medianShift * 100, r.maxShift * 100, r.focalScale, r.radial, r.seconds))
@@ -467,7 +478,7 @@ do {
         guard let path = options["dataset"], let file = options["file"], let laser = options["laser"] else { fail("tolerance needs --dataset --file --laser <dir>") }
         let frames = try ScanDatasetReader.frames(root: directory(path))
         let taps = try ToleranceBench.taps(GaussianPLY.read(contentsOf: URL(fileURLWithPath: file)), frames: frames, laser: directory(laser),
-                                           every: Int(options["every"] ?? "") ?? 8, perFrame: Int(options["taps"] ?? "") ?? 40)
+                                           every: Int(options["every"] ?? "") ?? 8, perFrame: Int(options["taps"] ?? "") ?? 40, snapping: options["snap"] != "0")
         print("frame,tx,ty,tz,fx,fy,fz,distance,coverage,spread,flat")
         for t in taps {
             print("\(t.frame),\(t.truth.x),\(t.truth.y),\(t.truth.z),\(t.found.x),\(t.found.y),\(t.found.z),\(t.hit.distance),\(t.hit.coverage),\(t.hit.spread),\(t.flat ? 1 : 0)")
@@ -483,6 +494,18 @@ do {
             let picks = views.isEmpty ? [1, 3, 5, 7].map { all[$0 * all.count / 8] } : views.map { all[$0] }
             try SceneBench.sheet([cloud], frames: picks, reconstructor: scan, width: 960).write(to: URL(fileURLWithPath: preview))
             print("written: \(preview) (Foto oben, Splats unten)")
+        } else if options["photos"] == "1" {
+            // With and without the photo detail of the viewer (E92); --views n for a quicker look.
+            let h = Int(options["holdout"] ?? "") ?? 8, width = Int(options["eval-width"] ?? "") ?? 480
+            guard h > 1 else { fail("--photos needs held-out photos (--holdout 8)") }
+            var held = SceneBench.calm(all.enumerated().filter { $0.offset % h == h / 2 }.map(\.element))
+            if let n = Int(options["views"] ?? ""), n > 0, n < held.count { held = (0..<n).map { held[$0 * held.count / n] } }
+            let photos = all.enumerated().filter { $0.offset % h != h / 2 }.map(\.element)
+            for (name, used) in [("nur Splats", []), ("mit Fotodetails", photos)] {
+                let s = try SceneBench.score(cloud, frames: held, reconstructor: scan, width: width, box: clipBox(options["box"]), photos: used,
+                                             photoWidth: options["photo-width"].flatMap { Int($0) })
+                print(String(format: "| PSNR / SSIM, %@ (%d nie gesehene, ruhige, %d px) | %.2f dB / %.3f, schlechtestes %.2f dB, feine Kanten %.0f %% |", name, s.views, width, s.psnr, s.ssim, s.worst, s.detail * 100))
+            }
         } else {
             try printQuality(cloud, all, holdout: Int(options["holdout"] ?? "") ?? 8, width: Int(options["eval-width"] ?? "") ?? 480, scan, box: clipBox(options["box"]))
         }

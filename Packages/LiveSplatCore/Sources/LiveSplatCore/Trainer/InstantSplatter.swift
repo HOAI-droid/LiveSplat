@@ -125,20 +125,16 @@ public struct InstantSplatter: Sendable {
         report.coveredFraction = coverage.coveredFraction
 
         let luma = keyframe.color.luma
-        let context = TileContext(keyframe: keyframe, luma: luma, coverage: coverage)
-        var pending = SplatBatch()
-        let s = parameters.maxTile
-        var ty = 0
-        while ty < keyframe.color.height {
-            var tx = 0
-            while tx < keyframe.color.width {
-                emit(x: tx, y: ty, size: s, context: context, into: &pending)
-                tx += s
+        // Rows of tiles do not know of each other: on all cores, put together in order.
+        let s = parameters.maxTile, me = InstantSplatter(parameters: parameters)
+        let rows = TileContext.with(keyframe, luma, coverage) { context in
+            parallelMap((context.height + s - 1) / s) { row -> SplatBatch in
+                var batch = SplatBatch()
+                for x in stride(from: 0, to: context.width, by: s) { me.emit(x: x, y: row * s, size: s, context: context, into: &batch) }
+                return batch
             }
-            ty += s
         }
-        let room = max(0, parameters.maxSplats - cloud.count)
-        report.added = cloud.append(pending, limit: room)
+        report.added = cloud.append(SplatBatch(splats: rows.flatMap(\.splats)), limit: max(0, parameters.maxSplats - cloud.count))
         report.totalSplats = cloud.count
         return report
     }
@@ -147,58 +143,144 @@ public struct InstantSplatter: Sendable {
 
     private mutating func scanExisting(_ keyframe: InstantKeyframe, coverage: inout CoverageGrid, report: inout Report) -> [Int] {
         guard cloud.count > 0 else { return [] }
-        let p = parameters
-        let view = keyframe.cameraToWorld.inverse
-        let k = keyframe.intrinsics
-        let camera = RenderCamera(pose: keyframe.cameraToWorld, intrinsics: k, near: 0.05)
-        let depth = keyframe.depth
-        let keepFactor = p.carveFactor
-        var remove: [Int] = []
-        for i in 0..<cloud.count {
-            let c = view.transform(cloud.position(i))
-            guard c.z < -0.05, let uv = k.project(c) else { continue }
-            let ix = Int(uv.x.rounded(.down)), iy = Int(uv.y.rounded(.down))
-            guard ix >= 0, iy >= 0, ix < depth.width, iy < depth.height else { continue }
-            let measured = depth[ix, iy]
-            guard measured > 0 else { continue }
-            let z = -c.z
-            let margin = p.freeSpaceRelative * measured + p.freeSpaceAbsolute
-            if z < measured - margin {
-                let opacity = cloud.opacity(i) * keepFactor
-                report.carved += 1
-                if opacity < p.pruneOpacity {
-                    remove.append(i)
-                } else {
-                    cloud.logitOpacities[i] = GaussianCloud.logit(opacity)
-                }
-            } else if z <= measured + margin, let projected = Projection.project(cloud: cloud, index: i, camera: camera) {
-                coverage.accumulate(projected)
+        // Every core looks at its part of the splats with a grid of its own. The
+        // number of parts is fixed: the same result on any number of cores (E96).
+        let cloud = self.cloud, empty = coverage, me = InstantSplatter(parameters: parameters)
+        let parts = chunks(cloud.count, parts: 8)
+        let seen = Splats.with(cloud) { splats in
+            keyframe.depth.meters.withUnsafeBufferPointer { m in
+                let depth = Shared(m)
+                return parallelMap(parts.count) { me.look(at: splats, parts[$0], from: keyframe.cameraToWorld, keyframe.intrinsics, depth, empty) }
             }
+        }
+        var remove: [Int] = []
+        for part in seen {
+            coverage.multiply(part.coverage)
+            for (i, opacity) in part.dimmed { self.cloud.logitOpacities[i] = GaussianCloud.logit(opacity) }
+            remove += part.remove
+            report.carved += part.dimmed.count + part.remove.count
         }
         return remove
     }
 
+    /// What one keyframe says about some of the splats.
+    private struct Look: Sendable {
+        /// By those on the measured surface.
+        var coverage: CoverageGrid
+        /// In front of it: less opaque than before, or gone.
+        var dimmed: [(Int, Float)] = []
+        var remove: [Int] = []
+    }
+
+    /// The splats as bare memory, see `TileContext`.
+    private struct Splats: @unchecked Sendable {
+        let positions: UnsafeBufferPointer<Float>
+        let logScales: UnsafeBufferPointer<Float>
+        let rotations: UnsafeBufferPointer<Float>
+        let logits: UnsafeBufferPointer<Float>
+
+        static func with<R>(_ c: GaussianCloud, _ body: (Splats) -> R) -> R {
+            c.positions.withUnsafeBufferPointer { p in
+                c.logScales.withUnsafeBufferPointer { s in
+                    c.rotations.withUnsafeBufferPointer { r in c.logitOpacities.withUnsafeBufferPointer { body(Splats(positions: p, logScales: s, rotations: r, logits: $0)) } }
+                }
+            }
+        }
+
+        func opacity(_ i: Int) -> Float { 1 / (1 + exp(-logits[i])) }
+    }
+
+    private struct Shared: @unchecked Sendable {
+        let meters: UnsafeBufferPointer<Float>
+        init(_ m: UnsafeBufferPointer<Float>) { meters = m }
+    }
+
+    /// `depth` is as large as the photo of `k`.
+    private func look(at splats: Splats, _ part: Range<Int>, from pose: Pose, _ k: CameraIntrinsics, _ depth: Shared, _ empty: CoverageGrid) -> Look {
+        let p = parameters
+        let view = pose.inverse
+        let camera = RenderCamera(pose: pose, intrinsics: k, near: 0.05)
+        var out = Look(coverage: empty)
+        for i in part {
+            let position = SIMD3(splats.positions[i * 3], splats.positions[i * 3 + 1], splats.positions[i * 3 + 2])
+            let c = view.transform(position)
+            guard c.z < -0.05, let uv = k.project(c) else { continue }
+            let ix = Int(uv.x.rounded(.down)), iy = Int(uv.y.rounded(.down))
+            guard ix >= 0, iy >= 0, ix < k.width, iy < k.height else { continue }
+            let measured = depth.meters[iy * k.width + ix]
+            guard measured > 0 else { continue }
+            let z = -c.z
+            let margin = p.freeSpaceRelative * measured + p.freeSpaceAbsolute
+            if z < measured - margin {
+                let opacity = splats.opacity(i) * p.carveFactor
+                if opacity < p.pruneOpacity { out.remove.append(i) } else { out.dimmed.append((i, opacity)) }
+            } else if z <= measured + margin {
+                let s = SIMD3(exp(splats.logScales[i * 3]), exp(splats.logScales[i * 3 + 1]), exp(splats.logScales[i * 3 + 2]))
+                let q = SIMD4(splats.rotations[i * 4], splats.rotations[i * 4 + 1], splats.rotations[i * 4 + 2], splats.rotations[i * 4 + 3])
+                if let f = Projection.footprint(position: position, scale: s, rotation: q, view: view, camera: camera) {
+                    out.coverage.accumulate(f, opacity: splats.opacity(i))
+                }
+            }
+        }
+        return out
+    }
+
     // MARK: Quadtree of tiles
 
-    private struct TileContext {
-        let keyframe: InstantKeyframe
-        let luma: GrayImage
-        let coverage: CoverageGrid
+    /// A keyframe as bare memory: arrays shared between the cores would make
+    /// them wait for each other at every pixel, for counting the references.
+    struct TileContext: @unchecked Sendable {
+        let width: Int
+        let height: Int
+        let rgb: UnsafeBufferPointer<Float>
+        let depth: UnsafeBufferPointer<Float>
+        let luma: UnsafeBufferPointer<Float>
+        let transmittance: UnsafeBufferPointer<Float>
+        let cell: Int
+        let columns: Int
+        let threshold: Float
+        let intrinsics: CameraIntrinsics
+        let pose: Pose
+
+        /// Valid only inside `body`.
+        static func with<R>(_ f: InstantKeyframe, _ luma: GrayImage, _ coverage: CoverageGrid, _ body: (TileContext) -> R) -> R {
+            f.color.rgb.withUnsafeBufferPointer { rgb in
+                f.depth.meters.withUnsafeBufferPointer { depth in
+                    luma.values.withUnsafeBufferPointer { luma in
+                        coverage.transmittance.withUnsafeBufferPointer {
+                            body(TileContext(width: f.color.width, height: f.color.height, rgb: rgb, depth: depth, luma: luma, transmittance: $0, cell: coverage.cell,
+                                             columns: coverage.columns, threshold: coverage.threshold, intrinsics: f.intrinsics, pose: f.cameraToWorld))
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Share of the cells of a tile that are covered already.
+        func coveredShare(x0: Int, y0: Int, x1: Int, y1: Int) -> Float {
+            let cx0 = x0 / cell, cx1 = (x1 - 1) / cell
+            let cy0 = y0 / cell, cy1 = (y1 - 1) / cell
+            var hit = 0
+            for cy in cy0...cy1 {
+                for cx in cx0...cx1 where 1 - transmittance[cy * columns + cx] >= threshold { hit += 1 }
+            }
+            return Float(hit) / Float((cx1 - cx0 + 1) * (cy1 - cy0 + 1))
+        }
     }
 
     private func emit(x: Int, y: Int, size: Int, context: TileContext, into batch: inout SplatBatch) {
         let p = parameters
-        let w = context.keyframe.color.width, h = context.keyframe.color.height
+        let w = context.width, h = context.height
         guard x < w, y < h else { return }
         let x1 = min(x + size, w), y1 = min(y + size, h)
         let canSplit = size > p.minTile
 
-        let covered = context.coverage.coveredShare(x0: x, y0: y, x1: x1, y1: y1)
+        let covered = context.coveredShare(x0: x, y0: y, x1: x1, y1: y1)
         if covered >= 1 { return }
         if covered > 0, canSplit { return split(x: x, y: y, size: size, context: context, into: &batch) }
         if covered > 0.5 { return }
 
-        guard let stats = TileStats(x0: x, y0: y, x1: x1, y1: y1, planeWindow: p.minPlaneWindow, keyframe: context.keyframe, luma: context.luma) else {
+        guard let stats = TileStats(x0: x, y0: y, x1: x1, y1: y1, planeWindow: p.minPlaneWindow, context: context) else {
             if canSplit { split(x: x, y: y, size: size, context: context, into: &batch) }
             return
         }
@@ -206,14 +288,14 @@ public struct InstantSplatter: Sendable {
             if canSplit { split(x: x, y: y, size: size, context: context, into: &batch) }
             return
         }
-        let footprint = stats.centerDepth / context.keyframe.intrinsics.fx * Float(size)
+        let footprint = stats.centerDepth / context.intrinsics.fx * Float(size)
         if canSplit, footprint / 2 >= p.minFootprint || footprint > p.maxFootprint {
             let detailed = stats.lumaStd > p.lumaDetail || stats.planeResidual > p.depthDetail * footprint
             if detailed || footprint > p.maxFootprint {
                 return split(x: x, y: y, size: size, context: context, into: &batch)
             }
         }
-        if let splat = disk(stats: stats, size: x1 - x, keyframe: context.keyframe) {
+        if let splat = disk(stats: stats, size: x1 - x, context: context) {
             batch.splats.append(splat)
         }
     }
@@ -226,9 +308,9 @@ public struct InstantSplatter: Sendable {
         emit(x: x + half, y: y + half, size: half, context: context, into: &batch)
     }
 
-    private func disk(stats: TileStats, size: Int, keyframe: InstantKeyframe) -> SplatBatch.Splat? {
+    private func disk(stats: TileStats, size: Int, context: TileContext) -> SplatBatch.Splat? {
         let p = parameters
-        let k = keyframe.intrinsics
+        let k = context.intrinsics
         let uc = stats.centerU, vc = stats.centerV
         let d = stats.centerDepth
         guard d > 0 else { return nil }
@@ -250,7 +332,7 @@ public struct InstantSplatter: Sendable {
 
         let levels = Float((p.maxTile / size).trailingZeroBitCount)
         let lifted = point + normal * (p.detailLift * d * levels)
-        let pose = keyframe.cameraToWorld
+        let pose = context.pose
         let world = pose.transform(lifted)
         let r = pose.rotate
         let rotation = Quaternion.fromColumns(r(t1), r(t2), r(normal))
@@ -287,35 +369,34 @@ struct TileStats {
     /// Relative depth band (plus 2 cm) that counts as the tile's surface.
     static let surfaceTolerance: Float = 0.08
 
-    init?(x0: Int, y0: Int, x1: Int, y1: Int, planeWindow: Int, keyframe: InstantKeyframe, luma: GrayImage) {
-        let depth = keyframe.depth, image = keyframe.color
+    init?(x0: Int, y0: Int, x1: Int, y1: Int, planeWindow: Int, context: InstantSplatter.TileContext) {
+        let width = context.width, height = context.height, rgb = context.rgb, depth = context.depth, luma = context.luma
         let uc = Float(x0 + x1) / 2, vc = Float(y0 + y1) / 2
-        var tileDepths: [Float] = []
-        tileDepths.reserveCapacity((x1 - x0) * (y1 - y0))
-        var color = SIMD3<Float>.zero
-        for y in y0..<y1 {
-            for x in x0..<x1 {
-                color += image[x, y]
-                let d = depth[x, y]
-                if d > 0 { tileDepths.append(d) }
-            }
-        }
-        let inTile = Float(tileDepths.count)
+        var color = SIMD3<Float>.zero, valid = 0
         // The plane window only takes pixels on the tile's own surface (near
         // its median depth), so it does not bridge depth edges.
-        tileDepths.sort()
-        let reference = tileDepths.isEmpty ? 0 : tileDepths[tileDepths.count / 2]
+        let reference = withUnsafeTemporaryAllocation(of: Float.self, capacity: (x1 - x0) * (y1 - y0)) { tileDepths -> Float in
+            for y in y0..<y1 {
+                for x in x0..<x1 {
+                    let o = y * width + x
+                    color += SIMD3(rgb[o * 3], rgb[o * 3 + 1], rgb[o * 3 + 2])
+                    if depth[o] > 0 { tileDepths[valid] = depth[o]; valid += 1 }
+                }
+            }
+            return valid == 0 ? 0 : Self.select(tileDepths, count: valid, valid / 2)
+        }
+        let inTile = Float(valid)
         let sameSurface = Self.surfaceTolerance * reference + 0.02
         // Detail is judged over the area the disk reaches (tile plus half a
         // tile around it): a plain tile next to an edge would otherwise
         // spread its Gaussian tail across the edge.
         let margin = (x1 - x0) / 2
-        let lx0 = max(0, x0 - margin), lx1 = min(image.width, x1 + margin)
-        let ly0 = max(0, y0 - margin), ly1 = min(image.height, y1 + margin)
+        let lx0 = max(0, x0 - margin), lx1 = min(width, x1 + margin)
+        let ly0 = max(0, y0 - margin), ly1 = min(height, y1 + margin)
         var lumaSum: Float = 0, lumaSq: Float = 0
         for y in ly0..<ly1 {
             for x in lx0..<lx1 {
-                let l = luma[x, y]
+                let l = luma[y * width + x]
                 lumaSum += l
                 lumaSq += l * l
             }
@@ -323,14 +404,14 @@ struct TileStats {
         let lumaCount = Float((lx1 - lx0) * (ly1 - ly0))
         // Plane window: the tile, grown to `planeWindow` around its center.
         let grow = max(0, (planeWindow - (x1 - x0)) / 2), growY = max(0, (planeWindow - (y1 - y0)) / 2)
-        let px0 = max(0, x0 - grow), px1 = min(depth.width, x1 + grow)
-        let py0 = max(0, y0 - growY), py1 = min(depth.height, y1 + growY)
+        let px0 = max(0, x0 - grow), px1 = min(width, x1 + grow)
+        let py0 = max(0, y0 - growY), py1 = min(height, y1 + growY)
 
         var n: Float = 0, su: Float = 0, sv: Float = 0, sd: Float = 0
         var suu: Float = 0, svv: Float = 0, suv: Float = 0, sud: Float = 0, svd: Float = 0
         for y in py0..<py1 {
             for x in px0..<px1 {
-                let d = depth[x, y]
+                let d = depth[y * width + x]
                 guard d > 0, abs(d - reference) <= sameSurface else { continue }
                 let u = Float(x) + 0.5 - uc, v = Float(y) + 0.5 - vc
                 let q = 1 / d
@@ -357,7 +438,7 @@ struct TileStats {
         var residual: Float = 0
         for y in py0..<py1 {
             for x in px0..<px1 {
-                let d = depth[x, y]
+                let d = depth[y * width + x]
                 guard d > 0, abs(d - reference) <= sameSurface else { continue }
                 let q = inverseDepth + slopeU * (Float(x) + 0.5 - uc) + slopeV * (Float(y) + 0.5 - vc)
                 let e = q > 0 ? d - 1 / q : d
@@ -365,6 +446,22 @@ struct TileStats {
             }
         }
         planeResidual = sqrt(residual / n)
+    }
+
+    /// The value that would be at `k` if the first `count` were sorted.
+    private static func select(_ a: UnsafeMutableBufferPointer<Float>, count: Int, _ k: Int) -> Float {
+        var lo = 0, hi = count - 1
+        while lo < hi {
+            let pivot = a[(lo + hi) / 2]
+            var i = lo, j = hi
+            while i <= j {
+                while a[i] < pivot { i += 1 }
+                while a[j] > pivot { j -= 1 }
+                if i <= j { a.swapAt(i, j); i += 1; j -= 1 }
+            }
+            if k <= j { hi = j } else if k >= i { lo = i } else { break }
+        }
+        return a[k]
     }
 }
 
@@ -407,8 +504,13 @@ struct CoverageGrid {
 
     func isCovered(_ index: Int) -> Bool { 1 - transmittance[index] >= threshold }
 
+    /// Adds what other splats cover.
+    mutating func multiply(_ other: CoverageGrid) {
+        for i in transmittance.indices { transmittance[i] *= other.transmittance[i] }
+    }
+
     /// Adds one projected splat (center, conic and opacity as rendered).
-    mutating func accumulate(_ splat: ProjectedSplat) {
+    mutating func accumulate(_ splat: Projection.Footprint, opacity: Float) {
         let c = Float(cell)
         // 2 sigma is enough for coverage: beyond it alpha < 0.14 * opacity.
         let r = splat.radius * 2 / 3
@@ -423,23 +525,10 @@ struct CoverageGrid {
                 let dy = (Float(cy) + 0.5) * c - splat.center.y
                 let power = -0.5 * (splat.conic.x * dx * dx + splat.conic.z * dy * dy) - splat.conic.y * dx * dy
                 guard power <= 0 else { continue }
-                let alpha = min(0.99, splat.opacity * exp(power))
+                let alpha = min(0.99, opacity * exp(power))
                 transmittance[cy * columns + cx] *= 1 - alpha
             }
         }
-    }
-
-    func coveredShare(x0: Int, y0: Int, x1: Int, y1: Int) -> Float {
-        let cx0 = x0 / cell, cx1 = (x1 - 1) / cell
-        let cy0 = y0 / cell, cy1 = (y1 - 1) / cell
-        var hit = 0, total = 0
-        for cy in cy0...cy1 {
-            for cx in cx0...cx1 {
-                total += 1
-                if isCovered(cy * columns + cx) { hit += 1 }
-            }
-        }
-        return Float(hit) / Float(total)
     }
 
     var coveredFraction: Float {
@@ -449,8 +538,8 @@ struct CoverageGrid {
 
 // MARK: - Batches and cloud editing
 
-struct SplatBatch {
-    struct Splat {
+struct SplatBatch: Sendable {
+    struct Splat: Sendable {
         var position: SIMD3<Float>
         var logScale: SIMD3<Float>
         var rotation: SIMD4<Float>
@@ -466,16 +555,19 @@ extension GaussianCloud {
     mutating func append(_ batch: SplatBatch, limit: Int) -> Int {
         let n = min(limit, batch.splats.count)
         guard n > 0 else { return 0 }
-        let rest = restCoefficients * 3
-        positions.reserveCapacity((count + n) * 3)
-        for s in batch.splats.prefix(n) {
-            positions += [s.position.x, s.position.y, s.position.z]
-            logScales += [s.logScale.x, s.logScale.y, s.logScale.z]
-            rotations += [s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w]
-            logitOpacities.append(s.logitOpacity)
-            shDC += [s.dc.x, s.dc.y, s.dc.z]
-            if rest > 0 { shRest += [Float](repeating: 0, count: rest) }
+        // Room is not reserved: exactly fitting arrays would be copied with every photo.
+        func add(_ array: inout [Float], _ stride: Int, _ value: (SplatBatch.Splat, Int) -> Float) {
+            array.append(contentsOf: [Float](unsafeUninitializedCapacity: n * stride) { out, filled in
+                for i in 0..<n { for c in 0..<stride { out[i * stride + c] = value(batch.splats[i], c) } }
+                filled = n * stride
+            })
         }
+        add(&positions, 3) { $0.position[$1] }
+        add(&logScales, 3) { $0.logScale[$1] }
+        add(&rotations, 4) { $0.rotation[$1] }
+        add(&logitOpacities, 1) { s, _ in s.logitOpacity }
+        add(&shDC, 3) { $0.dc[$1] }
+        shRest += [Float](repeating: 0, count: n * restCoefficients * 3)
         count += n
         return n
     }
@@ -483,18 +575,18 @@ extension GaussianCloud {
     /// Removes the splats at the given ascending indices.
     mutating func remove(_ indices: [Int]) {
         guard !indices.isEmpty else { return }
-        var drop = [Bool](repeating: false, count: count)
-        for i in indices { drop[i] = true }
-        let rest = restCoefficients * 3
+        let rest = restCoefficients * 3, total = count
+        // What lies between two of them moves up in one piece.
         func compact(_ array: inout [Float], stride: Int) {
-            var write = 0
-            for i in 0..<count where !drop[i] {
-                if write != i {
-                    for k in 0..<stride { array[write * stride + k] = array[i * stride + k] }
+            array.withUnsafeMutableBufferPointer { a in
+                var write = indices[0]
+                for (n, i) in indices.enumerated() {
+                    let end = n + 1 < indices.count ? indices[n + 1] : total
+                    (a.baseAddress! + write * stride).update(from: a.baseAddress! + (i + 1) * stride, count: (end - i - 1) * stride)
+                    write += end - i - 1
                 }
-                write += 1
             }
-            array.removeLast((count - write) * stride)
+            array.removeLast(indices.count * stride)
         }
         compact(&positions, stride: 3)
         compact(&logScales, stride: 3)

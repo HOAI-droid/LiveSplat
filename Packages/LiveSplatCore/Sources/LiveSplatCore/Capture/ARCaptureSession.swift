@@ -87,6 +87,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
     private var continuing = false
     private var writer: NerfstudioDatasetWriter?
     private var startPoints = StartPointCloud()
+    private var preparation: ScanPreparation?
     private var coverage = CoverageMap()
     private var mode: ScanMode = .room
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
@@ -122,8 +123,9 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
 
     /// Starts a new scan into `directory`, or adds to the one that is there:
     /// then recording begins once its place was recognized (E84).
+    /// `preparation` gets every photo as soon as it is stored (E96).
     public func start(mode: ScanMode, quality: CaptureQuality, directory: URL, appVersion: String,
-                      policy: KeyframePolicy? = nil, continuing: Bool = false) throws {
+                      policy: KeyframePolicy? = nil, continuing: Bool = false, preparation: ScanPreparation? = nil) throws {
         let configuration = ARWorldTrackingConfiguration()
         if let format = Self.videoFormat(for: quality) {
             configuration.videoFormat = format
@@ -154,6 +156,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             self.coverage = CoverageMap(parameters: CoverageMap.parameters(for: mode))
             self.mode = mode
             self.continuing = continuing
+            self.preparation = preparation
         }
         let run = frameQueue.sync { () -> Int in
             status = CaptureStatus()
@@ -286,6 +289,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
                     result = .failed(String(describing: error))
                 }
                 writer = nil
+                preparation = nil
                 frameQueue.async { [self] in
                     status.phase = result
                     publish()
@@ -429,7 +433,7 @@ public final class ARCaptureSession: NSObject, ARSessionDelegate, @unchecked Sen
             sharpness: keyframe.sample.sharpness
         )
         do {
-            try writer.add(record)
+            preparation?.add(try writer.add(record))
         } catch {
             return 0
         }

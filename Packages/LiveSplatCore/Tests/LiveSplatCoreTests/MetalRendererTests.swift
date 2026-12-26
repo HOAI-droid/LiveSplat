@@ -39,6 +39,45 @@ import Testing
         return rgb
     }
 
+    /// The detail of the photos (E92) as the reference composes it, and the small
+    /// pictures of a renderer that shares the splats of another one (E95).
+    @Test(.enabled(if: device?.supportsFamily(.apple4) == true)) func photoDetailMatchesCPU() throws {
+        let device = try #require(Self.device), cloud = MeasureTests.plane(center: [0, 0, -2], normal: [0, 0, 1], size: 4)
+        let camera = PhotoDetailTests.camera(0.1), near = PhotoDetailTests.camera(0)
+        let renderer = try MetalSplatRenderer(device: device)
+        try renderer.load(cloud)
+        renderer.detailsAtOnce = true
+        let plain = try render(renderer, camera: camera), snapshots = try SplatSnapshots(sharing: renderer)
+        let picture = try snapshots.image(near), surface = try snapshots.depth(near)
+        #expect(abs(surface[80, 60] - 2) < 0.01)
+        #expect(zip(try snapshots.image(camera).rgb, plain).allSatisfy { abs($0 - $1) < 0.02 })
+        let detail = PhotoDetail(photo: PhotoDetailTests.wall(near), picture: picture, depth: surface, camera: near)
+        let details = try MetalPhotoDetails(device: device, places: PhotoDetails.places(cloud), capacity: 2, width: 160, height: 120)
+        #expect(details.add(detail) && details.count == 1)
+        renderer.details = details
+        let image = try render(renderer, camera: camera)
+        let reference = PhotoDetails.compose(ColorImage(width: 160, height: 120, rgb: plain), depth: try snapshots.depth(camera), camera: camera, photos: [(detail, 1)])
+        let mean = zip(image, reference.rgb).map { abs($0 - min(max($1, 0), 1)) }.reduce(0, +) / Float(image.count)
+        #expect(mean < 0.01, "mean difference \(mean)")
+        #expect(zip(image, plain).contains { abs($0 - $1) > 0.05 })
+        details.isOn = false
+        #expect(try render(renderer, camera: camera) == plain)
+    }
+
+    /// The point under a finger, and the picture for the magnifier (E95).
+    @Test(.enabled(if: device != nil)) func probeFindsTheSurface() throws {
+        let renderer = try MetalSplatRenderer(device: Self.device)
+        try renderer.load(MeasureTests.plane(center: [0, 0, -2], normal: [0, 0, 1], size: 3))
+        let look = try SplatProbe(renderer).look(at: [200, 150], camera: MeasureTests.camera, magnifier: (120, 2.5, 3))
+        let hit = try #require(look.hit), expected = SIMD3<Float>(-0.48, 0.36, -2)
+        #expect(hit.kind == .surface && ((hit.point - expected) * (hit.point - expected)).sum() < 1e-4, "\(hit)")
+        #expect(look.picture?.width == 360 && look.camera.intrinsics.width == 360)
+        // It keeps what it saw, whatever the viewer loads next.
+        let probe = try SplatProbe(renderer)
+        try renderer.load(MeasureTests.plane(center: [0, 0, -1], normal: [0, 0, 1], size: 3))
+        #expect(abs(try #require(probe.look(at: [200, 150], camera: MeasureTests.camera).hit).point.z + 2) < 0.01)
+    }
+
     @Test(.enabled(if: device != nil)) func matchesCPUWithAndWithoutChunks() throws {
         let cloud = SplatChunksTests.room(3000)
         var orbit = OrbitCamera(target: SIMD3(0.5, 1.2, -0.3), distance: 0.5)

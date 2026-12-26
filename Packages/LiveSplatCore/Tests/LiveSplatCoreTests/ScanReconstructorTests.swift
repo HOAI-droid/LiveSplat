@@ -113,6 +113,37 @@ import Testing
         #expect(try Data(contentsOf: versions[1].file) == old)
     }
 
+    /// A short run opens the model, the rest follows in the background (E94)
+    /// without a version of its own.
+    @Test func backgroundTrainingFinishesAShortRun() throws {
+        let room = TestRoom(count: 14, turns: 0.5)
+        let (scan, loader) = try room.scan(poses: room.poses)
+        defer { try? FileManager.default.removeItem(at: scan) }
+        #expect(BackgroundTraining.missing(scan) == nil)
+        var p = ScanReconstructor.Parameters()
+        p.workingWidth = 480
+        p.align = false
+        p.seconds = 1e9
+        p.maxSteps = 100
+        p.maxSplats = 60_000
+        let first = try ScanReconstructor(scan: scan, parameters: p, loadImage: loader).run()
+        let missing = try #require(BackgroundTraining.missing(scan))
+        #expect(abs(missing - (BackgroundTraining.goal - first.seconds)) < 0.01)
+
+        var q = BackgroundTraining.parameters(seconds: missing)
+        q.workingWidth = 480
+        q.maxSteps = 200
+        q.maxSplats = 60_000
+        let rest = try ScanReconstructor(scan: scan, parameters: q, loadImage: loader).continueTraining()
+        #expect(rest.keptOld == nil && rest.totalSteps == 300 && rest.version == first.version)
+        #expect(ModelVersions.list(scan).map(\.number) == [1])
+        // Fewer steps than the time allows here, so it is told by hand that it went through.
+        #expect(BackgroundTraining.missing(scan) != nil)
+        try BackgroundTraining.complete(scan)
+        #expect(BackgroundTraining.missing(scan) == nil && ScanReconstructor.canContinue(scan))
+        #expect(ScanReconstructor.summary(of: scan)?.totalSteps == 300)
+    }
+
     /// Rounds go on while they help, end by themselves, and leave one version (E81).
     @Test func automaticTrainingEndsByItself() throws {
         let room = TestRoom(count: 14, turns: 0.5)

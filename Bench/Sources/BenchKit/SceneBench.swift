@@ -116,8 +116,11 @@ public enum SceneBench {
         return lines.joined(separator: "\n")
     }
 
-    public static func score(_ cloud: GaussianCloud, frames: [ScanFrameInfo], reconstructor: ScanReconstructor, width: Int, box: ClipBox? = nil) throws -> Score {
+    /// `photos`: the detail of these photos is added as in the viewer (E92).
+    public static func score(_ cloud: GaussianCloud, frames: [ScanFrameInfo], reconstructor: ScanReconstructor, width: Int, box: ClipBox? = nil,
+                             photos: [ScanFrameInfo] = [], photoWidth: Int? = nil) throws -> Score {
         var s = Score()
+        let scene = photos.isEmpty ? nil : try PhotoDetailScene(cloud, photos: photos, reconstructor: reconstructor, width: photoWidth ?? width, views: frames)
         for f in frames {
             var photo = try reconstructor.image(f, width: width)
             var camera = RenderCamera(pose: f.cameraToWorld, intrinsics: f.intrinsics.scaled(toWidth: photo.width, height: photo.height), near: 0.05)
@@ -125,7 +128,9 @@ public enum SceneBench {
                 let part = PhotoCrop.around(box, camera: camera, depth: nil, margin: 0)
                 (photo, camera) = (part.applied(to: photo), part.applied(to: camera))
             }
-            let pixels = exposed(CPURasterizer.render(cloud, camera: camera).pixels, to: photo.rgb)
+            var picture = CPURasterizer.render(cloud, camera: camera).pixels
+            if let scene { picture = scene.detailed(ColorImage(width: photo.width, height: photo.height, rgb: picture), cloud, camera: camera).rgb }
+            let pixels = exposed(picture, to: photo.rgb)
             let a = RGBImage(width: photo.width, height: photo.height, pixels: pixels), b = RGBImage(width: photo.width, height: photo.height, pixels: photo.rgb)
             let psnr = Metrics.psnr(a, b)
             s.psnr += psnr

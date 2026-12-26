@@ -83,9 +83,13 @@ struct SplatViewerView: View {
     @State private var measurements = MeasurementSet()
     @State private var pendingPoint: SIMD3<Float>?
     @State private var pendingError: MeasurementSet.PointError?
+    /// The point under the finger (E95).
+    @State private var placer = PointPlacer()
+    /// Earlier states of the measurements, for the button that takes back.
+    @State private var measureHistory: [MeasurementSet] = []
     @State private var picking = false
     @State private var calibrating: MeasurementSet.Segment?
-    @State private var measureMessage: String?
+    @State private var measureMessage: LocalizedStringKey?
     @State private var notes = ViewerNotes()
     @State private var cutting = false
     /// Slider ranges for the clip box: the central 98 % of the scene.
@@ -117,6 +121,16 @@ struct SplatViewerView: View {
     // Tilting (E91)
     @AppStorage("viewer.tilt") private var tilting = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // Photo detail (E92)
+    @AppStorage("viewer.photoDetails") private var photoDetails = true
+    @State private var gate = Gate()
+
+    // Training that goes on (E94)
+    @State private var background = BackgroundTrainer.shared
+    /// Number of its results this view has taken over.
+    @State private var adopted = 0
+    @Environment(\.scenePhase) private var scenePhase
 
     // Cutting (E74)
     /// Shape being adjusted: what it would remove is shown in red.
@@ -168,6 +182,14 @@ struct SplatViewerView: View {
             && roomModel == nil && !exporting
     }
     private var isCut: Bool { notes.clip != nil || !notes.cuts.isEmpty }
+    private var scan: URL { source.url.deletingLastPathComponent() }
+    /// Not where the splats themselves are to be judged, or parts of them are red.
+    private var showsDetails: Bool { photoDetails && mode == .model && comparison == nil && pendingCut == nil }
+    /// A better model from the background may take the place of the shown one.
+    private var canAdopt: Bool {
+        renderer != nil && comparison == nil && !loadingVersion && pendingCut == nil && drawing == nil && placer.drag == nil && !picking
+            && (mode == .model || mode == .overdraw) && roomModel == nil && !background.exporting
+    }
 
     var body: some View {
         ZStack {
@@ -186,6 +208,7 @@ struct SplatViewerView: View {
                     if cutting { cutPanel }
                     if mode != .photo, comparison == nil { legend }
                     if comparison != nil || loadingVersion || versionError != nil { versionPanel }
+                    if comparison == nil, mode != .photo, background.scan == scan { TrainingBadge(training: background) }
                     HStack(alignment: .bottom) {
                         if walks, !measuring, !cutting, comparison == nil, mode != .photo {
                             WalkStick(value: $walk)
@@ -271,7 +294,8 @@ struct SplatViewerView: View {
                 ExportView(cloud: (isCut ? shown ?? cloud : cloud).scaled(by: measurements.scale), title: source.title,
                            note: isCut ? "Nur der sichtbare Ausschnitt wird exportiert." : nil,
                            wallNormal: notes.wallNormal,
-                           planes: ScanPlanes.load(near: source.url).map { $0.scaled(by: measurements.scale) }, mesh: meshSource(cloud))
+                           planes: ScanPlanes.load(near: source.url).map { $0.scaled(by: measurements.scale) }, mesh: meshSource(cloud),
+                           training: background.scan == scan ? background : nil, showsPhotoDetails: photoDetails && renderer?.details != nil)
                     .environment(\.colorScheme, .dark)
             }
         }
@@ -282,8 +306,31 @@ struct SplatViewerView: View {
         } message: {
             Text("Diese ältere Version wird vom iPhone entfernt. Das aktuelle Modell bleibt.")
         }
-        .task(id: Load(source: source, count: reloads)) { await load() }
+        .task(id: Load(source: source, count: reloads)) {
+            await load()
+            // The picture first, then the GPU is free for the training.
+            await loadDetails()
+            await trainOn()
+        }
         .task(id: wanted) { await applyContents() }
+        .task(id: Adoption(count: background.replaced, allowed: canAdopt)) { await adopt() }
+        .onChange(of: photoDetails) {
+            if photoDetails, renderer?.details == nil { Task { await loadDetails() } }
+        }
+        .onChange(of: showsDetails) {
+            renderer?.details?.isOn = showsDetails
+            renderVersion += 1
+        }
+        // Whoever moves has the GPU to themselves.
+        .onChange(of: orbit) { busy(0.4) }
+        .onChange(of: placer.drag?.place) { busy(0.6) }
+        .onChange(of: scenePhase, initial: true) { _, phase in background.setPaused(phase != .active, by: .app) }
+        .onChange(of: roomModel?.id) { background.setPaused(roomModel != nil, by: .room) }
+        .onDisappear {
+            // A cover over the view is no reason to stop.
+            guard roomModel == nil else { return }
+            background.leave(scan)
+        }
         .onChange(of: notes) { old, new in
             saveNotes()
             // The other version is cut like this one.
@@ -292,15 +339,23 @@ struct SplatViewerView: View {
     }
 
     private struct Load: Hashable { var source: SplatSource; var count: Int }
+    private struct Adoption: Hashable { var count: Int; var allowed: Bool }
 
     private func scene(_ renderer: MetalSplatRenderer) -> some View {
         GeometryReader { geometry in
             MetalSplatView(renderer: renderer, orbit: $orbit, version: renderVersion, upscale: upscale, inside: inside,
                            walk: walk, destination: $destination, falling: $falling, tilts: tilts,
+                           points: measuring && !pickingWall && comparison == nil ? pointGestures(renderer, size: geometry.size) : nil,
                            onTap: { tapped(at: $0, size: geometry.size, shown: $1) }, onDoubleTap: resetView)
                 .overlay {
                     if measuring || !measurements.segments.isEmpty {
-                        MeasureOverlay(set: measurements, pending: pendingPoint, orbit: orbit, size: geometry.size)
+                        let live = liveMeasurements(size: geometry.size)
+                        MeasureOverlay(set: live.set, pending: live.pending, orbit: orbit, size: geometry.size, movable: measuring)
+                    }
+                }
+                .overlay {
+                    if let drag = placer.drag {
+                        Magnifier(drag: drag, camera: screenCamera(geometry.size), size: geometry.size)
                     }
                 }
                 .overlay {
@@ -337,6 +392,7 @@ struct SplatViewerView: View {
                     measuring.toggle()
                     if measuring { closeCutting() }
                     pendingPoint = nil
+                    pickingWall = false
                 }
             }
             GlassIconButton(symbol: "scissors", label: "Schnitt", isOn: cutting || isCut) {
@@ -366,6 +422,7 @@ struct SplatViewerView: View {
 
     private func load() async {
         let source = self.source
+        adopted = background.replaced
         do {
             let old = notes
             let (loaded, rest, prepared, starts, photos, kind, notes) = try await Task.detached(priority: .userInitiated) {
@@ -550,12 +607,16 @@ extension SplatViewerView {
 
     /// The shown version becomes the current one; the other is kept.
     private func use(_ version: ModelVersion) {
-        do {
-            try ModelVersions.activate(version.number, scan: source.url.deletingLastPathComponent())
-            closeComparison()
-            reloads += 1
-        } catch {
-            versionError = error.localizedDescription
+        Task {
+            // Its result belongs to the model that leaves.
+            await background.stop()
+            do {
+                try ModelVersions.activate(version.number, scan: scan)
+                closeComparison()
+                reloads += 1
+            } catch {
+                versionError = error.localizedDescription
+            }
         }
     }
 
@@ -608,6 +669,98 @@ extension SplatViewerView {
             .padding(10)
             .glassEffect(.regular, in: .rect(cornerRadius: 14))
             .onChange(of: walk) { if walk == .zero { walkHintSeen = true } }
+    }
+}
+
+// MARK: Photo detail (E92) and training that goes on (E94)
+
+extension SplatViewerView {
+    /// Lets the loading of the photos step back while someone moves.
+    final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var until = 0.0
+
+        func hold(_ seconds: Double) { lock.withLock { until = CACurrentMediaTime() + seconds } }
+
+        /// Slower while someone moves, but never at a standstill: the detail is what they came for.
+        func pass() {
+            if lock.withLock({ until > CACurrentMediaTime() }) { Thread.sleep(forTimeInterval: 0.1) }
+        }
+    }
+
+    /// Someone moves for at least so many seconds.
+    private func busy(_ seconds: Double) {
+        background.looking(seconds)
+        gate.hold(seconds)
+    }
+
+    private func loadDetails() async {
+        guard photoDetails, let renderer, let cloud, renderer.details == nil else { return }
+        await loadDetails(into: renderer, of: cloud, cut: uploaded.clip != nil || !uploaded.cuts.isEmpty) {}
+    }
+
+    /// Compares the photos with the model one by one; the picture gains detail
+    /// with each of them. `near` is called once those around the view are there.
+    private func loadDetails(into renderer: MetalSplatRenderer, of cloud: GaussianCloud, cut: Bool, near: @escaping @MainActor @Sendable () -> Void) async {
+        let frames = frames, scan = scan, view = orbit.pose, gate = gate, device = renderer.device, count = min(frames.count, PhotoDetails.chosen)
+        // The model as a whole: what was cut away also covers something in the photos.
+        let shared = cut ? nil : try? SplatSnapshots(sharing: renderer)
+        let redraw: @MainActor @Sendable () -> Void = { renderVersion += 1 }
+        let made = await Task.detached(priority: .userInitiated) { MetalPhotoDetails.make(cloud, frames: frames, device: device) }.value
+        guard let made, !Task.isCancelled else { return near() }
+        made.isOn = showsDetails
+        renderer.details = made
+        let work = Task.detached(priority: .userInitiated) {
+            var n = 0
+            let pictures = try shared ?? SplatSnapshots(cloud, device: device)
+            try made.load(pictures, scan: ScanReconstructor(scan: scan), frames: frames, view: view, proceed: {
+                gate.pass()
+                return !Task.isCancelled
+            }, added: {
+                n += 1
+                if n == count { Task { @MainActor in near() } }
+                if n <= count || n % 8 == 0 { Task { @MainActor in redraw() } }
+            })
+        }
+        await withTaskCancellationHandler { _ = try? await work.value } onCancel: { work.cancel() }
+        near()
+        redraw()
+    }
+
+    /// The model was opened after a short training: the rest follows now.
+    private func trainOn() async {
+        guard renderer != nil, onSharpen != nil, !Task.isCancelled else { return }
+        await background.start(scan)
+    }
+
+    /// The training in the background has made a better model: same camera,
+    /// same cuts and measurements, sharper splats.
+    private func adopt() async {
+        let source = source, clip = notes.clip, cuts = notes.cuts, count = background.replaced
+        guard background.scan == scan, count > adopted, canAdopt else { return }
+        let loaded = try? await Task.detached(priority: .utility) { () -> (GaussianCloud, GaussianCloud, PreparedSplats) in
+            let cloud = try SplatFile.load(contentsOf: source.url)
+            let rest = clip == nil && cuts.isEmpty ? cloud : cloud.clipped(to: clip, cuts: cuts)
+            return (cloud, rest, PreparedSplats(rest))
+        }.value
+        guard let (cloud, rest, prepared) = loaded, let next = try? MetalSplatRenderer(), (try? next.load(prepared)) != nil,
+              !Task.isCancelled else { return }
+        adopted = count
+        var isShown = false
+        let show: @MainActor @Sendable () -> Void = {
+            guard !isShown else { return }
+            isShown = true
+            next.overdraw = renderer?.overdraw ?? false
+            renderer = next
+            uploaded = Contents(clip: clip, cuts: cuts)
+            (self.cloud, shown) = (cloud, rest)
+            (quality, objectBox) = (nil, nil)
+            versions = ModelVersions.list(scan)
+            renderVersion += 1
+        }
+        // With its detail right from the start, else the picture would be softer for a moment.
+        if photoDetails { await loadDetails(into: next, of: cloud, cut: clip != nil || !cuts.isEmpty, near: show) }
+        show()
     }
 }
 
@@ -722,7 +875,7 @@ extension SplatViewerView {
                 if picking {
                     ProgressView().controlSize(.small)
                 }
-                Text(measureMessage ?? (pickingWall ? "Wand antippen" : pendingPoint == nil ? "Ersten Punkt antippen" : "Zweiten Punkt antippen"))
+                Text(measureMessage ?? (pickingWall ? "Wand antippen" : pendingPoint == nil ? "Ersten Punkt setzen" : "Zweiten Punkt setzen"))
                     .font(.subheadline)
                 Spacer(minLength: 0)
                 if measurements.scale != 1 {
@@ -730,6 +883,12 @@ extension SplatViewerView {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
+            }
+            if !pickingWall {
+                Text("Tippen setzt einen Punkt. Halten und ziehen setzt ihn mit der Lupe. Gesetzte Punkte lassen sich anfassen und verschieben. An Kanten und Ecken rasten sie spürbar ein.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
                 Button(notes.wallNormal == nil ? "Wand als Achse" : "Andere Wand", systemImage: "square.split.2x1") {
@@ -751,13 +910,9 @@ extension SplatViewerView {
                     Spacer(minLength: 0)
                     Button("Kontrollmaß") { calibrating = last }
                         .buttonStyle(.bordered)
-                    Button("Rückgängig", systemImage: "arrow.uturn.backward") {
-                        measurements.segments.removeLast()
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.bordered)
+                    undoButton
                     Button("Alle löschen", systemImage: "trash", role: .destructive) {
-                        measurements.segments.removeAll()
+                        changeMeasurements { $0.segments.removeAll() }
                         pendingPoint = nil
                     }
                     .labelStyle(.iconOnly)
@@ -766,6 +921,11 @@ extension SplatViewerView {
                 Text(toleranceNote)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else if !measureHistory.isEmpty {
+                HStack {
+                    Spacer(minLength: 0)
+                    undoButton
+                }
             }
         }
         .padding(14)
@@ -779,46 +939,150 @@ extension SplatViewerView {
             : "In etwa 9 von 10 Fällen liegt das wahre Maß in diesem Bereich. Näher heranzoomen macht es genauer."
     }
 
-    /// Finds the surface under a tap (off the main thread) and adds a point.
+    /// Takes back the last change, also a moved point or "Alle löschen".
+    private var undoButton: some View {
+        Button("Rückgängig", systemImage: "arrow.uturn.backward") {
+            withAnimation(.snappy) {
+                if let last = measureHistory.popLast() { measurements = last } else if !measurements.segments.isEmpty { measurements.segments.removeLast() }
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.bordered)
+    }
+
+    private func changeMeasurements(_ change: (inout MeasurementSet) -> Void) {
+        measureHistory.append(measurements)
+        if measureHistory.count > 50 { measureHistory.removeFirst() }
+        change(&measurements)
+    }
+
+    /// Camera of the view, counting in screen points.
+    private func screenCamera(_ size: CGSize) -> RenderCamera {
+        orbit.renderCamera(width: max(1, Int(size.width)), height: max(1, Int(size.height)))
+    }
+
+    /// How close to a point the finger has to touch to take hold of it.
+    private static let grip: Float = 28
+
+    /// The point under the finger; the open first one before all others.
+    private func pointTarget(near place: CGPoint, camera: RenderCamera, reach: Float) -> (target: PointPlacer.Target, at: SIMD3<Float>)? {
+        let finger = SIMD2<Float>(place)
+        if let pendingPoint, let at = SplatPicker.screen(pendingPoint, camera: camera) {
+            let way = at - finger
+            if (way * way).sum().squareRoot() <= reach { return (.pending, pendingPoint) }
+        }
+        return measurements.end(near: finger, camera: camera, reach: reach).flatMap { end in measurements.point(end).map { (.end(end), $0) } }
+    }
+
+    private func pointGestures(_ renderer: MetalSplatRenderer, size: CGSize) -> PointGestures {
+        let camera = screenCamera(size)
+        return PointGestures(
+            holds: { pointTarget(near: $0, camera: camera, reach: Self.grip) != nil },
+            began: { place, new in
+                guard !picking else { return }
+                measureMessage = nil
+                if !new, let found = pointTarget(near: place, camera: camera, reach: Self.grip) {
+                    let at = SplatPicker.screen(found.at, camera: camera).map { CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)) }
+                    placer.begin(found.target, finger: place, point: at, camera: camera, renderer: renderer)
+                } else {
+                    placer.begin(.new, finger: place, point: nil, camera: camera, renderer: renderer)
+                }
+            },
+            moved: { placer.move(to: $0) },
+            ended: {
+                guard let target = placer.drag?.target else { return }
+                placer.end { hit in
+                    guard let hit else { return say("Keine Fläche getroffen") }
+                    set(target, at: hit, camera: camera)
+                }
+            },
+            cancelled: { placer.cancel() })
+    }
+
+    /// The measurements with the point under the finger in its new place.
+    private func liveMeasurements(size: CGSize) -> (set: MeasurementSet, pending: SIMD3<Float>?) {
+        guard let drag = placer.drag, let hit = drag.look?.hit else { return (measurements, pendingPoint) }
+        var live = measurements
+        let camera = screenCamera(size)
+        switch drag.target {
+        case .end(let end):
+            live.move(end, to: hit.point, error: error(hit, camera))
+        case .pending:
+            return (live, hit.point)
+        case .new:
+            guard let first = pendingPoint else { return (live, hit.point) }
+            var s = MeasurementSet.Segment(a: first, b: hit.point, errorA: pendingError, errorB: error(hit, camera))
+            s.id = Self.liveID
+            live.segments.append(s)
+        }
+        return (live, pendingPoint)
+    }
+
+    private static let liveID = UUID()
+
+    private func error(_ hit: GeometrySnap.Hit, _ camera: RenderCamera) -> MeasurementSet.PointError {
+        let way = hit.point - camera.position
+        return MeasurementSet.PointError(snapped: hit, from: camera.position, metersPerPoint: (way * way).sum().squareRoot() / camera.intrinsics.fy)
+    }
+
+    private func set(_ target: PointPlacer.Target, at hit: GeometrySnap.Hit, camera: RenderCamera) {
+        switch target {
+        case .end(let end): changeMeasurements { $0.move(end, to: hit.point, error: error(hit, camera)) }
+        case .pending: (pendingPoint, pendingError) = (hit.point, error(hit, camera))
+        case .new: add(hit.point, error(hit, camera))
+        }
+    }
+
+    /// First or second point of a length.
+    private func add(_ point: SIMD3<Float>, _ error: MeasurementSet.PointError?, weakest: Float = 1) {
+        guard let first = pendingPoint else {
+            (pendingPoint, pendingError) = (point, error)
+            return
+        }
+        withAnimation(.snappy) {
+            changeMeasurements { $0.segments.append(MeasurementSet.Segment(a: first, b: point, weakest: weakest, errorA: pendingError, errorB: error)) }
+            pendingPoint = nil
+        }
+    }
+
+    private func say(_ message: LocalizedStringKey) {
+        measureMessage = message
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            measureMessage = nil
+        }
+    }
+
+    /// Finds the surface, edge or corner under a tap (off the main thread) and adds a point.
     private func pick(at location: CGPoint, size: CGSize) {
-        guard let cloud = shown ?? cloud, !picking else { return }
-        let camera = orbit.renderCamera(width: max(1, Int(size.width)), height: max(1, Int(size.height)))
-        let pixel = SIMD2(Float(location.x), Float(location.y))
+        guard let cloud = shown ?? cloud, let renderer, !picking, placer.drag == nil else { return }
+        let camera = screenCamera(size)
+        // On a point that is there already: go on measuring from exactly there.
+        if !pickingWall, let found = pointTarget(near: location, camera: camera, reach: 14) {
+            guard case .end(let end) = found.target, let s = measurements.segments.first(where: { $0.id == end.segment }) else { return }
+            return add(found.at, end.first ? s.errorA : s.errorB)
+        }
         picking = true
         Task {
-            let hit = await Task.detached(priority: .userInitiated) {
-                SplatPicker.pick(cloud, camera: camera, pixel: pixel)
-            }.value
-            picking = false
-            guard let hit else {
-                measureMessage = "Keine Fläche getroffen"
-                try? await Task.sleep(for: .seconds(1.5))
+            defer { picking = false }
+            if !pickingWall, let hit = await placer.tap(at: location, camera: camera, renderer: renderer) {
                 measureMessage = nil
-                return
+                return add(hit.point, error(hit, camera))
             }
-            measureMessage = nil
+            let pixel = SIMD2<Float>(location)
+            let hit = await Task.detached(priority: .userInitiated) { SplatPicker.pick(cloud, camera: camera, pixel: pixel) }.value
+            guard let hit else { return say("Keine Fläche getroffen") }
             if pickingWall {
                 pickingWall = false
                 if let normal = SceneAlignment.wallNormal(cloud, splat: hit.splat) {
                     notes.wallNormal = normal
-                    measureMessage = "Wand als Achse für Exporte gesetzt"
+                    say("Wand als Achse für Exporte gesetzt")
                 } else {
-                    measureMessage = "Keine Wand getroffen"
+                    say("Keine Wand getroffen")
                 }
-                try? await Task.sleep(for: .seconds(1.5))
-                measureMessage = nil
                 return
             }
-            let error = MeasurementSet.PointError(hit: hit, from: camera.position, metersPerPoint: hit.distance / camera.intrinsics.fy)
-            if let first = pendingPoint {
-                withAnimation(.snappy) {
-                    measurements.segments.append(MeasurementSet.Segment(a: first, b: hit.point, weakest: hit.coverage, errorA: pendingError, errorB: error))
-                    pendingPoint = nil
-                }
-            } else {
-                pendingPoint = hit.point
-                pendingError = error
-            }
+            add(hit.point, MeasurementSet.PointError(hit: hit, from: camera.position, metersPerPoint: hit.distance / camera.intrinsics.fy), weakest: hit.coverage)
         }
     }
 
@@ -1113,6 +1377,9 @@ extension SplatViewerView {
                 }
             }
             Section("Darstellung") {
+                if !frames.isEmpty {
+                    Toggle("Fotodetails", systemImage: "camera.macro", isOn: $photoDetails)
+                }
                 // R4, off by default until measured on the device.
                 Toggle("Hochskalieren (MetalFX)", systemImage: "arrow.up.left.and.arrow.down.right", isOn: $upscale)
                 Toggle("Splats fallen beim Öffnen", systemImage: "cloud.rain", isOn: $fallsOnOpening)
@@ -1164,6 +1431,17 @@ struct FrameTimeBadge: View {
     }
 }
 
+/// What setting points needs to hear from the finger (E95).
+struct PointGestures {
+    /// Whether a point is there to take hold of.
+    var holds: (CGPoint) -> Bool
+    /// Took hold of a point, or stayed on a place to set a new one.
+    var began: (CGPoint, _ new: Bool) -> Void
+    var moved: (CGPoint) -> Void
+    var ended: () -> Void
+    var cancelled: () -> Void
+}
+
 /// MTKView wrapper. Draws only when the camera or the content changes
 /// (R5): a still view costs no GPU time.
 struct MetalSplatView: UIViewRepresentable {
@@ -1180,6 +1458,8 @@ struct MetalSplatView: UIViewRepresentable {
     var falling: Binding<Bool> = .constant(false)
     /// Tilting the phone moves the camera a little (E91).
     var tilts = false
+    /// Set while measuring: points are taken hold of and new ones set with the magnifier.
+    var points: PointGestures?
     /// Place and the camera drawn there.
     var onTap: (CGPoint, OrbitCamera) -> Void = { _, _ in }
     var onDoubleTap: () -> Void = {}
@@ -1205,6 +1485,7 @@ struct MetalSplatView: UIViewRepresentable {
     func updateUIView(_ view: MTKView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        coordinator.setsPoints = points != nil
         if walk != .zero || destination != nil { coordinator.startWalking(view) }
         // Left in the middle of the fall (other view, other version): all in place.
         if falling.wrappedValue { coordinator.startFalling(view) } else { renderer.entranceTime = nil }
@@ -1267,7 +1548,66 @@ struct MetalSplatView: UIViewRepresentable {
             double.numberOfTapsRequired = 2
             let tap = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
             tap.require(toFail: double)
-            for gesture in [turn, shift, pinch, double, tap] { view.addGestureRecognizer(gesture) }
+            // At once on a point, after a moment elsewhere.
+            let grab = UILongPressGestureRecognizer(target: self, action: #selector(movePoint(_:)))
+            grab.minimumPressDuration = 0
+            let hold = UILongPressGestureRecognizer(target: self, action: #selector(movePoint(_:)))
+            hold.minimumPressDuration = 0.25
+            for gesture in [grab, hold] {
+                gesture.delegate = self
+                gesture.isEnabled = false
+            }
+            (self.double, self.grab, self.hold) = (double, grab, hold)
+            for gesture in [turn, shift, pinch, double, tap, grab, hold] { view.addGestureRecognizer(gesture) }
+        }
+
+        private weak var double: UITapGestureRecognizer?
+        private weak var grab: UILongPressGestureRecognizer?
+        private weak var hold: UILongPressGestureRecognizer?
+        /// Where and when the finger touched a point; nil once it moves it.
+        private var touched: (place: CGPoint, time: CFTimeInterval)?
+
+        /// Two points close in time must not count as a double tap.
+        var setsPoints = false {
+            didSet {
+                guard setsPoints != oldValue else { return }
+                double?.isEnabled = !setsPoints
+                grab?.isEnabled = setsPoints
+                hold?.isEnabled = setsPoints
+            }
+        }
+
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard gesture === grab || gesture === hold else { return true }
+            return (parent.points?.holds(touch.location(in: gesture.view)) ?? false) == (gesture === grab)
+        }
+
+        @objc private func movePoint(_ gesture: UILongPressGestureRecognizer) {
+            guard let points = parent.points else { return }
+            let place = gesture.location(in: gesture.view), now = CACurrentMediaTime()
+            switch gesture.state {
+            case .began:
+                if gesture === grab { touched = (place, now) } else { points.began(place, true) }
+            case .changed:
+                if let touched {
+                    // A touch without a movement is a tap on the point.
+                    let dx = place.x - touched.place.x, dy = place.y - touched.place.y
+                    guard dx * dx + dy * dy > 9 else { return }
+                    self.touched = nil
+                    points.began(touched.place, false)
+                }
+                points.moved(place)
+            case .ended:
+                if touched != nil {
+                    touched = nil
+                    parent.onTap(place, shown)
+                } else {
+                    points.ended()
+                }
+            default:
+                touched = nil
+                points.cancelled()
+            }
         }
 
         /// Shifting and pinching belong together.
@@ -1465,6 +1805,10 @@ struct MetalSplatView: UIViewRepresentable {
             }
             commandBuffer.present(drawable)
             commandBuffer.commit()
+            // Photos still fade in or out (E92).
+            if let details = renderer.details, !details.isResting, view.isPaused {
+                Task { [weak view] in view?.setNeedsDisplay() }
+            }
         }
     }
 }

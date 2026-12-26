@@ -237,9 +237,12 @@ struct ScanView: View {
             referencePhoto = UIImage(cgImage: photo, scale: 1, orientation: turns[request.referenceTurns % 4])
         }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        // People and image features while the scan runs, so that the model is there sooner (E96).
+        let preparation = ScanPreparation(scan: request.directory, detector: HidePeople.isOn ? .system : nil)
+        ScanPreparation.keep(preparation)
         do {
             try controller.capture.start(mode: request.mode, quality: request.quality, directory: request.directory, appVersion: version,
-                                         continuing: request.continuing)
+                                         continuing: request.continuing, preparation: preparation)
         } catch {
             startError = error.localizedDescription
         }

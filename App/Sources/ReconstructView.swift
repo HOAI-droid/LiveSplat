@@ -3,16 +3,19 @@ import SwiftUI
 
 /// How long the splats are trained after a scan.
 enum ComputeQuality: String, CaseIterable, Identifiable {
-    /// Rounds until another one hardly helps (E81), else a fixed time.
-    case automatic, quick, standard, high
-    static let storageKey = "compute.quality"
+    /// `quick` opens the model early, the rest of the training follows while
+    /// one looks at it (E93, E94). `automatic`: rounds until another one
+    /// hardly helps (E81), else a fixed time.
+    case quick, automatic, standard, high
+    /// Not the key from before E93: `quick` is the default for everyone.
+    static let storageKey = "compute.duration"
 
     var id: String { rawValue }
     /// Training time; for automatic the longest it can take.
     var seconds: Double {
         switch self {
         case .automatic: Self.rounds.first.seconds + Double(Self.rounds.maxRounds - 1) * Self.rounds.round.seconds
-        case .quick: 120
+        case .quick: 90
         case .standard: 300
         case .high: 900
         }
@@ -26,12 +29,12 @@ enum ComputeQuality: String, CaseIterable, Identifiable {
 
     /// Name in the report.
     var reportName: String {
-        self == .automatic ? "Automatisch" : "\(Int(seconds / 60)) min"
+        self == .automatic ? "Automatisch" : RunReport.clock(seconds)
     }
     var title: LocalizedStringKey {
         switch self {
         case .automatic: "Automatisch"
-        case .quick: "Schnell (2 min)"
+        case .quick: "Schnell (1½ min)"
         case .standard: "Standard (5 min)"
         case .high: "Hoch (15 min)"
         }
@@ -40,10 +43,15 @@ enum ComputeQuality: String, CaseIterable, Identifiable {
     var sharpenTitle: LocalizedStringKey {
         switch self {
         case .automatic: "Bis es nichts mehr bringt"
-        case .quick: "+2 min"
+        case .quick: "+1½ min"
         case .standard: "+5 min"
         case .high: "+15 min"
         }
+    }
+    /// Below the choice on the start screen.
+    var explanation: LocalizedStringKey {
+        self == .quick ? "Das Modell öffnet sich früh. Während du dich umsiehst, rechnet das iPhone weiter, bis es auch für den Export gut ist."
+            : "Länger heißt schärfer. Das iPhone wird dabei warm."
     }
 }
 
@@ -91,6 +99,8 @@ final class ReconstructModel {
         let control = RunControl { recorder.setHeld($0) }
         self.control = control
         Task.detached(priority: .userInitiated) { [weak self] in
+            // Two trainings at once would not fit into the memory.
+            await BackgroundTrainer.shared.stop()
             do {
                 var parameters = ScanReconstructor.Parameters()
                 quality.apply(to: &parameters)
@@ -98,6 +108,7 @@ final class ReconstructModel {
                 // A finished model can be looked at right away.
                 parameters.modelAfter = continuing ? 0 : LiveModel.after
                 parameters.hidePeople = HidePeople.isOn
+                parameters.preparation = ScanPreparation.take(for: scan)
                 parameters.beforeStep = { control.proceed() }
                 parameters.depth = .best(parameters: DepthUpsampler.Parameters(maxDepth: mode.maxDepthMeters))
                 var starts: LiveModel.Starts?
@@ -159,6 +170,187 @@ final class ReconstructModel {
             try? data.write(to: scan.appendingPathComponent(ScanSummary.previewFile), options: .atomic)
         }
         self.phase = phase
+    }
+}
+
+/// Trains the model in the viewer further while someone looks at it (E94):
+/// whenever nobody moves, until it is good enough for an export.
+@MainActor @Observable
+final class BackgroundTrainer {
+    static let shared = BackgroundTrainer()
+
+    /// Why it waits, besides someone who moves.
+    enum Pause { case app, room, export }
+
+    /// The scan it works on, or worked on last.
+    private(set) var scan: URL?
+    private(set) var isRunning = false
+    /// 0...1, and the seconds of training to come.
+    private(set) var fraction = 0.0
+    private(set) var remaining = 0.0
+    /// Someone moves, or the phone is hot or saves its battery.
+    private(set) var isWaiting = false
+    private(set) var isThrottled = false
+    /// The model of `scan` is ready for an export.
+    private(set) var isComplete = false
+    /// Grows with every better model it has written.
+    private(set) var replaced = 0
+    private var pauses: Set<Pause> = []
+    /// No other model may take the place of the one that is just written to a file.
+    var exporting: Bool { pauses.contains(.export) }
+
+    @ObservationIgnored private var control = RunControl()
+    @ObservationIgnored private var recorder: RunRecorder?
+    @ObservationIgnored private var work: Task<Void, Never>?
+
+    /// Goes on with the model of `scan` if it still lacks training.
+    func start(_ scan: URL) async {
+        await stop()
+        guard !Task.isCancelled else { return }
+        self.scan = scan
+        isComplete = false
+        guard let seconds = BackgroundTraining.missing(scan) else {
+            isComplete = ScanReconstructor.canContinue(scan)
+            return
+        }
+        let mode = ScanDatasetReader.mode(root: scan), photos = try? ScanDatasetReader.frames(root: scan).count
+        let recorder = RunRecorder(scan: scan, setup: .init(app: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?", mode: mode,
+                                                            photos: photos, quality: BackgroundTraining.reportName, continuing: true))
+        let control = RunControl { [weak self] held in
+            recorder.setHeld(held)
+            Task { @MainActor in self?.isWaiting = held }
+        }
+        (self.recorder, self.control) = (recorder, control)
+        (fraction, remaining, isRunning, isWaiting) = (0, seconds, true, false)
+        applyPause()
+        work = Task.detached(priority: .utility) { [weak self] in
+            var parameters = BackgroundTraining.parameters(seconds: seconds)
+            parameters.beforeStep = {
+                // One step every two seconds lets the phone cool down.
+                let throttled = BackgroundTraining.shouldRest
+                if throttled { control.hold(2) }
+                Task { @MainActor in self?.throttle(throttled) }
+                control.proceed()
+            }
+            do {
+                let summary = try ScanReconstructor(scan: scan, parameters: parameters).continueTraining { progress in
+                    recorder.update(progress)
+                    if progress.phase == .training { Task { @MainActor in self?.report(progress.fraction, of: seconds) } }
+                    return control.proceed()
+                }
+                let done = !summary.cancelled && summary.note == nil
+                if done { try? BackgroundTraining.complete(scan) }
+                recorder.finish(.finished(summary))
+                await self?.finish(better: summary.keptOld != true, complete: done)
+            } catch ScanReconstructor.ReconstructError.cancelled {
+                recorder.finish(.cancelled)
+                await self?.finish(better: false, complete: false)
+            } catch {
+                recorder.finish(.failed(String(describing: error)))
+                await self?.finish(better: false, complete: false)
+            }
+        }
+    }
+
+    /// Someone moves for at least so many seconds: the picture has to stay smooth.
+    func looking(_ seconds: Double) {
+        if isRunning { control.hold(seconds) }
+    }
+
+    func setPaused(_ value: Bool, by reason: Pause) {
+        if value { pauses.insert(reason) } else { pauses.remove(reason) }
+        applyPause()
+    }
+
+    private func applyPause() {
+        control.setPaused(!pauses.isEmpty)
+        recorder?.setPaused(!pauses.isEmpty)
+        // Others turn it back on when they are done.
+        if isRunning, pauses.isEmpty { UIApplication.shared.isIdleTimerDisabled = true }
+    }
+
+    /// The viewer of `scan` closes: what was gained so far is still written.
+    func leave(_ scan: URL) {
+        guard self.scan == scan else { return }
+        control.stop()
+        pauses = []
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    /// Ends it and waits until its files are written.
+    func stop() async {
+        control.stop()
+        await work?.value
+    }
+
+    private func report(_ fraction: Double, of seconds: Double) {
+        self.fraction = fraction
+        remaining = seconds * (1 - fraction)
+    }
+
+    private func throttle(_ value: Bool) {
+        if isThrottled != value { isThrottled = value }
+    }
+
+    private func finish(better: Bool, complete: Bool) {
+        (isRunning, isWaiting, isThrottled, isComplete) = (false, false, false, complete)
+        work = nil
+        recorder = nil
+        if better { replaced += 1 }
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+}
+
+/// Small line in the viewer while the model still improves.
+struct TrainingBadge: View {
+    let training: BackgroundTrainer
+    /// For a moment after the end.
+    @State private var showsDone = false
+
+    var body: some View {
+        HStack {
+            if training.isRunning {
+                HStack(spacing: 8) {
+                    ZStack {
+                        Circle().stroke(.white.opacity(0.25), lineWidth: 2.5)
+                        Circle().trim(from: 0, to: min(max(training.fraction, 0.02), 1))
+                            .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 14, height: 14)
+                    Text(status)
+                }
+                .badge()
+            } else if showsDone {
+                Label("Fertig, auch für den Export", systemImage: "checkmark.circle.fill")
+                    .badge()
+            }
+            Spacer(minLength: 0)
+        }
+        .animation(.smooth, value: training.isRunning)
+        .task(id: training.isRunning) {
+            guard !training.isRunning, training.isComplete, training.fraction > 0 else { return showsDone = false }
+            showsDone = true
+            try? await Task.sleep(for: .seconds(4))
+            withAnimation { showsDone = false }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var status: LocalizedStringKey {
+        if training.isThrottled { return "Wird langsam weiter gerechnet, damit das iPhone abkühlt oder Strom spart" }
+        let time = RunReport.clock(training.remaining)
+        return training.isWaiting ? "Wartet, solange du dich bewegst · noch \(time)" : "Wird im Hintergrund schärfer · noch \(time)"
+    }
+}
+
+private extension View {
+    func badge() -> some View {
+        font(.caption.monospacedDigit())
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .glassEffect(.regular, in: .capsule)
+            .transition(.opacity)
     }
 }
 

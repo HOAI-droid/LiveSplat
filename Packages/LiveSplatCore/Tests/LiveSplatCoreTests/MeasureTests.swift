@@ -181,6 +181,35 @@ import Testing
         #expect(MeasurementSet.format(2.4312, tolerance: 0.002, decimalSeparator: ".") == "2.43 m ± 0.01")
     }
 
+    /// Points can be taken hold of and moved (E95).
+    @Test func endsAreFoundAndMoved() throws {
+        var set = MeasurementSet()
+        let long = MeasurementSet.Segment(a: [-0.5, 0, -2], b: [0.5, 0, -2]), short = MeasurementSet.Segment(a: [0.5, 0.05, -2], b: [0.5, 0.5, -2])
+        set.segments = [long, short]
+        // 250 pixels per meter there, the middle at (320, 240).
+        #expect(set.end(near: [200, 235], camera: Self.camera, reach: 28) == .init(segment: long.id, first: true))
+        #expect(set.end(near: [446, 228], camera: Self.camera, reach: 28) == .init(segment: short.id, first: true))
+        #expect(set.end(near: [446, 237], camera: Self.camera, reach: 28) == .init(segment: long.id, first: false))
+        #expect(set.end(near: [320, 240], camera: Self.camera, reach: 28) == nil)
+
+        let end = MeasurementSet.End(segment: long.id, first: false)
+        let hit = GeometrySnap.Hit(kind: .corner, point: [0.7, 0, -2], normal: [0, 0, 1], axis: nil, scatter: 0.002)
+        set.move(end, to: hit.point, error: .init(snapped: hit, from: .zero, metersPerPoint: 0.004))
+        #expect(set.point(end) == hit.point && set.segments[1] == short)
+        #expect(abs(set.length(set.segments[0]) - 1.2) < 1e-6 && set.scale == 1)
+        #expect(set.segments[0].errorB?.spread == 0.002 && set.segments[0].errorA == nil)
+        set.move(.init(segment: UUID(), first: true), to: .zero, error: nil)
+        #expect(set.segments[1] == short)
+
+        // The segment of the Kontrollmaß keeps its known length, the others follow.
+        set.calibrate(set.segments[0], toMeters: 1.2)
+        set.move(end, to: [0.5, 0, -2], error: nil)
+        #expect(abs(set.length(set.segments[0]) - 1.2) < 1e-6 && abs(set.scale - 1.2) < 1e-6)
+        #expect(abs(set.length(set.segments[1]) - 0.54) < 1e-6)
+        set.move(.init(segment: short.id, first: false), to: [0.5, 1.05, -2], error: nil)
+        #expect(abs(set.scale - 1.2) < 1e-6 && abs(set.length(set.segments[1]) - 1.2) < 1e-6)
+    }
+
     /// Two sheets one behind the other: the spread shows it, a single wall has none.
     @Test func pickReportsTheSpread() throws {
         func wall(_ z: [Float], opacity: Float) -> GaussianCloud {

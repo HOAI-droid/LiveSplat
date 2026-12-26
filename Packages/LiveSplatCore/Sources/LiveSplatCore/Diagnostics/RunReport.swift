@@ -149,7 +149,8 @@ public struct RunReport: Codable, Sendable, Identifiable {
         for var report in list(scan) where report.outcome == nil {
             report.outcome = .interrupted
             try? report.write(to: scan)
-            if newest == nil { newest = report }
+            // Leaving the app during a run in the background is nothing to warn about.
+            if newest == nil, report.setup.quality != BackgroundTraining.reportName { newest = report }
         }
         return newest
     }
@@ -242,6 +243,7 @@ public struct RunReport: Codable, Sendable, Identifiable {
                 out.append("Rechenkern: einzeln \(f(b.single, 1)) ms, gebündelt \(f(b.grouped, 1)) ms, "
                     + (b.agrees ? "benutzt: \(b.usesGroups ? "gebündelt" : "einzeln")" : "Ergebnisse verschieden, benutzt: einzeln"))
             }
+            if let p = s.prepared { out.append("Beim Scannen vorbereitet: \(p) von \(s.keyframes) Fotos") }
             if let p = s.imagesWithPeople { out.append("Fotos mit Personen: \(p)") }
             if let p = s.peopleNote { out.append("Personen nicht ausgeblendet: \(Self.clean(p))") }
         }

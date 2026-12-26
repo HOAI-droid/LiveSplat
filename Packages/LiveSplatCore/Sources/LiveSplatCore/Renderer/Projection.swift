@@ -62,10 +62,25 @@ public enum Projection {
         return (0..<3).map { i in (0..<3).map { j in (0..<3).reduce(Float(0)) { $0 + m[i][$1] * m[j][$1] } } }
     }
 
+    /// Where one Gaussian lies in the image and how it is spread there.
+    struct Footprint {
+        var center: SIMD2<Float>
+        var depth: Float
+        var conic: SIMD3<Float>
+        var covariance: SIMD3<Float>
+        var radius: Float
+    }
+
     /// Projects one Gaussian; nil when it is behind the near plane or degenerate.
     public static func project(cloud: GaussianCloud, index i: Int, camera: RenderCamera) -> ProjectedSplat? {
-        let view = camera.view
-        let t = view.transform(cloud.position(i))
+        guard let f = footprint(position: cloud.position(i), scale: cloud.scale(i), rotation: cloud.rotation(i), view: camera.view, camera: camera) else { return nil }
+        return ProjectedSplat(center: f.center, depth: f.depth, conic: f.conic, covariance: f.covariance, radius: f.radius, opacity: cloud.opacity(i),
+                              color: SphericalHarmonics.color(cloud: cloud, index: i, cameraPosition: camera.position))
+    }
+
+    /// Called for every splat and photo when a scan is placed: no arrays in here.
+    static func footprint(position: SIMD3<Float>, scale s: SIMD3<Float>, rotation q: SIMD4<Float>, view: Pose, camera: RenderCamera) -> Footprint? {
+        let t = view.transform(position)
         let depth = -t.z
         guard depth > camera.near else { return nil }
         let k = camera.intrinsics
@@ -75,38 +90,29 @@ public enum Projection {
         let tx = min(max(t.x / depth, -limX), limX) * depth
         let ty = min(max(t.y / depth, -limY), limY) * depth
 
-        // J = d(u, v) / d(camera xyz) for u = fx x/d + cx, v = -fy y/d + cy, d = -z.
-        let j: [[Float]] = [
-            [k.fx / depth, 0, k.fx * tx / (depth * depth)],
-            [0, -k.fy / depth, -k.fy * ty / (depth * depth)],
-        ]
-        let w: [[Float]] = [
-            [view.c0.x, view.c1.x, view.c2.x],
-            [view.c0.y, view.c1.y, view.c2.y],
-            [view.c0.z, view.c1.z, view.c2.z],
-        ]
-        let jw = (0..<2).map { r in (0..<3).map { c in (0..<3).reduce(Float(0)) { $0 + j[r][$1] * w[$1][c] } } }
-        let sigma = covariance3D(scale: cloud.scale(i), rotation: cloud.rotation(i))
-        let jws = (0..<2).map { r in (0..<3).map { c in (0..<3).reduce(Float(0)) { $0 + jw[r][$1] * sigma[$1][c] } } }
-        func entry(_ r: Int, _ c: Int) -> Float { (0..<3).reduce(Float(0)) { $0 + jws[r][$1] * jw[c][$1] } }
-        let a = entry(0, 0) + lowPass, b = entry(0, 1), c = entry(1, 1) + lowPass
+        @inline(__always) func dot(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { a.x * b.x + a.y * b.y + a.z * b.z }
+        // J = d(u, v) / d(camera xyz) for u = fx x/d + cx, v = -fy y/d + cy, d = -z; its two rows times the view's rotation.
+        let j00 = k.fx / depth, j02 = k.fx * tx / (depth * depth), j11 = -k.fy / depth, j12 = -k.fy * ty / (depth * depth)
+        let ju = SIMD3(j00 * view.c0.x + j02 * view.c0.z, j00 * view.c1.x + j02 * view.c1.z, j00 * view.c2.x + j02 * view.c2.z)
+        let jv = SIMD3(j11 * view.c0.y + j12 * view.c0.z, j11 * view.c1.y + j12 * view.c1.z, j11 * view.c2.y + j12 * view.c2.z)
+        // Rows of R S, as in `rotationMatrix`; Σ = R S (R S)ᵀ.
+        let x = q.x, y = q.y, z = q.z, w = q.w
+        let m0 = SIMD3(1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)) * s
+        let m1 = SIMD3(2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)) * s
+        let m2 = SIMD3(2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)) * s
+        let xx = dot(m0, m0), xy = dot(m0, m1), xz = dot(m0, m2), yy = dot(m1, m1), yz = dot(m1, m2), zz = dot(m2, m2)
+        func spread(_ j: SIMD3<Float>) -> SIMD3<Float> {
+            SIMD3(j.x * xx + j.y * xy + j.z * xz, j.x * xy + j.y * yy + j.z * yz, j.x * xz + j.y * yz + j.z * zz)
+        }
+        let su = spread(ju), sv = spread(jv)
+        let a = dot(su, ju) + lowPass, b = dot(su, jv), c = dot(sv, jv) + lowPass
 
         let det = a * c - b * b
         guard det > 0 else { return nil }
         let mid = 0.5 * (a + c)
         let lambda = mid + max(0.1, mid * mid - det).squareRoot()
-        let radius = (3 * lambda.squareRoot()).rounded(.up)
-        let center = SIMD2<Float>(k.fx * t.x / depth + k.cx, -k.fy * t.y / depth + k.cy)
-
-        return ProjectedSplat(
-            center: center,
-            depth: depth,
-            conic: SIMD3(c / det, -b / det, a / det),
-            covariance: SIMD3(a, b, c),
-            radius: radius,
-            opacity: cloud.opacity(i),
-            color: SphericalHarmonics.color(cloud: cloud, index: i, cameraPosition: camera.position)
-        )
+        return Footprint(center: SIMD2(k.fx * t.x / depth + k.cx, -k.fy * t.y / depth + k.cy), depth: depth,
+                         conic: SIMD3(c / det, -b / det, a / det), covariance: SIMD3(a, b, c), radius: (3 * lambda.squareRoot()).rounded(.up))
     }
 
     /// Tiles touched by a splat: [min, max) in tile units, clamped to the grid.

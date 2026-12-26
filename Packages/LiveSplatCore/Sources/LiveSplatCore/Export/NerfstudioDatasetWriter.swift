@@ -141,7 +141,8 @@ public final class NerfstudioDatasetWriter {
     }
 
     /// Writes the files of one keyframe. Thread confinement is up to the caller.
-    public func add(_ frame: KeyframeRecord) throws {
+    @discardableResult
+    public func add(_ frame: KeyframeRecord) throws -> ScanFrameInfo {
         precondition(frame.cameraToWorld.isFinite, "non-finite pose")
         let name = Self.frameName(firstIndex + frame.index)
         let imagePath = "images/\(name).\(frame.imageExtension)"
@@ -157,6 +158,9 @@ public final class NerfstudioDatasetWriter {
             "timestamp": frame.timestamp,
             "livesplat_blur_px": Double(frame.blurPixels),
         ]
+        var info = ScanFrameInfo(imagePath: imagePath, cameraToWorld: frame.cameraToWorld, intrinsics: k)
+        info.blurPixels = frame.blurPixels
+        info.session = session
         if session > 0 { entry[Self.sessionKey] = session }
         if let sharpness = frame.sharpness {
             entry["livesplat_sharpness"] = Double(sharpness)
@@ -166,16 +170,19 @@ public final class NerfstudioDatasetWriter {
             try PNGEncoder.gray16(width: depth.width, height: depth.height, pixels: depth.millimeters())
                 .write(to: directory.appendingPathComponent(path))
             entry["depth_file_path"] = path
+            info.depthPath = path
         }
         if let confidence = frame.confidence {
             let path = "confidence/\(name).png"
             try PNGEncoder.gray8(width: confidence.width, height: confidence.height, pixels: confidence.values)
                 .write(to: directory.appendingPathComponent(path))
             entry["confidence_file_path"] = path
+            info.confidencePath = path
         }
         if first == nil { first = k }
         frames.append(entry)
         frameCount += 1
+        return info
     }
 
     /// Writes start points and transforms.json. Call once at the end.

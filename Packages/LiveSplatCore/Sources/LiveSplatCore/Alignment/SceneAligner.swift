@@ -37,6 +37,16 @@ public struct SceneAligner: Sendable {
         /// Trust in ARKit's motion between consecutive keyframes, meters (half of it in radians).
         public var motionSigma = 0.02
         public init() {}
+
+        /// Edge of the descriptor squares for a scan whose surfaces are this far away.
+        func patch(depth: Float) -> Float { min(max(depth * patchShare, patchLimits.0), patchLimits.1) }
+
+        func extractor(patch: Float) -> FeatureExtractor {
+            var e = FeatureExtractor()
+            e.maxFeatures = maxFeatures
+            e.patchMeters = patch
+            return e
+        }
     }
 
     public struct Result: Sendable {
@@ -56,6 +66,8 @@ public struct SceneAligner: Sendable {
         public var maxShift: Float
         public var medianShift: Float
         public var seconds: Double
+        /// Keyframes whose features were ready from the scan (E96).
+        public var prepared = 0
     }
 
     public enum Stage: Sendable { case features, matching(Double), adjusting }
@@ -68,26 +80,29 @@ public struct SceneAligner: Sendable {
         var features: FrameFeatures
         /// Sparse camera-space surface points for the overlap test.
         var samples: [SIMD3<Float>]
+        var wasReady: Bool
         var luma: GrayImage { GrayImage(width: pyramid.levels[0].width, height: pyramid.levels[0].height, values: pyramid.levels[0].values) }
     }
 
     /// `frame(i)` loads one keyframe; only pyramids and features stay in memory.
     /// `reference`: ARKit's own poses if the keyframes come with better ones.
     /// `breaks`: first keyframes of further recordings.
-    public func align(count: Int, reference: [Pose]? = nil, breaks: Set<Int> = [], frame: @escaping @Sendable (Int) throws -> AlignmentFrame,
+    /// `prepared`: features found while scanning; used if they fit the whole scan.
+    public func align(count: Int, reference: [Pose]? = nil, breaks: Set<Int> = [], prepared: [Int: PreparedFeatures] = [:], frame: @escaping @Sendable (Int) throws -> AlignmentFrame,
                       progress: (Stage) -> Bool = { _ in true }) throws -> Result? {
         let clock = ContinuousClock(), began = clock.now
         guard count > 2, progress(.features) else { return nil }
         let depths = try [count / 6, count / 2, count * 5 / 6].compactMap { try frame($0).depth.sparseMedian() }.sorted()
-        var extractor = FeatureExtractor()
-        extractor.maxFeatures = parameters.maxFeatures
-        extractor.patchMeters = min(max((depths.isEmpty ? 1.5 : depths[depths.count / 2]) * parameters.patchShare, parameters.patchLimits.0), parameters.patchLimits.1)
-        let ex = extractor
+        var patch = parameters.patch(depth: depths.isEmpty ? 1.5 : depths[depths.count / 2])
+        // All frames need the same size; close to the best one is as good.
+        if let p = prepared.values.first?.patch, max(p / patch, patch / p) <= ScanPreparation.patchTolerance { patch = p }
+        let ex = parameters.extractor(patch: patch), size = patch
         let loaded = parallelMap(count) { i -> Swift.Result<(Prepared, Pose), any Error> in
             Swift.Result {
                 let f = try frame(i)
                 let pyramid = ImagePyramid(f.luma)
-                return (Prepared(pyramid: pyramid, features: ex.extract(f, pyramid: pyramid), samples: Self.samples(f)), f.cameraToWorld)
+                let ready = prepared[i].flatMap { $0.fits(patch: size, pose: f.cameraToWorld) ? $0.frame : nil }
+                return (Prepared(pyramid: pyramid, features: ready ?? ex.extract(f, pyramid: pyramid), samples: Self.samples(f), wasReady: ready != nil), f.cameraToWorld)
             }
         }
         let all = try loaded.map { try $0.get() }
@@ -137,7 +152,7 @@ public struct SceneAligner: Sendable {
                       observations: tracks.reduce(0) { $0 + $1.count }, constrained: perFrame.filter { $0 >= 10 }.count,
                       pixelsBefore: medianError(frames, arkit, tracks), pixelsAfter: Float(solution.medianAfter),
                       maxShift: shifts.last!, medianShift: shifts[shifts.count / 2],
-                      seconds: elapsed(began.duration(to: clock.now)))
+                      seconds: elapsed(began.duration(to: clock.now)), prepared: frames.count { $0.wasReady })
     }
 
     // MARK: Pairs
@@ -212,14 +227,21 @@ public struct SceneAligner: Sendable {
         var reverse = [(Int32, Float)](repeating: (-1, -1), count: nb)
         let g2 = gate * gate
         let size = FeatureExtractor.descriptorSize
+        // b's places and normals as six rows of numbers: comparing them all with
+        // one point is quick then, and few are left for the descriptors (E96).
+        var rows = [Float](repeating: 0, count: 6 * nb)
+        for j in 0..<nb { for c in 0..<3 { rows[c * nb + j] = wb[j][c]; rows[(3 + c) * nb + j] = rb[j][c] } }
+        var near = [UInt8](repeating: 0, count: nb + 8)
         fa.descriptors.withUnsafeBufferPointer { da in
             fb.descriptors.withUnsafeBufferPointer { db in
                 for i in 0..<na {
-                    let p = wa[i], n = ra[i], x = da.baseAddress! + i * size
+                    let x = da.baseAddress! + i * size
                     var top: Float = -1, second: Float = -1, index: Int32 = -1
-                    for j in 0..<nb {
-                        let d = wb[j] - p
-                        guard (d * d).sum() < g2, (n * rb[j]).sum() > 0.6 else { continue }
+                    Self.mark(&near, rows, count: nb, place: wa[i], normal: ra[i], reach2: g2)
+                    var j = -1
+                    while true {
+                        j = Self.next(near, after: j)
+                        if j >= nb { break }
                         let y = db.baseAddress! + j * size
                         var acc = SIMD16<Float>.zero
                         for k in stride(from: 0, to: size, by: 16) {
@@ -253,6 +275,35 @@ public struct SceneAligner: Sendable {
             if (1 - s) < 0.72 * (1 - max(t, -1)) { candidates.append((i, Int(j))) }
         }
         return verify(fa, fb, candidates)
+    }
+
+    /// near[j] = 1 where b's point j lies within reach and faces the same way.
+    private static func mark(_ near: inout [UInt8], _ rows: [Float], count n: Int, place p: SIMD3<Float>, normal m: SIMD3<Float>, reach2: Float) {
+        near.withUnsafeMutableBufferPointer { out in
+            rows.withUnsafeBufferPointer { r in
+                let o = out.baseAddress!, x = r.baseAddress!, y = x + n, z = y + n, nx = z + n, ny = nx + n, nz = ny + n
+                for j in 0..<n {
+                    let dx = x[j] - p.x, dy = y[j] - p.y, dz = z[j] - p.z
+                    let close: UInt8 = dx * dx + dy * dy + dz * dz < reach2 ? 1 : 0
+                    let alike: UInt8 = nx[j] * m.x + ny[j] * m.y + nz[j] * m.z > 0.6 ? 1 : 0
+                    o[j] = close & alike
+                }
+            }
+        }
+    }
+
+    /// The next marked index, or one past the end; `near` has 8 bytes more than points.
+    @inline(__always)
+    private static func next(_ near: [UInt8], after i: Int) -> Int {
+        near.withUnsafeBytes { b in
+            var j = i + 1
+            while j + 8 <= b.count {
+                let word = UInt64(littleEndian: b.loadUnaligned(fromByteOffset: j, as: UInt64.self))
+                if word != 0 { return j + word.trailingZeroBitCount / 8 }
+                j += 8
+            }
+            return b.count
+        }
     }
 
     /// Rigid motion from three matches with depth, scored by pixel errors both ways.

@@ -54,10 +54,12 @@ open LiveSplat.xcodeproj
 
 ## 5. Erster Test
 
-1. Modus **Raum**, Videoformat **1920 × 1440**, Berechnung nach dem Scan **Schnell (2 min)**.
+1. Modus **Raum**, Videoformat **1920 × 1440**, Berechnung nach dem Scan **Schnell (1½ min)**.
 2. Eine helle Zimmerecke 30 bis 60 Sekunden scannen: langsam seitwärts gehen, nicht nur auf der Stelle drehen. Orange Punkte brauchen eine weitere Richtung, gelbe ein näheres oder ruhigeres Foto, grüne sind gut.
 3. Scan beenden. Die Berechnung startet von selbst. App offen lassen, das iPhone wird warm.
-4. Ist das Ergebnis brauchbar, denselben Ablauf mit einem ganzen Raum und **Hoch (15 min)** wiederholen.
+4. Im Modell umsehen. Es rechnet dabei weiter, der Hinweis über der Leiste zeigt die Restzeit.
+5. Lineal wählen, den Finger auf eine Tischkante legen und langsam ziehen: Die Lupe erscheint, der Punkt rastet spürbar ein.
+6. Ist das Ergebnis brauchbar, denselben Ablauf mit einem ganzen Raum und **Hoch (15 min)** wiederholen.
 
 Für die Auswertung: den Scan gedrückt halten, „Messbericht“, teilen. Der Scan liegt in der Dateien-App unter „Auf meinem iPhone › LiveSplat › Scans“.
 

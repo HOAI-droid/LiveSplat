@@ -13,7 +13,8 @@ iPhone-App und Forschungsprojekt: fotorealistische Gaussian Splats in nahezu Ech
 - 23.12.2026: Schneller rechnen: Rückwärtsrechnung in Gruppen mit Selbstprüfung (E86) und „Automatisch“ bricht nutzlose Runden früh ab (E88). TurboGS-Idee, vereinfachtes SSIM und Auflösungsplan gebaut, gemessen und verworfen (E87).
 - 24.12.2026: Früher 3D-Blick während des Trainings (E89) und Splats, die beim Öffnen an ihren Platz fallen (E90). Unter Linux geprüft, noch nicht in Xcode oder auf dem Gerät.
 - 25.12.2026: Kippen des iPhones bewegt das Modell räumlich (E91). Unter Linux geprüft, noch nicht in Xcode oder auf dem Gerät.
-- **Offen:** Gewinn von E86 auf einer echten GPU (Zeile „Rechenkern“ im Messbericht), E78 bis E91 auf dem iPhone, Toleranz mit Lineal prüfen, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
+- 26.12.2026: Tempo zuerst: Fotodetails im Viewer (E92), 1½ min Standarddauer (E93), Weiterrechnen im Viewer bis zum guten Export (E94), Vorarbeit beim Scannen, Setzen fast dreimal so schnell (E96). Messpunkte verschieben und einrasten mit Lupe und Haptik (E95). Unter Linux gemessen und geprüft, noch nicht in Xcode oder auf dem Gerät.
+- **Offen:** Gewinn von E86 auf einer echten GPU (Zeile „Rechenkern“ im Messbericht), E78 bis E96 auf dem iPhone, Toleranz mit Lineal prüfen, Netz-Export auf dem iPhone, Obergrenze der Splats, Zeit je Schritt, Speicher und Wärme auf dem iPhone, Vergleich mit Brush, Bundle-ID und Konto, Referenzscans, Personenerkennung mit echten Personen auf iPhone oder Mac prüfen (E67), M7 Core ML (Lizenz), GitHub Pages, Name und Kontakt in `docs/datenschutz.md`, Screenshots, TestFlight.
 - Phase 1 = Live-Scans von Orten und Bauteilen mit LiDAR. Fotos, alte Filme und iPhones ohne LiDAR sind Phase 2.
 
 ## Dokumente
@@ -48,7 +49,7 @@ Swift 6, SwiftUI, ARKit, Metal (MSL-Kernels für Training und Rendering), MetalF
 - Ausgabe bleibt Standard: Inria-.ply, .spz, glTF `KHR_gaussian_splatting`. Zusatzdaten nur optional.
 - **Lizenzen:** Neue Abhängigkeit oder neues Modell nur nach Eintrag in `THIRD_PARTY.md`. Im App-Store-Build nur Bausteine mit Freigabe „App Store". Die Modell-Registry muss den Build abbrechen, wenn ein Forschungsmodell hineingerät.
 - **Speicher:** Das erhöhte Speicherlimit nicht voraussetzen. Spitzenbudget unter 3 GB, Splat-Budget zur Laufzeit an `os_proc_available_memory()` anpassen.
-- Während des Scans haben Kamerabild und ARKit-Tracking Vorrang; gerechnet wird erst danach. Maßstab ist die Qualität des fertigen Modells auf nie gesehenen Bildern.
+- Während des Scans haben Kamerabild und ARKit-Tracking Vorrang; nebenher läuft nur Vorarbeit, die ein einzelnes Foto braucht (E96), Splats und Training kommen erst danach. Maßstab ist die Qualität des fertigen Modells auf nie gesehenen Bildern.
 - Doku und Kommunikation auf Deutsch, Code und Code-Kommentare auf Englisch.
 - Nach jedem Meilenstein `docs/ROADMAP.md` abhaken und neue Entscheidungen in `docs/ENTSCHEIDUNGEN.md` eintragen.
 
@@ -91,6 +92,11 @@ cd Bench && swift run -c release livesplat-bench cutout --dataset <scan> --file 
 cd Bench && swift run -c release livesplat-bench mesh --dataset <scan> --file <splats> [--box x0,y0,z0,x1,y1,z1] [--preview <png>]
 # Personen suchen und Masken schreiben (macOS; refine macht das selbst, aus mit --people 0)
 cd Bench && swift run -c release livesplat-bench people --dataset <scan>
+# mit Fotodetails wie im Viewer (E92); Einrasten der Messpunkte gegen den Laserscan (E95)
+cd Bench && swift run -c release livesplat-bench score --dataset <scan> --file <splats> --photos 1 [--views 6] [--photo-width 960]
+cd Bench && swift run -c release livesplat-bench tolerance --dataset <scan> --file <splats> --laser <ordner> --snap 1
+# Abgleich mit Merkmalen, wie sie die App beim Scannen vorbereitet (E96; ändert transforms.json)
+cd Bench && swift run -c release livesplat-bench align --dataset <scan> --prepared 1
 # Scan als COLMAP-Datensatz (Ordner oder .zip)
 cd Bench && swift run -c release livesplat-bench colmap --dataset <scan> --out <ziel>
 cd Bench && swift run -c release livesplat-bench export [--file <splats>] [--budget 500000]
@@ -116,8 +122,8 @@ Packages/
     Alignment/       Kameraposen aus Bildmerkmalen und LiDAR (Bündelausgleich), alten Ort wiederfinden (E84)
     Depth/           Tiefe verdichten (GPU-Filter, Core ML)
     SplatModel/      Datenstrukturen, kompakte Formate, Chunks, Schnitte, Objekt-Vorschlag, Versionen (E79)
-    Trainer/         SceneTrainer mit Metal-Kernels, Verdichtung, Ablauf (ScanReconstructor), Pause beim Umsehen (RunControl), CPU-Referenz
-    Renderer/        Sortierung, Rasterizer, MetalFX, Kamera, Ansichten (Scan-Qualität, Overdraw), Maße, Aufstellen im Raum (E83), fallende Splats (E90), Kippen (E91)
+    Trainer/         SceneTrainer mit Metal-Kernels, Verdichtung, Ablauf (ScanReconstructor), Pause beim Umsehen (RunControl), Vorarbeit beim Scannen (E96), Weiterrechnen im Viewer (E94), CPU-Referenz
+    Renderer/        Sortierung, Rasterizer, MetalFX, Kamera, Ansichten (Scan-Qualität, Overdraw), Maße, Aufstellen im Raum (E83), fallende Splats (E90), Kippen (E91), Fotodetails (E92), Einrasten (E95)
     Mesh/            Splats und LiDAR zu Dreiecksnetz, Textur aus den Fotos (E75)
     Export/          ply, spz, glTF KHR, Netze (GLB, USDZ, OBJ, STL), Nerfstudio, COLMAP
     Models/          Modell-Registry mit Lizenzfeld (model-registry.json)

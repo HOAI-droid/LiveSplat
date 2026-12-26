@@ -141,7 +141,14 @@ public final class ScanPreparation: @unchecked Sendable {
     }
 
     /// Keeps the preparation of the scan being recorded until it is computed.
-    public static func keep(_ preparation: ScanPreparation?) { shelf.lock.withLock { shelf.last = preparation } }
+    /// The one before is not needed any more and ends; nil if nothing will be computed.
+    public static func keep(_ preparation: ScanPreparation?) {
+        let old = shelf.lock.withLock { () -> ScanPreparation? in
+            defer { shelf.last = preparation }
+            return shelf.last
+        }
+        if let old, old !== preparation { old.lock.withLock { old.stopped = true } }
+    }
 
     /// The one kept if it belongs to this scan; it is gone from here afterwards either way.
     public static func take(for scan: URL) -> ScanPreparation? {

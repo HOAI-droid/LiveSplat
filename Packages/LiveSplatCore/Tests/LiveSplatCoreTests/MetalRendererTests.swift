@@ -50,7 +50,8 @@ import Testing
         let plain = try render(renderer, camera: camera), snapshots = try SplatSnapshots(sharing: renderer)
         let picture = try snapshots.image(near), surface = try snapshots.depth(near)
         #expect(abs(surface[80, 60] - 2) < 0.01)
-        #expect(zip(try snapshots.image(camera).rgb, plain).allSatisfy { abs($0 - $1) < 0.02 })
+        let shared = try snapshots.image(camera).rgb
+        #expect(zip(shared, plain).allSatisfy { abs($0 - $1) < 0.02 })
         let detail = PhotoDetail(photo: PhotoDetailTests.wall(near), picture: picture, depth: surface, camera: near)
         let details = try MetalPhotoDetails(device: device, places: PhotoDetails.places(cloud), capacity: 2, width: 160, height: 120)
         #expect(details.add(detail) && details.count == 1)
@@ -75,7 +76,8 @@ import Testing
         // It keeps what it saw, whatever the viewer loads next.
         let probe = try SplatProbe(renderer)
         try renderer.load(MeasureTests.plane(center: [0, 0, -1], normal: [0, 0, 1], size: 3))
-        #expect(abs(try #require(probe.look(at: [200, 150], camera: MeasureTests.camera).hit).point.z + 2) < 0.01)
+        let again = try #require(try probe.look(at: [200, 150], camera: MeasureTests.camera).hit)
+        #expect(abs(again.point.z + 2) < 0.01)
     }
 
     @Test(.enabled(if: device != nil)) func matchesCPUWithAndWithoutChunks() throws {

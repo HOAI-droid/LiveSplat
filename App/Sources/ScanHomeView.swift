@@ -334,13 +334,18 @@ struct ScanHomeView: View {
     /// After a finished scan the computation starts by itself.
     private func scanClosed() {
         reload()
-        guard let request = lastRecorded else { return }
+        computing = computation()
+        if computing == nil { ScanPreparation.keep(nil) }
+    }
+
+    private func computation() -> ReconstructRequest? {
+        guard let request = lastRecorded else { return nil }
         lastRecorded = nil
         guard let scan = scans.first(where: { $0.url.standardizedFileURL == request.directory.standardizedFileURL }),
-              scan.keyframes ?? 0 >= 3 else { return }
+              scan.keyframes ?? 0 >= 3 else { return nil }
         // Nothing was added: the model is still the right one.
-        guard !request.continuing || scan.keyframes ?? 0 > request.photosBefore else { return }
-        computing = ReconstructRequest(scan: scan.url, title: scan.displayTitle, quality: computeQuality)
+        guard !request.continuing || scan.keyframes ?? 0 > request.photosBefore else { return nil }
+        return ReconstructRequest(scan: scan.url, title: scan.displayTitle, quality: computeQuality)
     }
 
     private func startScan() {

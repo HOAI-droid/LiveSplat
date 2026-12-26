@@ -391,6 +391,67 @@ Die Schwelle von 0,6 dB beendet das Objekt nach Runde 3 und den Raum nach Runde 
 - Zwischenstände haben die Verbreiterung feiner Splats (`DetailLimit`) noch nicht. Aus der Nähe können Nadeln zu sehen sein, die im fertigen Modell fehlen.
 - Verpacken von 300 000 Splats: 0,15 s auf einem Kern dieses Rechners, jetzt auf alle Kerne verteilt. Wie oft auf dem iPhone ein neuer Stand kommt, ist nicht gemessen.
 
+### Fotodetails (E92)
+
+`score --photos 1` bewertet dasselbe Modell mit und ohne die Reste der Fotos, auf nie gesehenen, ruhigen Bildern (PSNR / SSIM, feine Kanten). 25.12.2026:
+
+| Training | nur Splats | mit Fotodetails |
+| --- | ---: | ---: |
+| Objekt a, 100 von 400 Schritten, 320 px | 30,21 / 0,953, 35 % | **36,47 / 0,978, 59 %** |
+| dasselbe, bewertet bei 960 px | 29,37 / 0,937, 5 % | **35,05 / 0,965, 38 %** |
+| Raum 1, 200 von 800 Schritten | 22,84 / 0,818, 25 % | **26,39 / 0,905, 51 %** |
+| Raum 1, 400 Schritte | 24,70 / 0,870, 38 % | **27,13 / 0,918, 57 %** |
+| Raum 1, 800 Schritte | 26,42 / 0,903, 47 % | **28,23 / 0,930, 62 %** |
+| Raum 1, 800 Schritte, bewertet bei 960 px (3 Bilder) | 21,92 / 0,760, 3 % | **26,90 / 0,901, 36 %** |
+
+- Ein Viertel des Trainings mit Fotodetails liegt gleichauf mit dem ganzen ohne. Räume sind mit nur 6 Bildern bewertet.
+- Die Testbilder liegen zwischen den Trainingsfotos. Abseits der Aufnahmeorte ist der Gewinn kleiner und nicht gemessen.
+- Unruhe beim Bewegen: mittlere Änderung von Bild zu Bild 1,17 (nur Splats) und 1,54 von 255 (Fotodetails). Hart umgeschaltete Fotos sprangen auf bis zu 1,87, übergeblendet sind es höchstens 1,58.
+- Shader und CPU-Referenz stimmen überein. GPU-Zeit auf dem iPhone nicht gemessen.
+
+### Weiterrechnen im Hintergrund (E94)
+
+320 px, bewertet bei 480 px auf nie gesehenen, ruhigen Bildern. 25.12.2026:
+
+| | Objekt a | Raum 1 |
+| --- | ---: | ---: |
+| nach dem kurzen Lauf (100 / 200 Schritte) | 29,92 dB | 23,27 dB, 17 % |
+| danach **einmal** weiter (300 / 600) | **35,53 dB, 34 %** | **27,24 dB, 35 %** |
+| danach zweimal (je 150) | 35,44 dB, 34 % | |
+| danach dreimal (je 100 / 200) | 35,03 dB, 35 % | 27,00 dB, 35 % |
+| gleich viele Schritte am Stück (400 / 800) | 33,67 dB | 27,11 dB, 34 % |
+
+Früher oder später im Lernplan wieder einzusteigen (`continueFrom` 0,25 oder 0,05 statt 0,5) bringt nichts (35,32 und 35,16 dB).
+
+### Einrastende Messpunkte (E95)
+
+- **Gerechneter Quader** auf einem Tisch, 600 Versuche mit 5 pt Zittern aus 0,5 bis 1,5 m. Abstand zur wahren Stelle, Mitte (90 %):
+
+| Rauschen, Weichzeichnung | Kanten | Ecken | Flächen |
+| --- | ---: | ---: | ---: |
+| ohne | 0,1 (0,6) mm | 0,3 (2,0) mm | 0 mm |
+| 2 mm, 1 px | 0,7 (2,4) mm | 1,6 (4,0) mm | 0,2 mm |
+| 4 mm, 1,5 px | 1,3 (4,3) mm | 3,2 (7,7) mm | 0,3 mm |
+
+- **Echter Raum** (41069021, 960 px, im Mittel 1,54 m weg, 124 Kanten aus dem Laserscan), 50 / 68 / 90 %: mit Lupe (2 pt Zittern) 1,5 / 2,8 / 8,5 mm statt 2,5 / 4,0 / 7,4 mm ohne Einrasten; nur getippt (5 pt) 2,4 / 6,8 / 20,2 statt 6,3 / 10,1 / 18,4 mm. Zweimal gesetzt liegen die Punkte 3,7 statt 7,3 mm auseinander (Mitte). Aus der Tiefe allein, ohne die Linien im Bild, kein Gewinn.
+- **Strecken gegen den Laserscan** (`tolerance --snap 1`, 68 / 95 %): 5 bis 20 cm 9 / 26 → 7 / 19 mm und 7 / 25 → 4 / 15 mm, 0,5 bis 1 m 15 / 41 → 13 / 36 mm und 14 / 35 → 12 / 27 mm. In der Toleranz liegen 83 statt 88 % und 90 statt 95 %.
+- Ein Aufruf dauert 3 bis 5 ms auf einem Kern, dazu ein kleines Bild auf der GPU.
+
+### Vor dem Training: Abgleich und Setzen (E96)
+
+Raum 45260920 mit 211 Fotos, 4 Kerne, Tiefe auf der CPU verdichtet (auf dem iPhone macht das die GPU). 26.12.2026:
+
+| | vorher | jetzt |
+| --- | ---: | ---: |
+| Start-Splats setzen | 74,1 s | **26,1 s** |
+| davon Splats einpassen, je Foto (24 Fotos) | 60 ms | 21 ms |
+| Abgleich der Kameras | 17,4 s | 10,8 s |
+| Abgleich mit Merkmalen vom Scannen (`align --prepared 1`) | | **7,4 s** |
+
+- Die Start-Splats sind Bit für Bit dieselben, ebenso der Abgleich ohne Vorarbeit.
+- Mit Vorarbeit: 0,43 statt 0,44 px und 0,53 statt 0,53 px Restfehler in zwei Räumen, 211 von 211 und 226 von 230 Bildern gebunden (vorher 211 und 224). Die Größe der Merkmale wird nach den ersten 8 Fotos festgelegt und liegt dann bis zu 1,4-fach neben der, die der ganze Scan ergäbe; von der halben bis zur 1,7-fachen Größe bleibt der Restfehler zwischen 0,42 und 0,45 px (Raum 1) und 0,51 und 0,54 px (Raum 2).
+- Vorarbeit je Foto rund 55 ms auf einem Kern, ohne die Suche nach Personen; deren Zeit ist nur auf Apple-Geräten messbar. Wie viele Fotos beim Scannen fertig wurden, steht im Messbericht.
+
 ### Fallende Splats (E90)
 
 Unter Linux mit dem als C++ übersetzten Shader gezeichnet (Raum mit 909 633 und Objekt mit 104 934 Splats). `SplatEntrance.state` und `entranceState` im Shader stimmen bei 20 000 zufälligen Werten auf 0,0000012 überein. Während des Falls höchstens so viele Schichten je Pixel wie am Ende (Raum nach 0,4 / 0,8 / 1,1 / 1,4 s: 0, 33, 60, 62, danach 62; am 25.12.2026 mit richtiger Fallrichtung wiederholt, die ARKitScenes-Räume haben Z statt Y oben), es sollte also nicht langsamer sein als das ruhende Modell. Auf dem iPhone nicht gemessen.

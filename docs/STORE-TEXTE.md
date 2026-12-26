@@ -29,13 +29,15 @@ SCANNEN
 • Später weiter scannen: fehlende Stellen einfach nachnehmen
 
 BERECHNEN
-• Startet nach dem Scan von selbst und hört auf, wenn mehr Zeit nichts mehr bringt
+• Startet nach dem Scan von selbst, das Modell öffnet sich nach kurzer Zeit
+• Wird schärfer, während du dich darin umsiehst
 • Kamerapositionen werden aus den Bildern genau bestimmt, Belichtung wird ausgeglichen
 • Personen, die durchs Bild laufen, werden ausgeblendet
 • Fertige Modelle nachschärfen, alte und neue Version vergleichen
 
 MESSEN
 • Strecken durch Antippen messen, mit Angabe der Toleranz
+• Punkte rasten spürbar an Flächen, Kanten und Ecken ein und lassen sich mit Lupe verschieben
 • Kontrollmaß eintragen, z. B. eine Türbreite, für noch genauere Werte
 
 ANSEHEN UND ZUSCHNEIDEN

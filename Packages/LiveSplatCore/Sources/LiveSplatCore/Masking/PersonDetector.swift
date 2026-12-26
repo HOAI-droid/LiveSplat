@@ -1,9 +1,10 @@
 // Finds people in a photo. On Apple platforms with the system's Vision
 // framework, on the device; no model ships with the app.
 //
-// It runs on the stored photos after the scan, not on ARKit's live person
-// segmentation: camera and tracking keep the phone to themselves while
-// scanning, older scans work too, and the result is the same on the Mac.
+// It runs on the stored photos, not on ARKit's live person segmentation:
+// with low priority while scanning (ScanPreparation) or afterwards, so camera
+// and tracking come first, older scans work too, and the result is the same
+// on the Mac.
 
 import Foundation
 #if canImport(Vision)

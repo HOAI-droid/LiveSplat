@@ -2,7 +2,7 @@
 
 Laufende Checkliste. Erledigte Punkte werden abgehakt, Messergebnisse kommen mit Datum in die Spalte oder unter den Punkt. Hintergrund zu jedem Schritt steht in [`KONZEPT.md`](KONZEPT.md).
 
-Stand: 22.12.2026 – Umbau auf Qualität des Endergebnisses (E63–E65). Als Nächstes zählt nur der Block „Umbau“.
+Stand: 26.12.2026 – Tempo und Messen (E92–E96) gebaut, Erprobung auf dem iPhone offen. Als Nächstes zählt nur der Block „Umbau“.
 
 ## Umbau: gute Splats vom iPhone (22.12.2026)
 
@@ -27,7 +27,8 @@ Stand: 22.12.2026 – Umbau auf Qualität des Endergebnisses (E63–E65). Als N�
 - [x] Schneller rechnen: Rückwärtsrechnung in Gruppen (E86), „Automatisch“ bricht nutzlose Runden früh ab (E88); Teilbilder nach TurboGS, vereinfachtes SSIM und Auflösungsplan gemessen und verworfen (E87). **Offen:** Gewinn von E86 auf dem iPhone oder Mac ablesen („Rechenkern“ im Messbericht)
 - [x] Früher 3D-Blick: Modell nach 1 bis 2 min in 3D ansehen, während das Training weiterläuft (E89), Splats fallen beim Öffnen an ihren Platz (E90). **Offen:** beides auf dem iPhone ausprobieren, vor allem Ruckeln beim Umsehen und Speicher
 - [x] Kippen des iPhones bewegt das Modell räumlich (E91). **Offen:** Stärke, Richtung und Ruckeln auf dem iPhone prüfen
-- [ ] Training schon während des Scans prüfen (Vorbild Dinovi, trainiert laut Entwickler mit Brush in kurzen Pausen). Widerspricht der jetzigen Regel „gerechnet wird erst danach“, daher erst entscheiden
+- [x] Fotodetails im Viewer (E92), 1½ min Standarddauer (E93), Weiterrechnen beim Umsehen (E94), Messpunkte verschieben und einrasten (E95), Vorarbeit beim Scannen und schnelleres Setzen (E96). **Offen:** Bau in Xcode und alles davon auf dem iPhone: GPU-Zeit mit Fotodetails, Ruckeln beim Weiterrechnen, Haptik und Lupe, Tracking und Wärme beim Scannen
+- [ ] Training schon während des Scans prüfen (Vorbild Dinovi, trainiert laut Entwickler mit Brush in kurzen Pausen). Erster Schritt ist die Vorarbeit je Foto (E96); echtes Training braucht die abgeglichenen Kameras, daher erst entscheiden
 - [ ] Toleranz der Maße (E82) mit Lineal oder Laser am iPhone 16 Pro prüfen
 - [x] Erster Objekt-Scan auf dem iPhone (22.12.2026, Stand vor E70 und E71): Kranz auf einem Tisch, 2 × 5 min, 94 741 Splats, 40 bis 83 ms je Bild
 - [ ] Bauteile feiner setzen: Start bei 960 px gegen 1920 px an einem echten Objekt-Scan messen

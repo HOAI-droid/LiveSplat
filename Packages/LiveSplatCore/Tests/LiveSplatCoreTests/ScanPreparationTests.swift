@@ -80,5 +80,13 @@ import Testing
         #expect(ScanPreparation.take(for: scan) === calm && ScanPreparation.take(for: scan) == nil)
         ScanPreparation.keep(calm)
         #expect(ScanPreparation.take(for: scan.appendingPathComponent("other")) == nil && ScanPreparation.take(for: scan) == nil)
+
+        // The scan was given up: nothing more is done for it.
+        let left = ScanPreparation(scan: scan, detector: nil, loadImage: loader, rest: { false })
+        ScanPreparation.keep(left)
+        ScanPreparation.keep(nil)
+        left.add(frames[1])
+        left.stop()
+        #expect(left.counts.features == 0 && ScanPreparation.take(for: scan) == nil)
     }
 }

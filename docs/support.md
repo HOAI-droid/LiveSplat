@@ -18,8 +18,8 @@ LiveSplat erzeugt aus einem LiDAR-Scan mit dem iPhone fotorealistische 3D-Modell
 - Seitwärts gehen statt auf der Stelle drehen. Jede Stelle aus mehreren Richtungen aufnehmen, Abstand 0,5 bis 3 m.
 - Orange Punkte brauchen noch Bilder aus einer anderen Richtung. Gelbe sind oft genug fotografiert, aber von zu weit weg oder verwackelt: näher herangehen und ruhig halten. Grüne sind gut erfasst.
 - Am Ende wieder am Anfang ankommen.
-- Nach dem Scan die App geöffnet lassen, bis das Modell berechnet ist. „Hoch (15 min)“ wird schärfer. Im Hintergrund pausiert die Berechnung.
-- Nach ein bis zwei Minuten Training erscheint das Modell schon in 3D und wird laufend schärfer. Beim Drehen und Laufen wartet die Berechnung kurz, danach geht sie weiter.
+- Nach dem Scan rechnet die App 1½ Minuten und öffnet dann das Modell. Bleibt es offen, wird es von selbst schärfer, bis es auch für den Export gut ist. Beim Drehen und Laufen wartet die Berechnung kurz, danach geht sie weiter.
+- Die App muss dafür geöffnet bleiben, im Hintergrund pausiert die Berechnung.
 
 ## Weiter scannen
 
@@ -37,15 +37,17 @@ Jede Berechnung behält das vorige Modell. Der Uhr-Knopf im Viewer wechselt zwis
 
 ## Wie lange rechnen?
 
+„Schnell (1½ min)“ ist voreingestellt. Das Modell sieht dann schon scharf aus, weil die App feine Strukturen aus den Fotos dazunimmt (**Fotodetails**, abschaltbar im Menü „Ansichten“). Für den Export zählen nur die Splats selbst: Solange unter dem Modell „Wird im Hintergrund schärfer“ steht, lohnt sich das Warten.
+
 „Automatisch“ rechnet in Runden, bis eine weitere kaum noch etwas bringt. Merkt die App schon mitten in einer Runde, dass sie nichts bringt, bricht sie die Runde ab und behält das Modell davor. Nach jeder Runde ist das Modell gespeichert, du kannst jederzeit aufhören. Der **Messbericht** (Menü des Scans) zeigt danach Zeit, Speicher und Wärme und lässt sich teilen.
 
 ## Nachschärfen
 
-Ist das Modell noch zu weich, rechnet „Nachschärfen“ am fertigen Modell weiter (+2, +5 oder +15 min): im Viewer über den Zauberstab oben, oder den Scan in der Liste gedrückt halten. Das geht mehrmals, der Gewinn wird jedes Mal kleiner. Das bisherige Modell wird nur ersetzt, wenn das neue die Fotos besser trifft. Maße und gespeicherte Ansichten bleiben. Verwackelte Fotos und Stellen, die nicht aufgenommen wurden, verbessert es nicht.
+Ist das Modell noch zu weich, rechnet „Nachschärfen“ am fertigen Modell weiter (+1½, +5 oder +15 min): im Viewer über den Zauberstab oben, oder den Scan in der Liste gedrückt halten. Das geht mehrmals, der Gewinn wird jedes Mal kleiner. Das bisherige Modell wird nur ersetzt, wenn das neue die Fotos besser trifft. Maße und gespeicherte Ansichten bleiben. Verwackelte Fotos und Stellen, die nicht aufgenommen wurden, verbessert es nicht.
 
 ## Personen ausblenden
 
-Ist „Personen ausblenden“ an (Standard), sucht die App nach dem Scan in jedem Foto nach Personen und lässt sie beim Berechnen weg. Fotos und Poster von Menschen an der Wand sollen erhalten bleiben.
+Ist „Personen ausblenden“ an (Standard), sucht die App in jedem Foto nach Personen und lässt sie beim Berechnen weg. Fotos und Poster von Menschen an der Wand sollen erhalten bleiben.
 
 - Eine Stelle, vor der immer jemand stand, bleibt leer. Sie braucht mindestens ein paar Bilder ohne die Person.
 - Schatten und Spiegelbilder von Personen können sichtbar bleiben.
@@ -80,7 +82,13 @@ Der runde Knopf rechts über der Leiste schaltet die Darstellung um:
 
 ## Messen
 
-Im Viewer das Lineal wählen und zwei Punkte antippen. Hinter jedem Maß steht die Toleranz, zum Beispiel „82 cm ± 2“: In etwa neun von zehn Fällen liegt das wahre Maß darin. Näher heranzoomen macht sie kleiner. Für genauere Werte einmal ein bekanntes, möglichst langes Maß messen (Türhöhe, Wandlänge) und als Kontrollmaß eintragen. Kleine Dinge taugen dafür nicht.
+Im Viewer das Lineal wählen und zwei Punkte antippen. Punkte sitzen immer auf einer Fläche und rasten spürbar ein: leicht auf einer Fläche, deutlicher an einer Kante, am stärksten in einer Ecke.
+
+- **Genau setzen:** Finger liegen lassen. Eine Lupe zeigt die Stelle, langsam ziehen, dann loslassen.
+- **Verschieben:** einen gesetzten Punkt anfassen und ziehen. „Rückgängig“ nimmt es zurück.
+- Rastet der Punkt an der falschen Linie ein, etwas näher heranzoomen.
+
+Hinter jedem Maß steht die Toleranz, zum Beispiel „82 cm ± 2“: In etwa neun von zehn Fällen liegt das wahre Maß darin. Näher heranzoomen macht sie kleiner. Für genauere Werte einmal ein bekanntes, möglichst langes Maß messen (Türhöhe, Wandlänge) und als Kontrollmaß eintragen. Kleine Dinge taugen dafür nicht.
 
 ## Exportieren
 

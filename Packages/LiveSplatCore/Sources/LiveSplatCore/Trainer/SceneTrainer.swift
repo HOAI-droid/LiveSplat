@@ -64,6 +64,9 @@ public final class SceneTrainer {
         public var shStarts: [Double] = [0.2, 0.4, 0.6]
         /// Half resolution until this share of the run (0 = never).
         public var coarseUntil = 0.25
+        /// Earliest position in the schedule it will be asked for; after
+        /// `coarseUntil` the half-size photos are not needed.
+        public var startsAt = 0.0
 
         /// Blur (pixels) at which a photo counts half in the loss / is visited half as often; 0 = off.
         public var blurLoss: Float = 3
@@ -226,11 +229,12 @@ public final class SceneTrainer {
         }
 
         // Photos: full resolution, then the 2 x 2 box average, packed RGBA8.
+        let halves = parameters.startsAt < parameters.coarseUntil
         var offsets: [(full: Int, half: Int)] = [], total = 0
         for v in views {
             let k = v.camera.intrinsics
             offsets.append((total, total + k.width * k.height))
-            total += k.width * k.height + (k.width / 2) * (k.height / 2)
+            total += k.width * k.height + (halves ? (k.width / 2) * (k.height / 2) : 0)
         }
         let photos = try make(total * 4)
         let packed = photos.contents().bindMemory(to: UInt32.self, capacity: total)
@@ -238,8 +242,8 @@ public final class SceneTrainer {
             try drainingPool {
                 let img = try image(i), k = v.camera.intrinsics
                 precondition(img.width == k.width && img.height == k.height, "image size differs from its camera")
-                Self.pack(img, full: packed + offsets[i].full, half: packed + offsets[i].half)
-                if let m = try mask(i) { Self.hide(m, width: img.width, height: img.height, full: packed + offsets[i].full, half: packed + offsets[i].half) }
+                Self.pack(img, full: packed + offsets[i].full, half: halves ? packed + offsets[i].half : nil)
+                if let m = try mask(i) { Self.hide(m, width: img.width, height: img.height, full: packed + offsets[i].full, half: halves ? packed + offsets[i].half : nil) }
             }
         }
         self.photos = photos
@@ -274,7 +278,7 @@ public final class SceneTrainer {
         Self.interleave(start, degree: shDegree, into: params.contents().bindMemory(to: Float.self, capacity: max(1, count * stride)), stride: stride)
     }
 
-    private static func pack(_ img: ColorImage, full: UnsafeMutablePointer<UInt32>, half: UnsafeMutablePointer<UInt32>) {
+    private static func pack(_ img: ColorImage, full: UnsafeMutablePointer<UInt32>, half: UnsafeMutablePointer<UInt32>?) {
         @inline(__always) func rgba(_ r: Float, _ g: Float, _ b: Float) -> UInt32 {
             @inline(__always) func byte(_ v: Float) -> UInt32 { UInt32(min(max(v, 0), 1) * 255 + 0.5) }
             return byte(r) | byte(g) << 8 | byte(b) << 16 | 0xFF00_0000
@@ -282,6 +286,7 @@ public final class SceneTrainer {
         let w = img.width, h = img.height
         img.rgb.withUnsafeBufferPointer { p in
             for i in 0..<(w * h) { full[i] = rgba(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]) }
+            guard let half else { return }
             for y in 0..<(h / 2) {
                 for x in 0..<(w / 2) {
                     let a = (2 * y * w + 2 * x) * 3, b = a + w * 3
@@ -293,11 +298,11 @@ public final class SceneTrainer {
     }
 
     /// Alpha 0 takes a pixel out of the loss; a half-size pixel goes with any of its four.
-    private static func hide(_ mask: PersonMask, width w: Int, height h: Int, full: UnsafeMutablePointer<UInt32>, half: UnsafeMutablePointer<UInt32>) {
+    private static func hide(_ mask: PersonMask, width w: Int, height h: Int, full: UnsafeMutablePointer<UInt32>, half: UnsafeMutablePointer<UInt32>?) {
         for y in 0..<h {
             for x in 0..<w where mask.hides(x, y, width: w, height: h) {
                 full[y * w + x] &= 0x00FF_FFFF
-                if x / 2 < w / 2, y / 2 < h / 2 { half[y / 2 * (w / 2) + x / 2] &= 0x00FF_FFFF }
+                if let half, x / 2 < w / 2, y / 2 < h / 2 { half[y / 2 * (w / 2) + x / 2] &= 0x00FF_FFFF }
             }
         }
     }
@@ -606,7 +611,7 @@ public final class SceneTrainer {
         try drainingPool {
             if order.isEmpty { order = nextRound() }
             let v = order.removeLast()
-            var u = uniforms(camera: camera(v), view: v, half: fraction < parameters.coarseUntil, train: true, fraction: fraction)
+            var u = uniforms(camera: camera(v), view: v, half: isCoarse(fraction), train: true, fraction: fraction)
             if compared {
                 try rasterize(&u, then: encodeTraining)
             } else {
@@ -629,10 +634,15 @@ public final class SceneTrainer {
             }
             if step - lastDensify >= p.densifyEvery, fraction >= p.densifyFrom {
                 lastDensify = step
-                try densify(grow: fraction < p.densifyUntil, half: fraction < p.coarseUntil)
+                try densify(grow: fraction < p.densifyUntil, half: isCoarse(fraction))
             }
         }
     }
+
+    private func isCoarse(_ fraction: Double) -> Bool { fraction < parameters.coarseUntil && parameters.startsAt < parameters.coarseUntil }
+
+    /// Gives back what only a step needs; the next one makes it again.
+    func freeWork() { scratch.removeAll() }
 
     /// Before another round over the later part of the schedule: floating
     /// splats are cleared again, as when a finished model is continued.
@@ -795,7 +805,7 @@ public final class SceneTrainer {
     /// and of its camera, without an update.
     func gradients(view v: Int, fraction: Double, grouped: Bool = false) throws -> (splats: [Float], camera: [Float]) {
         memset(moment1.contents(), 0, moment1.length)
-        var u = uniforms(camera: camera(v), view: v, half: fraction < parameters.coarseUntil, train: true, fraction: fraction)
+        var u = uniforms(camera: camera(v), view: v, half: isCoarse(fraction), train: true, fraction: fraction)
         u.adam.w = 0
         try rasterize(&u) { e, ready in
             try encodeLoss(e, ready)

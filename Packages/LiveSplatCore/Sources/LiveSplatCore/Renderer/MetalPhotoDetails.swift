@@ -24,6 +24,7 @@ public final class MetalPhotoDetails: @unchecked Sendable {
     private var choosing = false
     private var lastTime: Double?
     private var visible = true
+    private var most: Int?
 
     /// The size of the photos is that of `PhotoDetails.plan`.
     public init(device: any MTLDevice, places: [SIMD3<Float>], capacity: Int, width: Int, height: Int) throws {
@@ -56,6 +57,13 @@ public final class MetalPhotoDetails: @unchecked Sendable {
     public var isOn: Bool {
         get { lock.withLock { visible } }
         set { lock.withLock { visible = newValue } }
+    }
+
+    /// At most so many photos, at once: a fade would slow down the very
+    /// pictures that have to be quick. nil brings all of them back gently.
+    public var limit: Int? {
+        get { lock.withLock { most } }
+        set { lock.withLock { most = newValue } }
     }
 
     /// True once nothing changes any more without a movement of the camera.
@@ -91,6 +99,11 @@ public final class MetalPhotoDetails: @unchecked Sendable {
     func views(for camera: RenderCamera, now: Double?) -> [PhotoDetailView] {
         lock.lock()
         defer { lock.unlock() }
+        if most == 0 {
+            lastTime = now
+            fader.update(wanted: [], seconds: nil)
+            return []
+        }
         if !visible {
             wanted = []
             chosenFor = nil
@@ -112,7 +125,8 @@ public final class MetalPhotoDetails: @unchecked Sendable {
         // After a pause the clock starts again: the fade must not jump to its end.
         let seconds = now.map { Float(min(0.05, max(0, $0 - (lastTime ?? $0)))) }
         lastTime = now
-        fader.update(wanted: wanted, seconds: seconds)
+        let some = most.map { Array(wanted.prefix($0)) } ?? wanted
+        fader.update(wanted: some, seconds: most.map { fader.shown.count > $0 } ?? false ? nil : seconds)
         return current
     }
 

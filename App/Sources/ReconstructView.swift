@@ -209,8 +209,9 @@ final class BackgroundTrainer {
         guard !Task.isCancelled else { return }
         self.scan = scan
         isComplete = false
-        guard let seconds = BackgroundTraining.missing(scan) else {
-            isComplete = ScanReconstructor.canContinue(scan)
+        guard let (seconds, planned) = BackgroundTraining.begin(scan) else {
+            // Something may still be missing that this phone has no memory for.
+            isComplete = ScanReconstructor.canContinue(scan) && BackgroundTraining.missing(scan) == nil
             return
         }
         let mode = ScanDatasetReader.mode(root: scan), photos = try? ScanDatasetReader.frames(root: scan).count
@@ -224,7 +225,7 @@ final class BackgroundTrainer {
         (fraction, remaining, isRunning, isWaiting) = (0, seconds, true, false)
         applyPause()
         work = Task.detached(priority: .utility) { [weak self] in
-            var parameters = BackgroundTraining.parameters(seconds: seconds)
+            var parameters = planned
             parameters.beforeStep = {
                 // One step every two seconds lets the phone cool down.
                 let throttled = BackgroundTraining.shouldRest
@@ -265,6 +266,7 @@ final class BackgroundTrainer {
     private func applyPause() {
         control.setPaused(!pauses.isEmpty)
         recorder?.setPaused(!pauses.isEmpty)
+        if isRunning, let scan { BackgroundTraining.setRunning(!pauses.contains(.app), scan) }
         // Others turn it back on when they are done.
         if isRunning, pauses.isEmpty { UIApplication.shared.isIdleTimerDisabled = true }
     }
@@ -296,6 +298,7 @@ final class BackgroundTrainer {
         (isRunning, isWaiting, isThrottled, isComplete) = (false, false, false, complete)
         work = nil
         recorder = nil
+        if let scan { BackgroundTraining.ended(scan) }
         if better { replaced += 1 }
         UIApplication.shared.isIdleTimerDisabled = false
     }

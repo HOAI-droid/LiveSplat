@@ -15,15 +15,29 @@ public struct TiltEffect: Sendable, Equatable {
     /// Largest turn of the camera. Smaller inside a room, where walls are near.
     static let mostOutside: Float = 12 * .pi / 180, mostInside: Float = 6 * .pi / 180
 
+    /// How much of the effect: 1 = as designed, 0 = none.
+    public var strength: Float = 1
+    /// Seconds the picture takes to catch up with the hand. The picture hangs
+    /// on it like on a damped spring, so it starts and stops gently.
+    public var ease: Float = 0.12
+
     /// Radians about the right and the up axis of the screen.
     private var tilt = SIMD2<Float>.zero
+    /// `tilt` without the trembling, the place the picture moves to.
+    private var goal = SIMD2<Float>.zero
     private var shown = SIMD2<Float>.zero
+    private var speed = SIMD2<Float>.zero
     /// Rate without the trembling (about a third of a second).
     private var pace = SIMD2<Float>.zero
+    /// Seconds the sensor still counts: turning back passes through a standstill.
+    private var awake: Float = 0
 
     public init() {}
 
-    public var isResting: Bool { shown == .zero }
+    public var isResting: Bool { shown == .zero && goal == .zero }
+
+    /// Someone tilts on purpose: other work should leave the GPU to the picture.
+    public var isMoving: Bool { Self.size(speed) > 0.02 }
 
     /// `rate`: radians per second about the axes of the phone held upright
     /// (right, up, out of the screen), right-hand rule. `quarterTurns`: how
@@ -38,13 +52,28 @@ public struct TiltEffect: Sendable, Equatable {
         }
         guard seconds > 0, turned.x.isFinite, turned.y.isFinite else { return false }
         pace += (turned - pace) * min(1, 3 * seconds)
-        guard Self.size(pace) > Self.slowest else { return false }
-        tilt += turned * min(seconds, 0.1)
-        let size = Self.size(tilt)
-        if size > Self.reach { tilt *= Self.reach / size }
-        let way = tilt - shown, far = Self.size(way)
-        guard far > Self.slack else { return false }
-        shown += way * ((far - Self.slack) / far)
+        awake = Self.size(pace) > Self.slowest ? 0.3 : awake - seconds
+        if awake > 0 {
+            tilt += turned * min(seconds, 0.1)
+            let size = Self.size(tilt)
+            if size > Self.reach { tilt *= Self.reach / size }
+            let way = tilt - goal, far = Self.size(way)
+            if far > Self.slack { goal += way * ((far - Self.slack) / far) }
+        }
+        return follow(min(seconds, 0.1))
+    }
+
+    /// Critically damped spring, solved exactly: the same movement at any frame rate.
+    private mutating func follow(_ seconds: Float) -> Bool {
+        let way = shown - goal
+        if Self.size(way) < 2e-5, Self.size(speed) < 2e-4 {
+            let changed = shown != goal
+            (shown, speed) = (goal, .zero)
+            return changed
+        }
+        let w = 2 / max(ease, 0.01), e = exp(-w * seconds), k = (speed + w * way) * seconds
+        shown = goal + (way + k) * e
+        speed = (speed - w * k) * e
         return true
     }
 
@@ -53,8 +82,8 @@ public struct TiltEffect: Sendable, Equatable {
         guard !isResting else { return false }
         shown *= max(0, 1 - 8 * min(max(0, seconds), 0.1))
         if Self.size(shown) < 0.1 * Self.slack { shown = .zero }
-        tilt = shown
-        pace = .zero
+        (tilt, goal) = (shown, shown)
+        (pace, speed) = (.zero, .zero)
         return true
     }
 
@@ -64,7 +93,7 @@ public struct TiltEffect: Sendable, Equatable {
         let size = Self.size(shown)
         guard size > 0 else { return orbit }
         // Gently levels off towards the end.
-        let angle = (inside ? Self.mostInside : Self.mostOutside) * sin(min(1, size / Self.reach) * .pi / 2)
+        let angle = (inside ? Self.mostInside : Self.mostOutside) * sin(min(1, size / Self.reach) * .pi / 2) * strength
         var camera = orbit
         camera.orbit(deltaYaw: -shown.y / size * angle, deltaPitch: shown.x / size * angle)
         return camera

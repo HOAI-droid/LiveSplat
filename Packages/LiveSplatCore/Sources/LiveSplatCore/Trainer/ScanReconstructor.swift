@@ -100,6 +100,8 @@ public final class ScanReconstructor: @unchecked Sendable {
         /// Where the object is; nil = found in the start splats.
         public var objectBox: ClipBox?
         public var maxSplats: Int?
+        /// Share of the planned memory for photos that `continueTraining` takes.
+        public var photoMemoryShare = 1.0
         /// Depth upsampling for the start splats (the app passes the GPU backend).
         public var depth: DepthBackend?
         #if canImport(Metal)
@@ -180,6 +182,8 @@ public final class ScanReconstructor: @unchecked Sendable {
         public var alignSeconds: Double?
         /// Photos that were prepared while scanning (E96).
         public var prepared: Int?
+        /// Photos this run had memory for, if not all (E97).
+        public var photosUsed: Int?
         public var placeSeconds: Double
         /// Why the training ended early although nobody stopped it.
         public var note: String?
@@ -211,7 +215,7 @@ public final class ScanReconstructor: @unchecked Sendable {
     }
 
     public enum ReconstructError: Error, CustomStringConvertible {
-        case noFrames, noDepth, noSplats, imageUnreadable(String), noGPU, gpuMismatch(Float), stateMismatch, cancelled
+        case noFrames, noDepth, noSplats, imageUnreadable(String), noGPU, gpuMismatch(Float), stateMismatch, noMemory, cancelled
         public var description: String {
             switch self {
             case .noFrames: return "Der Scan hat keine Bilder."
@@ -221,6 +225,7 @@ public final class ScanReconstructor: @unchecked Sendable {
             case .noGPU: return "Die Berechnung braucht eine Metal-GPU."
             case .gpuMismatch(let d): return "Die GPU rechnet nicht wie erwartet (Abweichung \(d))."
             case .stateMismatch: return "Der gespeicherte Trainingsstand passt nicht zum Modell. Bitte neu berechnen."
+            case .noMemory: return "Für weiteres Training ist gerade zu wenig Speicher frei."
             case .cancelled: return "Abgebrochen."
             }
         }
@@ -600,8 +605,8 @@ public final class ScanReconstructor: @unchecked Sendable {
         let clock = ContinuousClock(), began = clock.now
         guard progress(Progress(phase: .placing, fraction: 0)) else { throw ReconstructError.cancelled }
         guard let file = Self.result(in: scan) else { throw ReconstructError.noSplats }
-        let state = try TrainingState.read(from: scan)
-        guard let start = state.restore(try GaussianPLY.read(contentsOf: file)) else { throw ReconstructError.stateMismatch }
+        var state = try TrainingState.read(from: scan)
+        guard var start = state.restore(try GaussianPLY.read(contentsOf: file)) else { throw ReconstructError.stateMismatch }
         let stored = Dictionary(try ScanDatasetReader.frames(root: scan).map { ($0.imagePath, $0) }, uniquingKeysWith: { a, _ in a })
         var frames: [ScanFrameInfo] = [], gains: [SIMD3<Float>] = []
         for c in state.cameras {
@@ -611,16 +616,22 @@ public final class ScanReconstructor: @unchecked Sendable {
             gains.append(gain)
         }
         guard progress(Progress(phase: .placing, fraction: 0.5)) else { throw ReconstructError.cancelled }
-        let trainer = try makeTrainer(start: start, frames: frames, gains: gains)
+        state.logScales = Data()
+        let splats = start.count, crops = cropping(start, frames)
+        let (chosen, width) = try photosThatFit(frames, splats: splats, crops: crops)
+        let trainer = try makeTrainer(start: start, frames: chosen.map { frames[$0] }, gains: chosen.map { gains[$0] }, continuing: (width, { crops(chosen[$0], $1) }))
+        // The trainer has its own copy.
+        start = GaussianCloud(count: 0, shDegree: 0)
         let before = try score(trainer)
         show(trainer, seconds: 0, round: nil, progress)
         let placeSeconds = elapsed(began.duration(to: clock.now))
         var summary = Summary(steps: 0, seconds: 0, keyframes: frames.count, width: trainer.photoWidth,
-                              splatsBefore: start.count, splatsAfter: start.count, psnr: nil, cancelled: false, placeSeconds: placeSeconds)
+                              splatsBefore: splats, splatsAfter: splats, psnr: nil, cancelled: false, placeSeconds: placeSeconds)
         summary.imagesWithPeople = ScanDatasetReader.imagesWithPeople(root: scan)
-        summary.photoShare = Self.photoShare(trainer, frames)
+        summary.photoShare = Self.photoShare(trainer, chosen.map { frames[$0] })
         summary.photosBefore = before
         summary.continued = true
+        summary.photosUsed = chosen.count < frames.count ? chosen.count : nil
         if !parameters.keepVersions { summary.version = Self.summary(of: scan)?.version }
         let rounds = parameters.automatic ?? Automatic(round: Budget(seconds: parameters.seconds, steps: parameters.maxSteps),
                                                        minimumGain: .infinity, maxRounds: 1)
@@ -629,7 +640,7 @@ public final class ScanReconstructor: @unchecked Sendable {
             var s = s
             s.totalSteps = state.steps + s.steps
             s.totalSeconds = state.seconds + s.seconds
-            return try save(trainer, frames: frames, summary: s, reached: reached, steps: s.totalSteps!, seconds: s.totalSeconds!)
+            return try save(trainer, frames: chosen.map { frames[$0] }, all: (state.cameras, chosen, frames), summary: s, reached: reached, steps: s.totalSteps!, seconds: s.totalSeconds!)
         }
         summary.totalSteps = state.steps + summary.steps
         summary.totalSeconds = state.seconds + summary.seconds
@@ -791,10 +802,24 @@ public final class ScanReconstructor: @unchecked Sendable {
     /// Writes the splats, what more training needs, and the summary. The
     /// first time in a run the old model moves into the archive; returns the version.
     @discardableResult
-    private func save(_ trainer: SceneTrainer, frames: [ScanFrameInfo], summary: Summary, reached: Double, steps: Int, seconds: Double) throws -> Int? {
+    private func save(_ trainer: SceneTrainer, frames: [ScanFrameInfo], all: (cameras: [TrainingState.Camera], chosen: [Int], frames: [ScanFrameInfo])? = nil, summary: Summary, reached: Double, steps: Int, seconds: Double) throws -> Int? {
+        trainer.freeWork()
         var cloud = trainer.cloud
         let scales = cloud.logScales
-        if parameters.detailLimit > 0 { DetailLimit.bake(&cloud, cameras: frames.indices.map(trainer.camera), share: parameters.detailLimit) }
+        var cameras = frames.indices.map { TrainingState.Camera(image: frames[$0].imagePath, pose: trainer.camera($0).pose, gain: trainer.gains[$0]) }
+        var views = frames.indices.map(trainer.camera)
+        if let all {
+            // Photos this run had no room for stay part of the model.
+            var merged = all.cameras
+            for (i, j) in all.chosen.enumerated() { merged[j] = cameras[i] }
+            cameras = merged
+            let used = Set(all.chosen), w = trainer.photoWidth
+            views += all.frames.indices.filter { !used.contains($0) }.map { i in
+                let k = all.frames[i].intrinsics
+                return RenderCamera(pose: all.frames[i].cameraToWorld, intrinsics: k.scaled(toWidth: w, height: w * k.height / k.width), near: 0.05)
+            }
+        }
+        if parameters.detailLimit > 0 { DetailLimit.bake(&cloud, cameras: views, share: parameters.detailLimit) }
         let result = scan.appendingPathComponent(Self.resultFile)
         var summary = summary
         // Later rounds of one run replace their own result.
@@ -802,16 +827,15 @@ public final class ScanReconstructor: @unchecked Sendable {
             // Written completely before the old model leaves its place.
             let ready = scan.appendingPathComponent("new_" + Self.resultFile)
             try? FileManager.default.removeItem(at: ready)
-            try GaussianPLY.write(cloud).write(to: ready, options: .atomic)
+            try GaussianPLY.write(cloud, to: ready)
             summary.version = ModelVersions.next(scan)
             try ModelVersions.archiveCurrent(scan)
             try FileManager.default.moveItem(at: ready, to: result)
         } else {
-            try GaussianPLY.write(cloud).write(to: result, options: .atomic)
+            try GaussianPLY.write(cloud, to: result)
         }
         // Without it the model is still complete, it just cannot be continued.
         try? FileManager.default.removeItem(at: scan.appendingPathComponent(TrainingState.file))
-        let cameras = frames.indices.map { TrainingState.Camera(image: frames[$0].imagePath, pose: trainer.camera($0).pose, gain: trainer.gains[$0]) }
         try? TrainingState(cameras: cameras, logScales: scales, result: cloud, reached: reached, steps: steps, seconds: seconds).write(to: scan)
         try Self.write(summary, to: scan)
         return summary.version
@@ -857,18 +881,43 @@ public final class ScanReconstructor: @unchecked Sendable {
         return share < 0.99 ? share : nil
     }
 
+    /// Which photos a finished model is trained further on, and how wide:
+    /// as wide as before, and as many of them as there is memory for.
+    func photosThatFit(_ frames: [ScanFrameInfo], splats: Int, crops: (Int, CameraIntrinsics) -> PhotoCrop,
+                       free: Int = TrainingMemory.free()) throws -> (chosen: [Int], width: Int) {
+        guard let k = frames.first?.intrinsics else { throw ReconstructError.noFrames }
+        let target = min(k.width, parameters.workingWidth ?? ScanImage.workingWidth(for: mode)), before = Self.summary(of: scan)?.width ?? 0
+        func bytes(_ factor: Int) -> (all: Int, largest: Int) {
+            let w = k.width / factor, h = k.height / factor
+            let sizes = frames.indices.map { i in let c = crops(i, frames[i].intrinsics.scaled(toWidth: w, height: h)); return c.width * c.height }
+            return (sizes.reduce(0, +) * 4, sizes.max() ?? 0)
+        }
+        var factor = max(1, k.width / max(1, target))
+        while true {
+            let need = bytes(factor), planned = TrainingMemory.photos(splats: splats, pixels: need.largest, free: free)
+            let room = Int(Double(parameters.imageBudgetBytes.map { Int(clamping: $0) } ?? min(1_536 << 20, planned)) * parameters.photoMemoryShare)
+            let count = min(frames.count, Int(Double(frames.count) * Double(room) / Double(max(1, need.all))))
+            if count == frames.count || count >= 3 && count * 5 >= frames.count * 2 { return (TrainingMemory.spread(count, of: frames.count), k.width / factor) }
+            factor += 1
+            // Narrower photos than before would take sharpness away.
+            guard k.width / factor >= max(before, 160) else { throw ReconstructError.noMemory }
+        }
+    }
+
     /// Trainer on `frames` at the working width, after a check against the CPU.
-    public func makeTrainer(start: GaussianCloud, frames: [ScanFrameInfo], gains: [SIMD3<Float>]? = nil) throws -> SceneTrainer {
+    /// `continuing` has the width and the cutouts of `photosThatFit`.
+    func makeTrainer(start: GaussianCloud, frames: [ScanFrameInfo], gains: [SIMD3<Float>]? = nil,
+                     continuing: (width: Int, crops: (Int, CameraIntrinsics) -> PhotoCrop)? = nil) throws -> SceneTrainer {
         guard let first = frames.first else { throw ReconstructError.noFrames }
         let budget = parameters.imageBudgetBytes ?? ScanImage.defaultBudget()
-        let crops = cropping(start, frames)
+        let crops = continuing?.crops ?? cropping(start, frames)
         // Share of the photos' pixels that is kept decides the resolution.
         let full = first.intrinsics, target = min(full.width, parameters.workingWidth ?? ScanImage.workingWidth(for: mode))
         let kept = frames.indices.reduce(0) { sum, i in
             let k = frames[i].intrinsics.scaled(toWidth: target, height: target * full.height / full.width), c = crops(i, k)
             return sum + Double(c.width * c.height) / Double(max(1, k.width * k.height))
         }
-        let width = ScanImage.plannedWidth(fullWidth: full.width, fullHeight: full.height, target: target,
+        let width = continuing?.width ?? ScanImage.plannedWidth(fullWidth: full.width, fullHeight: full.height, target: target,
                                            keyframes: Int(kept.rounded(.up)), budgetBytes: budget, bytesPerPixel: 5)
         let probe = try image(first, width: width)
         let filter = DepthEdgeFilter(), maxDepth = mode.maxDepthMeters
@@ -885,6 +934,13 @@ public final class ScanReconstructor: @unchecked Sendable {
         }
         var p = parameters.training
         p.densifier.maxSplats = splatLimit
+        if continuing != nil {
+            p.startsAt = parameters.continueFrom
+            // Only as many more as fit beside the photos.
+            let photos = parts.reduce(0) { $0 + $1.width * $1.height } * 4, largest = parts.map { $0.width * $0.height }.max() ?? 0
+            let room = TrainingMemory.photos(splats: 0, pixels: largest, free: TrainingMemory.free() - photos) / TrainingMemory.perSplat
+            p.densifier.maxSplats = min(p.densifier.maxSplats, max(start.count, room))
+        }
         if let d = detail { p.densifier.refine(to: d) }
         p.photoWidth = probe.width
         let trainer = try SceneTrainer(cloud: start, views: views, parameters: p, mask: { i in try self.mask(frames[i]).map { parts[i].applied(to: $0, size: sizes[i]) } }) { i in

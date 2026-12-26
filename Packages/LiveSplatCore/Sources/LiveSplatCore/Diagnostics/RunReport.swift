@@ -244,6 +244,7 @@ public struct RunReport: Codable, Sendable, Identifiable {
                     + (b.agrees ? "benutzt: \(b.usesGroups ? "gebündelt" : "einzeln")" : "Ergebnisse verschieden, benutzt: einzeln"))
             }
             if let p = s.prepared { out.append("Beim Scannen vorbereitet: \(p) von \(s.keyframes) Fotos") }
+            if let p = s.photosUsed { out.append("Wegen des Speichers trainiert mit: \(p) von \(s.keyframes) Fotos") }
             if let p = s.imagesWithPeople { out.append("Fotos mit Personen: \(p)") }
             if let p = s.peopleNote { out.append("Personen nicht ausgeblendet: \(Self.clean(p))") }
         }

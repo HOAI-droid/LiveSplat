@@ -11,6 +11,8 @@ import Testing
     func tilted(_ degrees: SIMD2<Float>, from start: TiltEffect = TiltEffect(), quarterTurns: Int = 0) -> TiltEffect {
         var t = start
         for _ in 0..<30 { _ = t.turn(rate: SIMD3(degrees.x, degrees.y, 0) * Self.degree * 2, seconds: 1 / 60, quarterTurns: quarterTurns) }
+        // The picture catches up.
+        for _ in 0..<60 { _ = t.turn(rate: .zero, seconds: 1 / 60, quarterTurns: quarterTurns) }
         return t
     }
 
@@ -53,6 +55,35 @@ import Testing
             let c = tilted(degrees, quarterTurns: turns).applied(to: orbit, inside: false)
             #expect(length(c.eye - upright.eye) < 1e-4)
         }
+    }
+
+    /// A slow, uneven tilt with a trembling hand: no jumps from picture to picture.
+    @Test func movesSmoothly() {
+        var t = TiltEffect(), last = orbit.yaw, step: Float = 0, jump: Float = 0, way: Float = 0
+        for i in 0..<360 {
+            let s = Float(i) / 60
+            let rate = 4 * sin(s * 2) + 1.5 * sin(s * 47) + sin(s * 29)
+            _ = t.turn(rate: [0, rate * Self.degree, 0], seconds: 1 / 60)
+            let yaw = t.applied(to: orbit, inside: false).yaw, now = yaw - last
+            if i > 0 { jump = max(jump, abs(now - step)) }
+            (last, step) = (yaw, now)
+            way = max(way, abs(yaw - orbit.yaw))
+        }
+        #expect(way > 1.5 * Self.degree && jump < 0.02 * Self.degree, "way \(way / Self.degree)°, jump \(jump / Self.degree)°")
+    }
+
+    @Test func strengthAndEaseCanBeSet() {
+        var weak = TiltEffect(), slow = TiltEffect()
+        weak.strength = 0.5
+        slow.ease = 0.4
+        let full = tilted([0, 10]).applied(to: orbit, inside: false).yaw - orbit.yaw
+        #expect(abs((tilted([0, 10], from: weak).applied(to: orbit, inside: false).yaw - orbit.yaw) / full - 0.5) < 0.01)
+        var quick = TiltEffect()
+        for _ in 0..<10 {
+            _ = quick.turn(rate: [0, 0.5, 0], seconds: 1 / 60)
+            _ = slow.turn(rate: [0, 0.5, 0], seconds: 1 / 60)
+        }
+        #expect(quick.isMoving && abs(slow.applied(to: orbit, inside: false).yaw - orbit.yaw) < 0.5 * abs(quick.applied(to: orbit, inside: false).yaw - orbit.yaw))
     }
 
     @Test func glidesBackWhenSwitchedOff() {

@@ -13,6 +13,7 @@ public final class FrameTimer: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Double] = []
     private var perPixel = 0.0
+    private var count = 0
     private let window: Int
 
     public init(window: Int = 60) { self.window = window }
@@ -22,6 +23,7 @@ public final class FrameTimer: @unchecked Sendable {
         defer { lock.unlock() }
         if pixels > 0 { perPixel = seconds / Double(pixels) }
         samples.append(seconds)
+        count += 1
         if samples.count > window { samples.removeFirst(samples.count - window) }
     }
 
@@ -31,6 +33,9 @@ public final class FrameTimer: @unchecked Sendable {
         defer { lock.unlock() }
         return perPixel
     }
+
+    /// GPU time of the latest frame.
+    public var last: (seconds: Double, frame: Int) { lock.withLock { (samples.last ?? 0, count) } }
 
     /// Mean GPU time per frame in milliseconds over the window.
     public var meanMilliseconds: Double {

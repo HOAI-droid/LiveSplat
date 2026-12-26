@@ -124,6 +124,10 @@ struct SplatViewerView: View {
 
     // Photo detail (E92)
     @AppStorage("viewer.photoDetails") private var photoDetails = true
+    @AppStorage(ViewerSettings.trainsOn) private var trainsOn = true
+    @AppStorage(ViewerSettings.tiltStrength) private var tiltStrength = 1.0
+    @AppStorage(ViewerSettings.tiltEase) private var tiltEase = TiltEase.soft
+    @State private var showsSettings = false
     @State private var gate = Gate()
 
     // Training that goes on (E94)
@@ -287,6 +291,12 @@ struct SplatViewerView: View {
                 .presentationDetents([.medium])
         }
         .onChange(of: measurements) { saveMeasurements() }
+        .sheet(isPresented: $showsSettings) {
+            // The model stays visible and tilts while the sliders are moved.
+            SettingsView()
+                .presentationDetents([.medium, .large])
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        }
         .sheet(isPresented: $exporting) {
             if let cloud {
                 // The scale correction of the Kontrollmaß applies to every export,
@@ -317,6 +327,9 @@ struct SplatViewerView: View {
         .onChange(of: photoDetails) {
             if photoDetails, renderer?.details == nil { Task { await loadDetails() } }
         }
+        .onChange(of: trainsOn) {
+            Task { if trainsOn { await trainOn() } else if background.scan == scan { await background.stop() } }
+        }
         .onChange(of: showsDetails) {
             renderer?.details?.isOn = showsDetails
             renderVersion += 1
@@ -344,7 +357,8 @@ struct SplatViewerView: View {
     private func scene(_ renderer: MetalSplatRenderer) -> some View {
         GeometryReader { geometry in
             MetalSplatView(renderer: renderer, orbit: $orbit, version: renderVersion, upscale: upscale, inside: inside,
-                           walk: walk, destination: $destination, falling: $falling, tilts: tilts,
+                           walk: walk, destination: $destination, falling: $falling, tilts: tilts, tiltStrength: Float(tiltStrength), tiltEase: tiltEase.seconds,
+                           onTilting: { busy(0.4) },
                            points: measuring && !pickingWall && comparison == nil ? pointGestures(renderer, size: geometry.size) : nil,
                            onTap: { tapped(at: $0, size: geometry.size, shown: $1) }, onDoubleTap: resetView)
                 .overlay {
@@ -682,9 +696,10 @@ extension SplatViewerView {
 
         func hold(_ seconds: Double) { lock.withLock { until = CACurrentMediaTime() + seconds } }
 
-        /// Slower while someone moves, but never at a standstill: the detail is what they came for.
+        /// Waits while someone moves, but never for good: the detail is what they came for.
         func pass() {
-            if lock.withLock({ until > CACurrentMediaTime() }) { Thread.sleep(forTimeInterval: 0.1) }
+            let end = CACurrentMediaTime() + 1.5
+            while lock.withLock({ until }) > CACurrentMediaTime(), CACurrentMediaTime() < end { Thread.sleep(forTimeInterval: 0.05) }
         }
     }
 
@@ -729,7 +744,7 @@ extension SplatViewerView {
 
     /// The model was opened after a short training: the rest follows now.
     private func trainOn() async {
-        guard renderer != nil, onSharpen != nil, !Task.isCancelled else { return }
+        guard trainsOn, renderer != nil, onSharpen != nil, !Task.isCancelled else { return }
         await background.start(scan)
     }
 
@@ -1384,6 +1399,7 @@ extension SplatViewerView {
                 Toggle("Hochskalieren (MetalFX)", systemImage: "arrow.up.left.and.arrow.down.right", isOn: $upscale)
                 Toggle("Splats fallen beim Öffnen", systemImage: "cloud.rain", isOn: $fallsOnOpening)
                 Toggle("Beim Kippen räumlich bewegen", systemImage: "gyroscope", isOn: $tilting)
+                Button("Einstellungen …", systemImage: "gearshape") { showsSettings = true }
             }
         } label: {
             Label("Ansichten", systemImage: "bookmark")
@@ -1458,6 +1474,9 @@ struct MetalSplatView: UIViewRepresentable {
     var falling: Binding<Bool> = .constant(false)
     /// Tilting the phone moves the camera a little (E91).
     var tilts = false
+    var tiltStrength: Float = 1
+    var tiltEase: Float = 0.12
+    var onTilting: () -> Void = {}
     /// Set while measuring: points are taken hold of and new ones set with the magnifier.
     var points: PointGestures?
     /// Place and the camera drawn there.
@@ -1489,6 +1508,7 @@ struct MetalSplatView: UIViewRepresentable {
         if walk != .zero || destination != nil { coordinator.startWalking(view) }
         // Left in the middle of the fall (other view, other version): all in place.
         if falling.wrappedValue { coordinator.startFalling(view) } else { renderer.entranceTime = nil }
+        coordinator.setTilt(strength: tiltStrength, ease: tiltEase, view)
         if tilts { coordinator.startTilting(view) }
         guard coordinator.orbit != orbit || coordinator.version != version || coordinator.upscale != upscale else { return }
         if coordinator.orbit != orbit { coordinator.moved(view) }
@@ -1512,6 +1532,7 @@ struct MetalSplatView: UIViewRepresentable {
         private var upscaler: MetalFXUpscaler?
         private var motion = MotionResolution()
         private var moving = false
+        private var movingSince = 0.0
         private var settle: Task<Void, Never>?
         /// Time of the last step while walking, nil when standing.
         private var lastStep: CFTimeInterval?
@@ -1654,13 +1675,19 @@ struct MetalSplatView: UIViewRepresentable {
 
         // MARK: Tilting (E91)
 
+        func setTilt(strength: Float, ease: Float, _ view: MTKView) {
+            guard tilt.strength != strength || tilt.ease != ease else { return }
+            (tilt.strength, tilt.ease) = (strength, ease)
+            view.setNeedsDisplay()
+        }
+
         func startTilting(_ view: MTKView) {
             guard tiltLink == nil, sensor.isDeviceMotionAvailable else { return }
             tiltView = view
-            sensor.deviceMotionUpdateInterval = 1 / 60
+            sensor.deviceMotionUpdateInterval = 1 / 100
             sensor.startDeviceMotionUpdates()
             let link = CADisplayLink(target: self, selector: #selector(followTilt(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
             link.add(to: .main, forMode: .common)
             tiltLink = link
         }
@@ -1693,20 +1720,24 @@ struct MetalSplatView: UIViewRepresentable {
                 if tilt.isResting { stopTilting() }
             }
             guard changed else { return }
-            moved(view)
+            if tilt.isMoving { parent.onTilting() }
+            // A hand is never quite still: do not switch between coarse and sharp all the time.
+            moved(view, settles: 0.4)
             view.setNeedsDisplay()
         }
 
         // MARK: Drawing
 
         /// Coarser while the camera moves, sharp again shortly after it rests.
-        func moved(_ view: MTKView) {
+        func moved(_ view: MTKView, settles: Double = 0.15) {
+            if !moving { movingSince = CACurrentMediaTime() }
             moving = true
             settle?.cancel()
             settle = Task { [weak self, weak view] in
-                try? await Task.sleep(for: .milliseconds(150))
+                try? await Task.sleep(for: .seconds(settles))
                 guard !Task.isCancelled, let self else { return }
                 moving = false
+                renderer.details?.limit = nil
                 view?.setNeedsDisplay()
             }
         }
@@ -1792,7 +1823,13 @@ struct MetalSplatView: UIViewRepresentable {
             let width = Int(size.width), height = Int(size.height), orbit = shown
             motion.update(secondsPerPixel: renderer.timer.secondsPerPixel, fullPixels: width * height)
             var factor: Float = upscale ? MetalFXUpscaler.defaultFactor : 1
-            if moving { factor = min(factor, motion.factor) }
+            if moving {
+                factor = min(factor, motion.factor)
+                let last = renderer.timer.last
+                motion.moved(seconds: last.seconds, frame: last.frame, since: CACurrentMediaTime() - movingSince)
+            }
+            // The full detail comes back as soon as the camera rests.
+            renderer.details?.limit = moving ? motion.photos : nil
             if factor < 1, upscaler?.outputSize.width != width || upscaler?.outputSize.height != height || upscaler?.factor != factor {
                 upscaler = MetalFXUpscaler(device: renderer.device, output: (width, height), factor: factor)
             }

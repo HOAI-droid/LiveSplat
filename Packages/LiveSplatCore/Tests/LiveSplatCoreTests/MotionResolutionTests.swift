@@ -28,4 +28,23 @@ import Testing
         m.update(secondsPerPixel: 0.0100 / Double(pixels), fullPixels: pixels)
         #expect(m.factor == 1)
     }
+
+    /// Photo detail goes only where the coarsest picture is still too slow.
+    @Test func photosGiveWayToASmoothPicture() {
+        var m = MotionResolution()
+        #expect(m.photos > 0)
+        var frame = 0
+        func move(_ seconds: Double, since: Double = 1) { frame += 1; m.moved(seconds: seconds, frame: frame, since: since) }
+        for _ in 0..<10 { move(0.05) }
+        #expect(m.photos > 0) // a coarser picture comes first
+        m.update(secondsPerPixel: 0.05 / 3e6, fullPixels: 3_000_000)
+        #expect(m.factor == 0.5)
+        for s in [0.05, 0.05, 0.01, 0.05, 0.05] { move(s) }
+        // The same picture again, and the sharp ones at the start of a movement, do not count.
+        for _ in 0..<10 { m.moved(seconds: 0.05, frame: frame, since: 1) }
+        for _ in 0..<10 { move(0.05, since: 0.1) }
+        #expect(m.photos > 0)
+        move(0.05)
+        #expect(m.photos == 0)
+    }
 }

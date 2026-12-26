@@ -2,7 +2,7 @@
 
 Laufende Checkliste. Erledigte Punkte werden abgehakt, Messergebnisse kommen mit Datum in die Spalte oder unter den Punkt. Hintergrund zu jedem Schritt steht in [`KONZEPT.md`](KONZEPT.md).
 
-Stand: 26.12.2026 – Tempo und Messen (E92–E96) gebaut, Erprobung auf dem iPhone offen. Als Nächstes zählt nur der Block „Umbau“.
+Stand: 26.12.2026 – Tempo und Messen (E92–E96) auf dem iPhone ausprobiert, Absturz und Ruckeln behoben (E97, E98), Nachprüfung offen. Als Nächstes zählt nur der Block „Umbau“.
 
 ## Umbau: gute Splats vom iPhone (22.12.2026)
 
@@ -28,6 +28,7 @@ Stand: 26.12.2026 – Tempo und Messen (E92–E96) gebaut, Erprobung auf dem iPh
 - [x] Früher 3D-Blick: Modell nach 1 bis 2 min in 3D ansehen, während das Training weiterläuft (E89), Splats fallen beim Öffnen an ihren Platz (E90). **Offen:** beides auf dem iPhone ausprobieren, vor allem Ruckeln beim Umsehen und Speicher
 - [x] Kippen des iPhones bewegt das Modell räumlich (E91). **Offen:** Stärke, Richtung und Ruckeln auf dem iPhone prüfen
 - [x] Fotodetails im Viewer (E92), 1½ min Standarddauer (E93), Weiterrechnen beim Umsehen (E94), Messpunkte verschieben und einrasten (E95), Vorarbeit beim Scannen und schnelleres Setzen (E96). **Offen:** Bau in Xcode und alles davon auf dem iPhone: GPU-Zeit mit Fotodetails, Ruckeln beim Weiterrechnen, Haptik und Lupe, Tracking und Wärme beim Scannen
+- [x] Nach dem ersten Test auf dem iPhone: Speicherplan beim Weitertrainieren (E97), flüssiges Bewegen und Einstellungsmenü (E98). **Offen:** auf dem iPhone 16 Pro prüfen: kein Absturz bei 266 Fotos, ms je Bild beim Bewegen und im Stillstand
 - [ ] Training schon während des Scans prüfen (Vorbild Dinovi, trainiert laut Entwickler mit Brush in kurzen Pausen). Erster Schritt ist die Vorarbeit je Foto (E96); echtes Training braucht die abgeglichenen Kameras, daher erst entscheiden
 - [ ] Toleranz der Maße (E82) mit Lineal oder Laser am iPhone 16 Pro prüfen
 - [x] Erster Objekt-Scan auf dem iPhone (22.12.2026, Stand vor E70 und E71): Kranz auf einem Tisch, 2 × 5 min, 94 741 Splats, 40 bis 83 ms je Bild

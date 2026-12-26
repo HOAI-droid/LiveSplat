@@ -139,9 +139,32 @@ import Testing
         #expect(ModelVersions.list(scan).map(\.number) == [1])
         // Fewer steps than the time allows here, so it is told by hand that it went through.
         #expect(BackgroundTraining.missing(scan) != nil)
+        // The app ended during it: with less memory once, then not again.
+        #expect(BackgroundTraining.begin(scan)?.parameters.photoMemoryShare == 1)
+        #expect(BackgroundTraining.begin(scan)?.parameters.photoMemoryShare == 0.5)
+        BackgroundTraining.setRunning(false, scan) // left the app
+        #expect(BackgroundTraining.begin(scan) != nil)
+        #expect(BackgroundTraining.begin(scan) == nil)
+        BackgroundTraining.ended(scan)
+        #expect(BackgroundTraining.begin(scan) != nil)
+        BackgroundTraining.ended(scan)
+
+        // Memory for half of the photos: the others stay part of the model.
+        let all = try TrainingState.read(from: scan).cameras.count, width = rest.width
+        // Planned for the 480 px asked for; the test room loads its photos at half of that.
+        q.imageBudgetBytes = UInt64(480 * 360 * 4 * all / 2)
+        q.maxSteps = 20
+        q.minimumGain = -100
+        let half = try ScanReconstructor(scan: scan, parameters: q, loadImage: loader).continueTraining()
+        #expect(half.photosUsed == all / 2 && half.width == width, "\(half.photosUsed ?? -1) of \(all) photos, \(half.width) of \(width) px")
+        #expect(half.keptOld == nil)
+        #expect(try TrainingState.read(from: scan).cameras.count == all && !ScanReconstructor.hasNewPhotos(scan))
+        q.imageBudgetBytes = 10_000
+        #expect(throws: ScanReconstructor.ReconstructError.self) { try ScanReconstructor(scan: scan, parameters: q, loadImage: loader).continueTraining() }
+
         try BackgroundTraining.complete(scan)
         #expect(BackgroundTraining.missing(scan) == nil && ScanReconstructor.canContinue(scan))
-        #expect(ScanReconstructor.summary(of: scan)?.totalSteps == 300)
+        #expect(ScanReconstructor.summary(of: scan)?.totalSteps == 320)
     }
 
     /// Rounds go on while they help, end by themselves, and leave one version (E81).

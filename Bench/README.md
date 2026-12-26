@@ -423,6 +423,25 @@ Die Schwelle von 0,6 dB beendet das Objekt nach Runde 3 und den Raum nach Runde 
 
 Früher oder später im Lernplan wieder einzusteigen (`continueFrom` 0,25 oder 0,05 statt 0,5) bringt nichts (35,32 und 35,16 dB).
 
+### Speicher beim Weitertrainieren (E97)
+
+Raum 45260920, 975 149 Splats, 185 Fotos bei 960 px, Metal-Kernels als C++. 26.12.2026:
+
+| | Spitzenspeicher |
+| --- | ---: |
+| vorher | 1665 MB |
+| jetzt, alle Fotos (ohne die halb großen, die nur am Anfang des Lernplans gebraucht werden) | 1500 MB |
+| jetzt, gut die Hälfte der Fotos (`--photo-memory 260`) | **1285 MB** |
+
+Die Planung rechnet für den mittleren Fall mit rund 1650 MB, liegt also auf der sicheren Seite. Das stückweise Schreiben der Datei spart dazu rund 500 Byte je Splat (gerechnet).
+
+Weniger Fotos schaden nicht (je 250 Schritte nach 200, 320 px, bewertet bei 480 px):
+
+| | nie gesehene Bilder | ruhige Hälfte |
+| --- | ---: | ---: |
+| alle 185 Fotos | 25,02 dB / 0,881 | 25,66 dB / 0,875, 27 % |
+| 92 Fotos | 25,10 dB / 0,882 | 25,90 dB / 0,880, 29 % |
+
 ### Einrastende Messpunkte (E95)
 
 - **Gerechneter Quader** auf einem Tisch, 600 Versuche mit 5 pt Zittern aus 0,5 bis 1,5 m. Abstand zur wahren Stelle, Mitte (90 %):

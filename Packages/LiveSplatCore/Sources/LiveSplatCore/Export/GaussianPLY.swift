@@ -217,42 +217,75 @@ public enum GaussianPLY {
         try read(Data(contentsOf: url, options: .mappedIfSafe), axes: axes)
     }
 
-    /// Writes the standard 3DGS layout (with zero normals, as the reference does).
-    public static func write(_ input: GaussianCloud, axes: AxisConvention = .rdf) -> Data {
-        var cloud = input
-        cloud.convert(from: axes) // the YZ flip is its own inverse
-        let n = cloud.count
-        let rest = cloud.restCoefficients
+    /// The standard 3DGS layout (with zero normals, as the reference does).
+    public static func write(_ cloud: GaussianCloud, axes: AxisConvention = .rdf) -> Data {
+        var data = Data()
+        data.reserveCapacity(4096 + cloud.count * (17 + cloud.restCoefficients * 3) * 4)
+        parts(cloud, axes: axes) { data.append($0) }
+        return data
+    }
+
+    /// The same straight into a file: needs no memory for a second copy.
+    /// An existing file is replaced once the new one is complete.
+    public static func write(_ cloud: GaussianCloud, to url: URL, axes: AxisConvention = .rdf) throws {
+        let part = url.appendingPathExtension("part")
+        guard FileManager.default.createFile(atPath: part.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        do {
+            let file = try FileHandle(forWritingTo: part)
+            defer { try? file.close() }
+            try parts(cloud, axes: axes) { try file.write(contentsOf: $0) }
+            try file.synchronize()
+        } catch {
+            try? FileManager.default.removeItem(at: part)
+            throw error
+        }
+        guard rename(part.path, url.path) == 0 else {
+            try? FileManager.default.removeItem(at: part)
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
+    /// Header, then the splats in pieces.
+    private static func parts(_ cloud: GaussianCloud, axes: AxisConvention, _ add: (Data) throws -> Void) rethrows {
+        let n = cloud.count, rest = cloud.restCoefficients
         var names = ["x", "y", "z", "nx", "ny", "nz", "f_dc_0", "f_dc_1", "f_dc_2"]
         names += (0..<(rest * 3)).map { "f_rest_\($0)" }
         names += ["opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
-
         var header = "ply\nformat binary_little_endian 1.0\nelement vertex \(n)\n"
         for name in names { header += "property float \(name)\n" }
         header += "end_header\n"
+        try add(Data(header.utf8))
 
-        var floats = [Float](repeating: 0, count: n * names.count)
-        let stride = names.count
-        for i in 0..<n {
-            var o = i * stride
-            for a in 0..<3 { floats[o + a] = cloud.positions[i * 3 + a] }
-            o += 6
-            for a in 0..<3 { floats[o + a] = cloud.shDC[i * 3 + a] }
-            o += 3
-            for c in 0..<3 {
-                for k in 0..<rest { floats[o + c * rest + k] = cloud.shRest[(i * rest + k) * 3 + c] }
+        let width = names.count, piece = 32_768
+        for from in stride(from: 0, to: n, by: piece) {
+            let m = min(piece, n - from)
+            var c = GaussianCloud(count: m, shDegree: cloud.shDegree)
+            c.positions = Array(cloud.positions[(from * 3)..<((from + m) * 3)])
+            c.logScales = Array(cloud.logScales[(from * 3)..<((from + m) * 3)])
+            c.rotations = Array(cloud.rotations[(from * 4)..<((from + m) * 4)])
+            c.logitOpacities = Array(cloud.logitOpacities[from..<(from + m)])
+            c.shDC = Array(cloud.shDC[(from * 3)..<((from + m) * 3)])
+            c.shRest = Array(cloud.shRest[(from * rest * 3)..<((from + m) * rest * 3)])
+            c.convert(from: axes) // the YZ flip is its own inverse
+            var floats = [Float](repeating: 0, count: m * width)
+            for i in 0..<m {
+                var o = i * width
+                for a in 0..<3 { floats[o + a] = c.positions[i * 3 + a] }
+                o += 6
+                for a in 0..<3 { floats[o + a] = c.shDC[i * 3 + a] }
+                o += 3
+                for channel in 0..<3 {
+                    for k in 0..<rest { floats[o + channel * rest + k] = c.shRest[(i * rest + k) * 3 + channel] }
+                }
+                o += rest * 3
+                floats[o] = c.logitOpacities[i]
+                for a in 0..<3 { floats[o + 1 + a] = c.logScales[i * 3 + a] }
+                floats[o + 4] = c.rotations[i * 4 + 3]
+                for a in 0..<3 { floats[o + 5 + a] = c.rotations[i * 4 + a] }
             }
-            o += rest * 3
-            floats[o] = cloud.logitOpacities[i]
-            for a in 0..<3 { floats[o + 1 + a] = cloud.logScales[i * 3 + a] }
-            floats[o + 4] = cloud.rotations[i * 4 + 3]
-            floats[o + 5] = cloud.rotations[i * 4]
-            floats[o + 6] = cloud.rotations[i * 4 + 1]
-            floats[o + 7] = cloud.rotations[i * 4 + 2]
+            // All Apple and Linux targets are little endian.
+            try add(floats.withUnsafeBytes { Data($0) })
         }
-        var data = Data(header.utf8)
-        floats.withUnsafeBytes { data.append(contentsOf: $0) } // all Apple and Linux targets are little endian
-        return data
     }
 
     @inline(__always)

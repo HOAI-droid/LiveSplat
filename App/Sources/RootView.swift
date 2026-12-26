@@ -3,7 +3,7 @@ import SwiftUI
 
 struct RootView: View {
     @State private var support = DeviceSupport.check()
-    @State private var showingInfo = false
+    @State private var showingSettings = false
 
     var body: some View {
         NavigationStack {
@@ -18,11 +18,11 @@ struct RootView: View {
             .navigationTitle("LiveSplat")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Info", systemImage: "info.circle") { showingInfo = true }
+                    Button("Einstellungen", systemImage: "gearshape") { showingSettings = true }
                 }
             }
-            .sheet(isPresented: $showingInfo) {
-                InfoView()
+            .sheet(isPresented: $showingSettings) {
+                SettingsView()
             }
         }
     }

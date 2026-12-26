@@ -385,6 +385,7 @@ do {
         p.objectBox = clipBox(options["object"])
         if let v = options["place-detail"].flatMap(Float.init) { p.placementDetail = v / 1000 }
         p.maxSplats = options["splats"].flatMap(Int.init)
+        if let v = options["photo-memory"].flatMap(UInt64.init) { p.imageBudgetBytes = v << 20 }
         p.keepVersions = options["versions"] == "1"
         p.holdoutEvery = Int(options["holdout"] ?? "") ?? 0
         if let v = options["detail-limit"].flatMap(Float.init) { p.detailLimit = v }

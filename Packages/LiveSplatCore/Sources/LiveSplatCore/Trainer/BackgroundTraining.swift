@@ -23,6 +23,46 @@ public enum BackgroundTraining {
         return rest >= least ? rest : nil
     }
 
+    /// How earlier attempts for a scan ended.
+    struct Attempts: Codable { var crashes = 0; var running = false }
+    static let attemptsFile = "background_training.json"
+
+    /// Seconds and settings for a run that starts now; nil if nothing is
+    /// missing or the app has ended twice during one: opening the model must
+    /// never end the app again and again.
+    public static func begin(_ scan: URL) -> (seconds: Double, parameters: ScanReconstructor.Parameters)? {
+        guard let seconds = missing(scan) else { return nil }
+        var a = attempts(scan)
+        if a.running { a.crashes += 1; a.running = false }
+        write(a, scan)
+        guard a.crashes < 2 else { return nil }
+        var p = parameters(seconds: seconds)
+        if a.crashes > 0 { p.photoMemoryShare = 0.5 }
+        setRunning(true, scan)
+        return (seconds, p)
+    }
+
+    /// Off while the app is not on the screen: ending it then is normal.
+    public static func setRunning(_ value: Bool, _ scan: URL) {
+        var a = attempts(scan)
+        guard a.running != value else { return }
+        a.running = value
+        write(a, scan)
+    }
+
+    /// The run ended by itself.
+    public static func ended(_ scan: URL) {
+        try? FileManager.default.removeItem(at: scan.appendingPathComponent(attemptsFile))
+    }
+
+    private static func attempts(_ scan: URL) -> Attempts {
+        (try? JSONDecoder().decode(Attempts.self, from: Data(contentsOf: scan.appendingPathComponent(attemptsFile)))) ?? Attempts()
+    }
+
+    private static func write(_ a: Attempts, _ scan: URL) {
+        try? JSONEncoder().encode(a).write(to: scan.appendingPathComponent(attemptsFile), options: .atomic)
+    }
+
     /// One run over what is missing. It replaces the model it continues
     /// instead of leaving a version behind for every time the viewer was open.
     public static func parameters(seconds: Double) -> ScanReconstructor.Parameters {

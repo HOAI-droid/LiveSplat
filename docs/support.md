@@ -37,7 +37,7 @@ Jede Berechnung behält das vorige Modell. Der Uhr-Knopf im Viewer wechselt zwis
 
 ## Wie lange rechnen?
 
-„Schnell (1½ min)“ ist voreingestellt. Das Modell sieht dann schon scharf aus, weil die App feine Strukturen aus den Fotos dazunimmt (**Fotodetails**, abschaltbar im Menü „Ansichten“). Für den Export zählen nur die Splats selbst: Solange unter dem Modell „Wird im Hintergrund schärfer“ steht, lohnt sich das Warten.
+„Schnell (1½ min)“ ist voreingestellt. Das Modell sieht dann schon scharf aus, weil die App feine Strukturen aus den Fotos dazunimmt (**Fotodetails**, abschaltbar in den Einstellungen). Beim Bewegen nimmt sie diese zurück, damit das Bild flüssig bleibt. Für den Export zählen nur die Splats selbst: Solange unter dem Modell „Wird im Hintergrund schärfer“ steht, lohnt sich das Warten.
 
 „Automatisch“ rechnet in Runden, bis eine weitere kaum noch etwas bringt. Merkt die App schon mitten in einer Runde, dass sie nichts bringt, bricht sie die Runde ab und behält das Modell davor. Nach jeder Runde ist das Modell gespeichert, du kannst jederzeit aufhören. Der **Messbericht** (Menü des Scans) zeigt danach Zeit, Speicher und Wärme und lässt sich teilen.
 
@@ -59,7 +59,7 @@ Ist „Personen ausblenden“ an (Standard), sucht die App in jedem Foto nach Pe
 Räume öffnen von innen, Bauteile von außen. Doppeltippen führt zurück zum Start.
 
 - **Laufen (nur Räume):** Der Joystick unten links bewegt dich auf gleicher Höhe. Mit dem anderen Daumen daneben wischen heißt umsehen. Ein Tipp auf den Boden geht dorthin.
-- **Kippen:** Neigst du das iPhone leicht, siehst du ein Stück um die Dinge herum. Beim Messen und Zuschneiden ruht das. Abschaltbar im Menü „Ansichten“.
+- **Kippen:** Neigst du das iPhone leicht, siehst du ein Stück um die Dinge herum. Beim Messen und Zuschneiden ruht das. Stärke und Bewegung (direkt, weich, sehr weich) stehen in den Einstellungen.
 - **Umkreisen:** Der Knopf mit den Pfeilen wechselt zur Ansicht von außen, der Knopf mit der Figur zurück.
 - **Zwei Finger** verschieben, auf- und zuziehen geht vor und zurück oder zoomt.
 
